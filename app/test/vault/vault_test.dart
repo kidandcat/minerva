@@ -205,6 +205,33 @@ void main() {
       expect(r.isError, isTrue);
     });
 
+    test('encoded forms of a value and basic auth are scrubbed too', () async {
+      const ph = '{{' 'vault:github.password}}';
+      final v = await github();
+      final bytes = utf8.encode('$_secret\n');
+      expect(v.scrub(base64.encode(bytes)), startsWith(ph));
+      expect(v.scrub(base64Url.encode(utf8.encode('${_secret}xyz'))), startsWith(ph));
+      final hex = utf8.encode(_secret).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      expect(v.scrub('dump $hex'), 'dump $ph');
+      expect(v.scrub(String.fromCharCodes(_secret.runes.toList().reversed)), ph);
+      final basic = base64.encode(utf8.encode('jdoe:$_secret'));
+      expect(v.scrub('Authorization: Basic $basic'), isNot(contains(basic.substring(0, 12))));
+    });
+
+    test('secrets of the login environment are scrubbed by name', () async {
+      final v = await Vault.open(dir);
+      v.scrubEnvironment({
+        'OPENAI_API_KEY': 'sk-test-0123456789',
+        'GITHUB_TOKEN': 'ghp_abcdefghij',
+        'PATH': '/usr/bin:/bin',
+        'SSH_AUTH_SOCK': '/private/tmp/agent',
+        'EDITOR': 'vim-but-long',
+      });
+      expect(v.scrub('OPENAI_API_KEY=sk-test-0123456789'), 'OPENAI_API_KEY=[secret from the environment: OPENAI_API_KEY]');
+      expect(v.scrub('t ghp_abcdefghij'), 't [secret from the environment: GITHUB_TOKEN]');
+      expect(v.scrub('/usr/bin:/bin /private/tmp/agent vim-but-long'), '/usr/bin:/bin /private/tmp/agent vim-but-long');
+    });
+
     test('deleted values are still scrubbed until restart', () async {
       final v = await github();
       await v.delete('github');

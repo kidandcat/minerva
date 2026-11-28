@@ -387,17 +387,74 @@ class Vault extends ChangeNotifier {
 
   // ---------------------------------------------------------------- redaction
 
+  /// Secrets that are not in the vault but reach commands anyway (the login environment's
+  /// tokens and keys, see [isSecretName]): name → value. Scrubbed like stored ones.
+  Map<String, String> _outside = const {};
+
+  /// Names of environment variables that hold secrets.
+  static final _secretName = RegExp(r'KEY|TOKEN|SECRET|PASSW|CREDENTIAL|_PAT$|_AUTH$|^AUTH', caseSensitive: false);
+
+  static bool isSecretName(String name) => _secretName.hasMatch(name);
+
+  /// Scrubs the secret-looking values of [env] (a login environment) from every result too.
+  void scrubEnvironment(Map<String, String> env) {
+    _outside = {
+      for (final e in env.entries)
+        if (isSecretName(e.key) && e.value.length >= 8 && !e.value.startsWith('/') && !e.value.contains(' '))
+          e.key: e.value,
+    };
+    _rebuildScrubs();
+  }
+
+  /// Forms of [value] a command can print: as it is, in JSON, in a URL, reversed, in hex, and in
+  /// base64 / base64url (the part that encodes the same whatever follows it, so `echo | base64`
+  /// and padding don't matter).
+  static Set<String> _forms(String value) {
+    final json = jsonEncode(value);
+    // Short values only as they are: their other forms would match ordinary text.
+    if (value.length < 8) return {value, json.substring(1, json.length - 1), Uri.encodeComponent(value)};
+    final bytes = utf8.encode(value);
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return {
+      value,
+      json.substring(1, json.length - 1),
+      Uri.encodeComponent(value),
+      String.fromCharCodes(value.runes.toList().reversed),
+      hex,
+      hex.toUpperCase(),
+      ..._base64Forms(bytes),
+    };
+  }
+
+  static Iterable<String> _base64Forms(List<int> bytes) sync* {
+    final whole = bytes.length - bytes.length % 3;
+    if (whole < 9) return;
+    final b64 = base64.encode(bytes.sublist(0, whole));
+    yield b64;
+    yield b64.replaceAll('+', '-').replaceAll('/', '_');
+  }
+
   void _rebuildScrubs() {
     final out = <String, String>{};
     for (final c in _items.values) {
+      final user = c.fields.where((f) => !f.secret && f.value.isNotEmpty).firstOrNull;
       for (final f in c.fields) {
         if (!f.secret || f.value.length < minScrubLength) continue;
         final ph = '{{vault:${c.name}.${f.name}}}';
-        // The value as it is, and as it shows up in JSON and in URLs.
-        final json = jsonEncode(f.value);
-        for (final s in {f.value, json.substring(1, json.length - 1), Uri.encodeComponent(f.value)}) {
+        for (final s in _forms(f.value)) {
           out.putIfAbsent(s, () => ph);
         }
+        // HTTP basic auth (curl -v prints it): base64 of user:password.
+        if (user != null) {
+          for (final s in _base64Forms(utf8.encode('${user.value}:${f.value}'))) {
+            out.putIfAbsent(s, () => ph);
+          }
+        }
+      }
+    }
+    for (final e in _outside.entries) {
+      for (final s in _forms(e.value)) {
+        out.putIfAbsent(s, () => '[secret from the environment: ${e.key}]');
       }
     }
     // Keep the values of deleted credentials too, until restart.

@@ -12,11 +12,17 @@ import 'tool_provider.dart';
 ///
 /// With a [vault], `{{vault:name.field}}` placeholders in run_command and write_file are filled
 /// in (design §3.9) and command output is scrubbed of stored secrets.
+///
+/// The files in [protect] (Minerva's own secrets: the vault, the PIN hash, the webhooks' keys)
+/// can't be read or written with these tools, and a command that names them is refused. A
+/// determined command can still get around that; it stops the one-line cases.
 class CommandTools extends ToolProvider {
-  CommandTools({String? home, this.vault}) : home = home ?? Platform.environment['HOME'] ?? '/';
+  CommandTools({String? home, this.vault, this.protect = const []})
+      : home = home ?? Platform.environment['HOME'] ?? '/';
 
   final String home;
   final Vault? vault;
+  final List<String> protect;
 
   static const _maxOutput = 12000;
 
@@ -99,9 +105,50 @@ class CommandTools extends ToolProvider {
     return p.startsWith('/') ? p : '$home/$p';
   }
 
+  /// [path] with its symbolic links resolved (its parent's, when it does not exist yet).
+  static String _real(String path) {
+    try {
+      return File(path).resolveSymbolicLinksSync();
+    } catch (_) {
+      final parent = File(path).parent;
+      if (parent.path == path) return path;
+      return '${_real(parent.path)}/${path.split('/').last}';
+    }
+  }
+
+  /// The error for a path inside [protect], or null.
+  String? _guard(String path) {
+    final real = _real(path);
+    for (final p in protect) {
+      final r = _real(p);
+      if (real == r || real.startsWith('$r/') || path == p || path.startsWith('$p/')) {
+        return 'error: $path holds Minerva\'s own secrets and can\'t be used with this tool';
+      }
+    }
+    return null;
+  }
+
+  /// The error for a command that names a file of [protect] or reads Minerva's Keychain items.
+  String? _guardCommand(String command) {
+    for (final p in protect) {
+      final parts = p.split('/');
+      // The file with its folder ("com.kidandcat.minerva/vault", "webhooks/hooks.json").
+      final tail = parts.length >= 2 ? '${parts[parts.length - 2]}/${parts.last}' : p;
+      if (command.contains(tail) || command.contains(p)) {
+        return 'error: the command names $tail, which holds Minerva\'s own secrets';
+      }
+    }
+    if (command.contains('com.kidandcat.minerva') && RegExp(r'\b(find|dump)-(generic|internet)-password|dump-keychain').hasMatch(command)) {
+      return 'error: Minerva\'s Keychain items can\'t be read with a command';
+    }
+    return null;
+  }
+
   Future<ToolResult> _run(Map<String, dynamic> args) async {
     final command = (args['command'] as String? ?? '').trim();
     if (command.isEmpty) return const ToolResult.error('error: empty command');
+    final refused = _guardCommand(command);
+    if (refused != null) return ToolResult.error(refused);
     final timeout = Duration(seconds: ((args['timeout_s'] as num?)?.toInt() ?? 60).clamp(1, 600));
     final cwd = _path(args['cwd'] as String?);
     if (!Directory(cwd).existsSync()) return ToolResult.error('error: cwd not found: $cwd');
@@ -139,6 +186,8 @@ class CommandTools extends ToolProvider {
 
   Future<ToolResult> _read(Map<String, dynamic> args) async {
     final f = File(_path(args['path'] as String?));
+    final refused = _guard(f.path);
+    if (refused != null) return ToolResult.error(refused);
     if (!f.existsSync()) return ToolResult.error('error: not found: ${f.path}');
     if (_images.contains(f.path.split('.').last.toLowerCase())) return _readImage(f);
     final lines = await f.openRead().transform(utf8.decoder).transform(const LineSplitter()).toList();
@@ -171,15 +220,25 @@ class CommandTools extends ToolProvider {
     final f = File(_path(args['path'] as String?));
     final content = args['content'] as String? ?? '';
     final append = args['append'] == true;
+    final refused = _guard(f.path);
+    if (refused != null) return ToolResult.error(refused);
     String data;
     try {
       data = vault?.substitute(content) ?? content;
     } on VaultException catch (e) {
       return ToolResult.error('error: $e');
     }
+    final secret = data != content;
     await f.parent.create(recursive: true);
+    if (secret && !append) {
+      // A credential went in: the file is the user's alone from the start (umask gives 644).
+      await f.writeAsString('');
+      await Process.run('/bin/chmod', ['600', f.path]);
+    }
     await f.writeAsString(data, mode: append ? FileMode.append : FileMode.write);
-    return ToolResult('${append ? 'appended to' : 'wrote'} ${f.path} (${content.length} chars)');
+    if (secret && append) await Process.run('/bin/chmod', ['600', f.path]);
+    return ToolResult('${append ? 'appended to' : 'wrote'} ${f.path} (${content.length} chars'
+        '${secret ? '; it holds a credential, so it is mode 600' : ''})');
   }
 
   Future<ToolResult> _list(Map<String, dynamic> args) async {

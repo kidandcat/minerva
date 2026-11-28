@@ -321,6 +321,16 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Views that pop up as a widget over the other apps while the window is the orb.
   static const _widgetTools = {'show', 'html'};
 
+  /// Minerva's own secrets, which the file and command tools don't touch.
+  List<String> get _protectedFiles => [
+        '${store.dir}/vault',
+        '${store.dir}/secrets',
+        '${store.dir}/voice_pin.json',
+        '${store.dir}/webhooks/hooks.json',
+        '${store.dir}/webhooks/secret',
+        '${store.dir}/webhooks/certs',
+      ];
+
   /// All the display's tools: a turn started by a webhook can use them ([Untrusted.webhookTools]).
   static final _displayTools = {for (final t in DisplayController.toolSpecs) t.name};
 
@@ -436,13 +446,16 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _secrets = await SecretStore.platform('${store.dir}/secrets');
       vault = await Vault.open('${store.dir}/vault', keys: _secrets);
 
+      // Tokens and keys exported by the login shell reach every command: scrubbed like the vault's.
+      vault.scrubEnvironment(await loginEnvironment());
+
       externalMcp = ExternalMcp('${store.dir}/mcp_servers.json', fill: vault.substitute);
       await externalMcp.load();
       projects = Projects('${store.dir}/projects');
       workers = Workers(
         store: store,
         hostTools: [
-          CommandTools(vault: vault),
+          CommandTools(vault: vault, protect: _protectedFiles),
           MemoryTools(store, readOnly: true),
           HistoryTools(store),
           SkillTools(_skillsDir, readOnly: true),
@@ -490,7 +503,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         vault.addListener(t.restart);
       }
       providers = [
-        CommandTools(vault: vault),
+        CommandTools(vault: vault, protect: _protectedFiles),
         ComputerTools(vault: vault),
         VaultTools(vault),
         McpTools(externalMcp),

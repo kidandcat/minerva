@@ -46,4 +46,33 @@ void main() {
       expect((t.inputSchema['properties'] as Map).containsKey('risky'), isFalse, reason: t.name);
     }
   });
+
+  test("Minerva's own secret files can't be read, written or named in a command", () async {
+    final data = Directory('${tmp.path}/com.kidandcat.minerva')..createSync();
+    Directory('${data.path}/vault').createSync();
+    File('${data.path}/vault/key').writeAsStringSync('k');
+    File('${data.path}/voice_pin.json').writeAsStringSync('{}');
+    Link('${tmp.path}/sneaky').createSync('${data.path}/vault');
+    final guarded = CommandTools(home: tmp.path, protect: ['${data.path}/vault', '${data.path}/voice_pin.json']);
+    for (final path in ['${data.path}/vault/key', 'sneaky/key', '${data.path}/voice_pin.json']) {
+      final r = await guarded.call('read_file', {'path': path});
+      expect(r.isError, isTrue, reason: path);
+      expect(r.text, contains("Minerva's own secrets"));
+    }
+    final w = await guarded.call('write_file', {'path': '${data.path}/vault/x', 'content': 'y'});
+    expect(w.isError, isTrue);
+    expect(File('${data.path}/vault/x').existsSync(), isFalse);
+    for (final c in [
+      'cat ~/Library/Application\\ Support/com.kidandcat.minerva/vault/key',
+      'base64 < "\$HOME/x/com.kidandcat.minerva/voice_pin.json"',
+      'security find-generic-password -s com.kidandcat.minerva -w',
+    ]) {
+      final r = await guarded.call('run_command', {'command': c});
+      expect(r.isError, isTrue, reason: c);
+      expect(r.text, isNot(startsWith('exit')));
+    }
+    // Other files around them are fine.
+    File('${data.path}/notes.txt').writeAsStringSync('hi');
+    expect((await guarded.call('read_file', {'path': '${data.path}/notes.txt'})).text, 'hi');
+  });
 }
