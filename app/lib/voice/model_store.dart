@@ -8,7 +8,13 @@ import '../l10n/l10n.dart';
 
 /// One downloadable model: a single file or a .tar.bz2 that unpacks into [dirName].
 class ModelSpec {
-  const ModelSpec({required this.label, required this.url, required this.checkPath, this.archive = false});
+  const ModelSpec(
+      {required this.label, required this.url, required this.checkPath, required this.sha256, this.archive = false});
+
+  /// The download's SHA-256 (hex), checked before it is used or unpacked: native code parses
+  /// these files, so a release asset swapped upstream must not reach it. From GitHub's asset
+  /// digest (or the file itself, for assets older than digests).
+  final String sha256;
 
   /// Its name for the user, in the UI language.
   final String Function(AppLocalizations l) label;
@@ -30,16 +36,22 @@ String _sttLabel(AppLocalizations l) => l.modelStt;
 String _voiceLabel(AppLocalizations l) => l.modelVoice;
 
 const models = [
-  ModelSpec(label: _vadLabel, url: '$_base/asr-models/$vadFile', checkPath: vadFile),
+  ModelSpec(
+      label: _vadLabel,
+      url: '$_base/asr-models/$vadFile',
+      checkPath: vadFile,
+      sha256: '6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396'),
   ModelSpec(
       label: _sttLabel,
       url: '$_base/asr-models/$parakeetDir.tar.bz2',
       checkPath: '$parakeetDir/tokens.txt',
+      sha256: '1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9',
       archive: true),
   ModelSpec(
       label: _voiceLabel,
       url: '$_base/tts-models/$supertonicDir.tar.bz2',
       checkPath: '$supertonicDir/voice.bin',
+      sha256: '82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427',
       archive: true),
 ];
 
@@ -48,7 +60,10 @@ String _speakerLabel(AppLocalizations l) => l.modelSpeaker;
 /// Tells the owner's voice from others' (automatic wake word mode); downloaded when that mode is
 /// first used, not on the first run.
 const speakerModel = ModelSpec(
-    label: _speakerLabel, url: '$_base/speaker-recongition-models/$speakerFile', checkPath: speakerFile);
+    label: _speakerLabel,
+    url: '$_base/speaker-recongition-models/$speakerFile',
+    checkPath: speakerFile,
+    sha256: '98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5');
 
 /// Finds or downloads the local voice models (first run).
 ///
@@ -101,6 +116,13 @@ class ModelStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The SHA-256 (hex) of the file at [path], by the system's shasum (fast, off the UI isolate).
+  static Future<String> sha256Of(String path) async {
+    final r = await Process.run('/usr/bin/shasum', ['-a', '256', path]);
+    if (r.exitCode != 0) throw ProcessException('shasum', [path], '${r.stderr}', r.exitCode);
+    return '${r.stdout}'.split(' ').first.trim().toLowerCase();
+  }
+
   Future<void> _download(ModelSpec m) async {
     status = strings.modelDownloading(m.label(strings));
     installing = false;
@@ -128,6 +150,11 @@ class ModelStore extends ChangeNotifier {
       await sink.close();
     } finally {
       client.close();
+    }
+    final sum = await sha256Of(tmp.path);
+    if (sum != m.sha256) {
+      await tmp.delete();
+      throw StateError('${m.url} is not the expected file (SHA-256 $sum, expected ${m.sha256}): not installed');
     }
     if (m.archive) {
       status = strings.modelInstalling(m.label(strings));

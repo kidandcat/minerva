@@ -7,7 +7,19 @@ log=/tmp/minerva-install.log
 if [[ "$1" != "--child" ]]; then
   # Its own launchd job: bootout of Minerva's job kills every process in that job, nohup or not.
   # In the gui domain so the login keychain (signing identity) is reachable.
-  plist=/tmp/com.kidandcat.minerva.reinstall.plist
+  # The job's plist in a folder of the user's own, not in /tmp where another account could plant
+  # a symbolic link or a plist of its own under the same name.
+  plist_dir="$HOME/Library/Caches/com.kidandcat.minerva"
+  mkdir -p "$plist_dir" && chmod 700 "$plist_dir"
+  plist="$plist_dir/reinstall.plist"
+  rm -f /tmp/com.kidandcat.minerva.reinstall.plist 2>/dev/null
+  # The log stays where it is read (/tmp/minerva-install.log), created fresh, private, and only if
+  # nobody else holds that name (noclobber: O_EXCL, so a planted link is not followed).
+  rm -f "$log" 2>/dev/null
+  if ! (set -C; umask 077; : > "$log"); then
+    echo "cannot create $log safely (someone else owns it?)" >&2
+    exit 1
+  fi
   cat > "$plist" <<EOP
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
