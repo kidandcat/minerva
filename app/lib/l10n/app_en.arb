@@ -64,67 +64,9 @@
       }
     }
   },
-  "micMuted": "Microphone muted · space to unmute",
+  "micMuted": "Muted · turn the Mac's volume up to hear her",
   "@micMuted": {
-    "description": "Status bar while the mic is muted."
-  },
-  "micMutedKey": "Microphone muted · {key} to unmute",
-  "@micMutedKey": {
-    "description": "Status bar while the mic is muted, with the mute key.",
-    "placeholders": {
-      "key": {
-        "type": "String"
-      }
-    }
-  },
-  "muteKey": "Mute key",
-  "@muteKey": {
-    "description": "Setting: the key that mutes and unmutes the mic, and the tooltip of its button."
-  },
-  "muteKeyCurrent": "Mutes and unmutes the mic: {key}",
-  "@muteKeyCurrent": {
-    "description": "Mute key dialog: the current key.",
-    "placeholders": {
-      "key": {
-        "type": "String"
-      }
-    }
-  },
-  "muteKeyHint": "A key on its own works while Minerva is on screen and you are not typing. Caps Lock and combos with ⌘ or ⌃ work in any app, also while Minerva is closed.",
-  "@muteKeyHint": {
-    "description": "Mute key dialog: where each kind of key works."
-  },
-  "muteKeyRecording": "Press the new key or combo… (Esc cancels)",
-  "@muteKeyRecording": {
-    "description": "Mute key dialog: waiting for the key."
-  },
-  "muteKeyChange": "Change",
-  "@muteKeyChange": {
-    "description": "Mute key dialog: record a new key."
-  },
-  "muteKeyCapsLock": "Use Caps Lock",
-  "@muteKeyCapsLock": {
-    "description": "Mute key dialog: make Caps Lock the mute key."
-  },
-  "muteKeyReset": "Reset to Space",
-  "@muteKeyReset": {
-    "description": "Mute key dialog: back to the default key."
-  },
-  "muteKeyNoAccess": "To use it in other apps, Minerva needs Accessibility (and maybe Input Monitoring) in System Settings → Privacy & Security.",
-  "@muteKeyNoAccess": {
-    "description": "Mute key dialog: the permission is missing."
-  },
-  "muteKeyGrant": "Open settings",
-  "@muteKeyGrant": {
-    "description": "Mute key dialog: ask for the permission."
-  },
-  "keySpace": "Space",
-  "@keySpace": {
-    "description": "Name of the space bar."
-  },
-  "keyCapsLock": "Caps Lock",
-  "@keyCapsLock": {
-    "description": "Name of the Caps Lock key."
+    "description": "Status bar note while nobody can hear the Mac (output muted or at volume 0)."
   },
   "linkNoteOnPhone": "Phone connected · the Mac is silent",
   "@linkNoteOnPhone": {
@@ -161,30 +103,6 @@
   "close": "Close",
   "@close": {
     "description": "Dialog button."
-  },
-  "copy": "Copy",
-  "@copy": {
-    "description": "Dialog button."
-  },
-  "webhooks": "Webhooks",
-  "@webhooks": {
-    "description": "Webhooks button tooltip and dialog title."
-  },
-  "webhooksActive": "Webhooks active",
-  "@webhooksActive": {
-    "description": "Webhooks button tooltip while they can be received."
-  },
-  "webhooksExplanation": "Other services can notify Minerva by calling a webhook's address (with any path after it). Each webhook has its own secret address; ask Minerva to create one for each service. The encryption ends on this Mac: the relay does not see what arrives. Keep the addresses private: whoever has one can write to Minerva.",
-  "@webhooksExplanation": {
-    "description": "Webhooks dialog."
-  },
-  "webhooksNone": "No webhooks yet. Ask Minerva to create one.",
-  "@webhooksNone": {
-    "description": "Webhooks dialog, when none is registered."
-  },
-  "addressCopied": "Address copied",
-  "@addressCopied": {
-    "description": "Snack bar after copying the webhook address."
   },
   "webhooksHelperMissing": "The minerva-webhooks helper is missing from the app.",
   "@webhooksHelperMissing": {
@@ -419,49 +337,6 @@
   "@vaultHideSecret": {
     "description": "Tooltip: hide a secret field."
   },
-  "vaultCredentials": "Credentials",
-  "@vaultCredentials": {
-    "description": "Vault button tooltip and dialog title."
-  },
-  "vaultDialogIntro": "Logins and tokens the assistant can use without seeing them. To add one, ask the assistant; it shows a form for it.",
-  "@vaultDialogIntro": {
-    "description": "Intro of the credentials dialog."
-  },
-  "vaultEmpty": "No credentials saved yet.",
-  "@vaultEmpty": {
-    "description": "Credentials dialog, no credentials."
-  },
-  "delete": "Delete",
-  "@delete": {
-    "description": "Delete button / tooltip."
-  },
-  "vaultDeleteConfirm": "Delete the credential \"{name}\"?",
-  "@vaultDeleteConfirm": {
-    "description": "Confirmation before deleting a credential.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "vaultFields": "Fields: {names}",
-  "@vaultFields": {
-    "description": "Field names of a saved credential, comma-separated.",
-    "placeholders": {
-      "names": {
-        "type": "String"
-      }
-    }
-  },
-  "vaultUnavailable": "The vault is not available: {error}",
-  "@vaultUnavailable": {
-    "description": "Credentials dialog when the vault failed to open.",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
   "language": "Language",
   "@language": {
     "description": "Tooltip of the language button in the bottom bar."
@@ -598,28 +473,6 @@
   "settingsAppliedOnComputer": "These are the computer's settings: changes apply to Minerva there.",
   "@settingsAppliedOnComputer": {
     "description": "Phone settings screen: note at the top."
-  },
-  "voice": "Voice",
-  "@voice": {
-    "description": "Setting: the voice Minerva reads its replies with."
-  },
-  "voiceFemale": "Female {n}",
-  "@voiceFemale": {
-    "description": "One of the female voices.",
-    "placeholders": {
-      "n": {
-        "type": "int"
-      }
-    }
-  },
-  "voiceMale": "Male {n}",
-  "@voiceMale": {
-    "description": "One of the male voices.",
-    "placeholders": {
-      "n": {
-        "type": "int"
-      }
-    }
   },
   "activityUsingPhone": "Using the phone…",
   "@activityUsingPhone": {
@@ -856,76 +709,6 @@
   "@modelSpeaker": {
     "description": "Name of the speaker-embedding model."
   },
-  "wakeMode": "Wake word",
-  "@wakeMode": {
-    "description": "Setting: Minerva only reacts to what begins with \"Minerva\"."
-  },
-  "wakeModeOff": "Off",
-  "@wakeModeOff": {
-    "description": "Wake word mode: off, Minerva takes everything said."
-  },
-  "wakeModeOn": "Always",
-  "@wakeModeOn": {
-    "description": "Wake word mode: always on."
-  },
-  "wakeModeAuto": "By voice",
-  "@wakeModeAuto": {
-    "description": "Wake word mode: on while another voice than the owner's is around."
-  },
-  "wakeActive": "Wake word on: say \"Minerva…\"",
-  "@wakeActive": {
-    "description": "Tooltip while wake word mode is filtering."
-  },
-  "wakeTimeout": "Back off after",
-  "@wakeTimeout": {
-    "description": "Setting: minutes automatic wake word mode stays on after another voice."
-  },
-  "wakeTimeoutMinutes": "Back off after {minutes} min",
-  "@wakeTimeoutMinutes": {
-    "description": "Menu item: automatic wake word mode turns off after this many minutes without another voice.",
-    "placeholders": {
-      "minutes": {
-        "type": "int"
-      }
-    }
-  },
-  "minutes": "{minutes} min",
-  "@minutes": {
-    "description": "A number of minutes.",
-    "placeholders": {
-      "minutes": {
-        "type": "int"
-      }
-    }
-  },
-  "voiceIdLoading": "Loading voice identification…",
-  "@voiceIdLoading": {
-    "description": "Voice profile: the model is loading."
-  },
-  "voiceIdEnrolling": "Learning your voice ({done}/{total})",
-  "@voiceIdEnrolling": {
-    "description": "Voice profile: enrolling.",
-    "placeholders": {
-      "done": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      }
-    }
-  },
-  "voiceIdReady": "Your voice is learned",
-  "@voiceIdReady": {
-    "description": "Voice profile: ready."
-  },
-  "voiceIdFailed": "Voice identification unavailable",
-  "@voiceIdFailed": {
-    "description": "Voice profile: the model failed."
-  },
-  "voiceIdReset": "Learn my voice again",
-  "@voiceIdReset": {
-    "description": "Action: forget the owner's voice profile and enroll it again."
-  },
   "confirmIdentityActivity": "Confirm it's you…",
   "@confirmIdentityActivity": {
     "description": "Status while Minerva waits for the owner's fingerprint or PIN (also spoken)."
@@ -961,62 +744,6 @@
   "pinWrong": "Wrong PIN, try again",
   "@pinWrong": {
     "description": "PIN pad: the PIN typed before was wrong."
-  },
-  "confirmVoice": "Confirm it's me when unsure",
-  "@confirmVoice": {
-    "description": "Setting: ask for a fingerprint or the PIN when Minerva is not sure the voice is the owner's."
-  },
-  "confirmVoiceNote": "With Touch ID, the phone's fingerprint or the PIN, only when one voice is around",
-  "@confirmVoiceNote": {
-    "description": "Explains the confirm setting."
-  },
-  "voicePinSet": "Set PIN…",
-  "@voicePinSet": {
-    "description": "Action: set the confirmation PIN."
-  },
-  "voicePinChange": "Change PIN…",
-  "@voicePinChange": {
-    "description": "Action: change or remove the confirmation PIN."
-  },
-  "voicePinTitle": "Confirmation PIN",
-  "@voicePinTitle": {
-    "description": "Title of the PIN settings dialog."
-  },
-  "voicePinIntro": "For confirming it's you where there is no fingerprint. Only a salted hash of it is kept on this computer.",
-  "@voicePinIntro": {
-    "description": "PIN settings dialog: what the PIN is for."
-  },
-  "voicePinCurrent": "Current PIN",
-  "@voicePinCurrent": {
-    "description": "Field: the PIN set now."
-  },
-  "voicePinNew": "New PIN (4–12 digits)",
-  "@voicePinNew": {
-    "description": "Field: the new PIN."
-  },
-  "voicePinRepeat": "Repeat the new PIN",
-  "@voicePinRepeat": {
-    "description": "Field: the new PIN again."
-  },
-  "voicePinRemove": "Remove PIN",
-  "@voicePinRemove": {
-    "description": "Action: remove the confirmation PIN."
-  },
-  "voicePinMismatch": "They don't match",
-  "@voicePinMismatch": {
-    "description": "Error: the new PIN and its repetition differ."
-  },
-  "voicePinInvalid": "4 to 12 digits",
-  "@voicePinInvalid": {
-    "description": "Error: not a valid PIN."
-  },
-  "voicePinRefused": "The current PIN is wrong",
-  "@voicePinRefused": {
-    "description": "Error: the current PIN typed is not the one set."
-  },
-  "voicePinNone": "No PIN: only a fingerprint can confirm",
-  "@voicePinNone": {
-    "description": "Note: no confirmation PIN is set."
   },
   "save": "Save",
   "@save": {

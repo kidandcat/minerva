@@ -291,7 +291,7 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                   opacity: const Interval(0.75, 1).transform(t),
                   child: _Orb(
                     presence: a.presence,
-                    onTap: _window.reason == 'away' ? () => unawaited(_window.show()) : a.toggleMute,
+                    onTap: _window.reason == 'away' ? () => unawaited(_window.show()) : null,
                     onMove: (d) => setState(() => _orb = _fit(orb.shift(d), screen).topLeft),
                     onDone: () {
                       final o = _orb;
@@ -457,7 +457,8 @@ class _Orb extends StatelessWidget {
   });
 
   final PresenceSignal presence;
-  final VoidCallback onTap;
+  /// Opens the full view (null: tapping does nothing).
+  final VoidCallback? onTap;
   final ValueChanged<Offset> onMove;
   final VoidCallback onDone;
   final VoidCallback onMenu;

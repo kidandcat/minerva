@@ -21,6 +21,8 @@ import '../display/display.dart';
 import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
+import '../mcp/external_mcp.dart';
+import '../mcp/mcp_tools.dart';
 import '../presence/presence.dart';
 import '../projects/projects.dart';
 import '../remote/phone_host.dart';
@@ -53,8 +55,7 @@ import '../webhooks/resend.dart';
 import '../webhooks/webhook_tools.dart';
 import '../webhooks/webhooks.dart';
 import 'assistant_ui.dart';
-import 'auto_mute.dart';
-import 'mute_key.dart';
+
 import 'settings.dart';
 
 /// Wires voice, brain and display together (docs/design.md §2 and §5).
@@ -63,7 +64,7 @@ import 'settings.dart';
 /// Display tool calls arrive through the embedded MCP server; partial tool input streams into
 /// the [DisplayController] while the brain is still writing it.
 class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings {
-  Assistant({required this.models, this.voice = defaultVoice, DesktopWindow? window})
+  Assistant({required this.models, DesktopWindow? window})
       : window = window ?? DesktopWindow();
 
   final ModelStore models;
@@ -118,20 +119,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   String? fastUnavailable;
 
-  /// Supertonic 3 speaker id: 0–4 are female voices (F1–F5), 5–9 male (M1–M5); the one in the
-  /// store once started.
-  @override
-  int voice;
+  /// Supertonic 3 speaker id the replies are read with (see [defaultVoice]).
+  final int voice = defaultVoice;
 
-  /// Wake word mode (see [AssistantSettings.wakeMode]), saved in the store.
-  @override
-  WakeMode wakeMode = WakeMode.off;
-  @override
+  /// Wake word mode (see [WakeMode]): [defaultWakeMode] unless the store's `wake_mode` says
+  /// otherwise, read at launch.
+  WakeMode wakeMode = defaultWakeMode;
+
+  /// Minutes another voice keeps the wake word on, and the [VoiceGate]'s conversation window:
+  /// [defaultWakeTimeout] unless the store's `wake_timeout` says otherwise, read at launch.
   int wakeTimeout = defaultWakeTimeout;
-  @override
   VoiceIdState voiceId = VoiceIdState.off;
-  @override
-  int get voiceSamples => ready ? _profile.samples : 0;
 
   final _wake = WakeWord();
 
@@ -142,14 +140,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// A voice that is not the owner's was heard less than [wakeTimeout] minutes ago.
   bool _foreign = false;
   Timer? _foreignTimer;
-  int _voiceIdRun = 0;
 
-  /// Confirm an order is the owner's when the voice profile is not sure (see
-  /// [AssistantSettings.confirmVoice]), saved in the store.
-  @override
-  bool confirmVoice = false;
 
-  /// The PIN that confirms where there is no fingerprint: a salted hash in the data dir.
+  /// The PIN that confirms where there is no fingerprint: a salted hash in
+  /// `<data dir>/voice_pin.json`, read at launch (set it with tool/voice_pin.dart).
   late final VoicePin _pin;
 
   /// Which orders are confirmed first, from the voices heard lately.
@@ -169,7 +163,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Completer<String?>? _pinEntry;
   int _pinSeq = 0;
 
-  @override
   bool get wakeActive => wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && _foreign);
 
   /// The user can resume talking this long after the answer became audible and it still
@@ -221,6 +214,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Credentials the brain uses by placeholder without seeing them (design §3.9).
   late final Vault vault;
 
+  /// Third parties' MCP servers, proxied through Minerva's own tools (see [ExternalMcp]).
+  late final ExternalMcp externalMcp;
+
   String get _skillsDir => '${store.dir}/skills';
 
   /// Folders the user works on with Minerva (see lib/projects/projects.dart).
@@ -250,14 +246,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// What the brain has said in the current turn (saved to the history when it ends).
   final _reply = StringBuffer();
 
-  /// What Minerva would have said while the mic was muted and Telegram could not be written to:
-  /// told to the user when they unmute (see [_drainNotices]).
+  /// What Minerva would have said while she was muted and Telegram could not be written to: told
+  /// to the user when the sound comes back (see [_drainNotices]).
   final _unsaid = <String>[];
 
-  /// Goes with each message to the brain while the mic is muted and there is no Telegram chat
-  /// (with one, the answer is written there: [Telegram.turnTag]).
-  static const _mutedNote = '[muted: the user muted the mic, so they are not listening and you cannot speak. '
-      'What you say now is held and told to them when they unmute; the display still works]';
+  /// Goes with each message to the brain while she is muted and there is no Telegram chat (with
+  /// one, the answer is written there: [Telegram.turnTag]).
+  static const _mutedNote = '[muted: the Mac\'s sound is off (muted or at volume 0), so the user cannot hear you '
+      'and you cannot speak. What you say now is held and told to them when the sound comes back; the display '
+      'still works]';
 
   /// Wraps what Minerva shows (display and presence) so the brain can capture it.
   @override
@@ -351,11 +348,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   bool get muted => _muted;
 
-  /// The turn that was answering when the mic was muted: it is still spoken to its end.
-  int? _voicedTurn;
 
-  /// Mutes Minerva while the Mac's output is muted or at volume 0 ([_syncOutput]).
-  final _autoMute = AutoMute();
 
   /// Last thing the user said (shown in the status bar).
   @override
@@ -412,18 +405,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       workerFallbacks = loadFallbacks(store, 'workers');
       limits = ProviderLimits(store: store, onChange: notifyListeners);
       activeBrainModel = limits.pick(brainChain);
-      voice = validVoice(int.tryParse(store.get('voice') ?? '')) ?? voice;
-      _muteKey = MuteKey.decode(store.get('mute_key')) ?? MuteKey.space;
-      wakeMode = WakeMode.values.where((m) => m.name == store.get('wake_mode')).firstOrNull ?? WakeMode.off;
-      wakeTimeout = int.tryParse(store.get('wake_timeout') ?? '') ?? defaultWakeTimeout;
+      wakeMode = WakeMode.values.where((m) => m.name == store.get('wake_mode')).firstOrNull ?? defaultWakeMode;
+      final timeout = int.tryParse(store.get('wake_timeout') ?? '');
+      wakeTimeout = timeout != null && timeout >= 1 ? timeout : defaultWakeTimeout;
       _profile = VoiceProfile('${store.dir}/voice_profile.json', model: speakerFile);
       await _profile.load();
-      confirmVoice = store.get('confirm_voice') == 'on';
       _gate.conversation = Duration(minutes: wakeTimeout);
       _pin = VoicePin('${store.dir}/voice_pin.json');
       await _pin.load();
       vault = await Vault.open('${store.dir}/vault');
-      vault.addListener(_pushSettings);
+
+      externalMcp = ExternalMcp('${store.dir}/mcp_servers.json', fill: vault.substitute);
+      await externalMcp.load();
       projects = Projects('${store.dir}/projects');
       workers = Workers(
         store: store,
@@ -433,6 +426,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           HistoryTools(store),
           SkillTools(_skillsDir, readOnly: true),
           VaultTools(vault, readOnly: true),
+          McpTools(externalMcp, readOnly: true),
         ],
         projects: projects,
         scrub: vault.scrubResult,
@@ -478,6 +472,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         CommandTools(vault: vault),
         ComputerTools(vault: vault),
         VaultTools(vault),
+        McpTools(externalMcp),
         MemoryTools(store),
         HistoryTools(store),
         SkillTools(_skillsDir),
@@ -526,7 +521,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         ..start();
       window.onOpenRequested = () => unawaited(_useMac(false));
       await window.init();
-      unawaited(window.setMuteKey(_muteKey));
+
       window.addListener(_syncAudio);
       window.addListener(_syncAway);
       window.addListener(_syncOutput);
@@ -546,7 +541,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         ..add(display.vaultSubmissions.listen(_onVaultSubmission));
       ready = true;
       presence.wake = wakeActive;
-      unawaited(_syncVoiceId());
+      unawaited(_startVoiceId());
       _updatePresence();
       routines.start();
       telegram?.start();
@@ -586,79 +581,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return section;
   }
 
-  // ---------------------------------------------------------------- mute key
-
-  /// The key that mutes and unmutes the Mac's mic (desktop only).
-  MuteKey get muteKey => _muteKey;
-  MuteKey _muteKey = MuteKey.space;
-
-  void setMuteKey(MuteKey key) {
-    _muteKey = key;
-    store.set('mute_key', key == MuteKey.space ? null : key.encode());
-    unawaited(window.setMuteKey(key));
-    notifyListeners();
-  }
-
-  // ---------------------------------------------------------------- voice
-
-  /// Switches the voice the replies are read with, from the next sentence on.
-  @override
-  void setVoice(int voice) {
-    final v = validVoice(voice);
-    if (v == null) return;
-    this.voice = v;
-    store.set('voice', v == defaultVoice ? null : '$v');
-    _speaker.voice = v;
-    notifyListeners();
-  }
-
   // ---------------------------------------------------------------- wake word
 
-  @override
-  void setWakeMode(WakeMode mode) {
-    wakeMode = mode;
-    store.set('wake_mode', mode == WakeMode.off ? null : mode.name);
-    unawaited(_syncVoiceId());
-    _wakeChanged();
-  }
-
-  @override
-  void setWakeTimeout(int minutes) {
-    if (minutes < 1) return;
-    wakeTimeout = minutes;
-    _gate.conversation = Duration(minutes: minutes);
-    store.set('wake_timeout', minutes == defaultWakeTimeout ? null : '$minutes');
-    if (_foreign) _setForeign(true);
-    notifyListeners();
-  }
-
-  @override
-  void resetVoiceProfile() {
-    _setForeign(false);
-    _gate.reset();
-    unawaited(_profile.reset().then((_) {
-      if (voiceId == VoiceIdState.ready) voiceId = VoiceIdState.enrolling;
-      notifyListeners();
-    }));
-  }
-
-  /// Speaker identification runs only in automatic mode or while confirming the owner's voice: the
-  /// model is downloaded the first time and loaded into the listener. If it fails, both do nothing
-  /// (as off).
-  Future<void> _syncVoiceId() async {
-    final run = ++_voiceIdRun;
-    final on = wakeMode == WakeMode.auto || confirmVoice;
-    if (wakeMode != WakeMode.auto) _setForeign(false);
-    if (on == (voiceId != VoiceIdState.off && voiceId != VoiceIdState.failed)) return;
-    voiceId = on ? VoiceIdState.loading : VoiceIdState.off;
+  /// Speaker identification is always on (confirming the owner's voice needs it, and automatic
+  /// wake word mode too): the model is downloaded the first time and loaded into the listener. If
+  /// it fails, both do nothing.
+  Future<void> _startVoiceId() async {
+    voiceId = VoiceIdState.loading;
     notifyListeners();
     try {
-      await _listener.identifySpeakers(on ? await models.speaker() : null);
-      if (run != _voiceIdRun || !on) return;
+      await _listener.identifySpeakers(await models.speaker());
       voiceId = _profile.ready ? VoiceIdState.ready : VoiceIdState.enrolling;
     } catch (e) {
       debugPrint('voice id: $e');
-      if (run != _voiceIdRun || !on) return;
       voiceId = VoiceIdState.failed;
     }
     notifyListeners();
@@ -684,37 +619,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return _gate.heard(match, DateTime.now());
   }
 
-  @override
-  void setConfirmVoice(bool on) {
-    if (on == confirmVoice) return;
-    confirmVoice = on;
-    store.set('confirm_voice', on ? 'on' : null);
-    if (!on) _dropHeld();
-    unawaited(_syncVoiceId());
-    notifyListeners();
-  }
-
-  @override
-  bool get hasVoicePin => ready && _pin.isSet;
-
-  @override
-  Future<bool> setVoicePin({String? current, String? pin}) async {
-    if (!ready || (pin != null && !VoicePin.valid(pin))) return false;
-    if (_pin.isSet && (current == null || !await _pin.verify(current))) return false;
-    if (pin == null) {
-      await _pin.clear();
-    } else {
-      await _pin.set(pin);
-    }
-    debugPrint('voice pin: ${pin == null ? 'removed' : 'set'}');
-    notifyListeners();
-    return true;
-  }
-
-  /// What was just said waits for the owner to confirm it is theirs ([VoiceGate]): only with
-  /// [confirmVoice] on and the profile enrolled; otherwise everything is taken as before.
+  /// What was just said waits for the owner to confirm it is theirs ([VoiceGate]; always on): once
+  /// the profile is enrolled; until then everything is taken as before.
   bool _mustConfirm(VoiceSighting? seen) {
-    if (!confirmVoice || voiceId != VoiceIdState.ready || !_profile.ready) return false;
+    if (voiceId != VoiceIdState.ready || !_profile.ready) return false;
     return _gate.check(seen?.match, DateTime.now()) == GateVerdict.confirm;
   }
 
@@ -853,13 +761,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     cancelPin();
   }
 
-  /// Drops the order waiting to be confirmed (confirming was turned off).
-  void _dropHeld() {
-    if (_held == null) return;
-    _held = null;
-    _abandonCheck();
-    if (activity == strings.confirmIdentityActivity) _setActivity('');
-  }
 
   void _setForeign(bool on) {
     _foreignTimer?.cancel();
@@ -942,6 +843,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         projects.promptSection(),
         webhooks?.promptSection() ?? '',
         telegram?.promptSection() ?? '',
+        externalMcp.promptSection(),
       ]),
       mcpUrl: _mcp.url,
       workDir: '${store.dir}/brain',
@@ -1039,11 +941,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onEvent = _onDisplayEvent
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
-      ..onVaultDelete = _onPhoneVaultDelete
-      ..onMute = ((on) {
-        _autoMute.manual();
-        muted = on;
-      })
+
       ..onIdle = _onAudioIdle
       ..onJoin = _phoneJoined
       ..onLeave = _phoneLeft;
@@ -1131,7 +1029,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _pushSettings() {
     final p = phone;
     if (p == null || !p.active || !ready) return;
-    final hooks = webhooks;
     p.pushSettings({
       'brain': brainModel.toJson(),
       'workers': workerModel.toJson(),
@@ -1148,29 +1045,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'unavailable': [for (final p in unavailableProviders) p.name],
       'fast_unavailable': fastUnavailable,
       'language': languageSetting.value,
-      'voice': voice,
-      'wake_mode': wakeMode.name,
-      'wake_timeout': wakeTimeout,
-      'voice_id': voiceId.name,
-      'voice_samples': voiceSamples,
-      'confirm_voice': confirmVoice,
-      'voice_pin': hasVoicePin,
-      // Names and field names only: credential values never leave the vault.
-      'vault': {
-        'error': vault.loadError,
-        'credentials': [
-          for (final c in vault.credentials)
-            {'name': c.name, 'description': c.description, 'fields': [for (final f in c.fields) f.name]},
-        ],
-      },
-      if (hooks != null)
-        'webhooks': {
-          'on': hooks.online && hooks.certOk,
-          'status': hooks.status,
-          'hooks': [
-            for (final h in hooks.hooks) {'name': h.name, 'description': h.description, 'url': hooks.urlOf(h)},
-          ],
-        },
     });
   }
 
@@ -1196,31 +1070,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final code = m['language'] is String ? m['language'] as String : null;
       if (validLanguage(code) != languageSetting.value) unawaited(setLanguage(code));
     }
-    final v = m['voice'];
-    if (v is num && v.toInt() != voice) setVoice(v.toInt());
-    final wake = WakeMode.values.where((w) => w.name == m['wake_mode']).firstOrNull;
-    if (wake != null && wake != wakeMode) setWakeMode(wake);
-    final timeout = m['wake_timeout'];
-    if (timeout is num && timeout.toInt() != wakeTimeout) setWakeTimeout(timeout.toInt());
-    if (m['voice_reset'] == true) resetVoiceProfile();
-    final confirm = m['confirm_voice'];
-    if (confirm is bool && confirm != confirmVoice) setConfirmVoice(confirm);
-    final pin = m['voice_pin'];
-    if (pin is Map) {
-      final current = pin['current'], to = pin['pin'];
-      unawaited(setVoicePin(current: current is String ? current : null, pin: to is String ? to : null)
-          .then((ok) => phone?.pinResult(ok)));
-    }
-  }
-
-  /// The user deleted a credential on the phone.
-  Future<void> _onPhoneVaultDelete(String name) async {
-    if (!ready) return;
-    try {
-      await vault.delete(name);
-    } catch (e) {
-      debugPrint('vault: could not delete $name from the phone: $e');
-    }
   }
 
   @override
@@ -1231,37 +1080,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     super.notifyListeners();
   }
 
-  set muted(bool value) => _setMuted(value);
-
-  /// [silent]: muted because nobody can hear the Mac, so the answer in progress is not spoken to
-  /// its end either (what is left of it is held like the later ones).
-  void _setMuted(bool value, {bool silent = false}) {
-    if (value == _muted) return;
-    _muted = value;
-    presence.muted = value;
-    if (value) {
-      _listener.flush();
-      // Only the mic goes off: the answer in progress is still spoken (later ones are held).
-      _voicedTurn = busy && !_telegramTurn && !silent ? _generation : null;
-    }
-    _updatePresence();
-    if (!value) _drainNotices();
-    notifyListeners();
-  }
-
-  @override
-  void toggleMute() {
-    _autoMute.manual();
-    muted = !_muted;
-  }
-
-  /// Minerva is muted while the Mac's output is muted or at volume 0 (not while a phone is
-  /// connected: it speaks there), and back as it was when the sound returns ([AutoMute]).
+  /// Minerva is muted while nobody can hear the Mac: its output muted or at volume 0 (not while a
+  /// phone is connected: it speaks there). There is no mute button: the volume is the mute. Muted,
+  /// the mic is off and what she would say is held, or written on Telegram ([_ask]).
   void _syncOutput() {
-    final m = _autoMute.output(silent: window.outputSilent && !onPhone, muted: _muted);
-    if (m == null) return;
-    debugPrint('auto mute: ${m ? 'on' : 'off'} (Mac output ${window.outputSilent ? 'silent' : 'audible'})');
-    _setMuted(m, silent: m);
+    final m = window.outputSilent && !onPhone;
+    if (m == _muted) return;
+    debugPrint('mute: ${m ? 'on' : 'off'} (Mac output ${window.outputSilent ? 'silent' : 'audible'})');
+    _muted = m;
+    presence.muted = m;
+    if (m) _listener.flush();
+    _updatePresence();
+    if (!m) _drainNotices();
+    notifyListeners();
   }
 
   // ---------------------------------------------------------------- input
@@ -1583,11 +1414,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       return;
     }
     if (!_muted && _unsaid.isNotEmpty) {
-      // The user unmuted: what Minerva could not say, told now in a few words.
+      // The sound is back: what Minerva could not say, told now in a few words.
       final held = _unsaid.join(' ');
       _unsaid.clear();
       _turnSpeechEnd = null;
-      _ask('[unmuted] The user unmuted the mic and is listening again. While it was muted you could not '
+      _ask('[unmuted] The Mac\'s sound is back and the user is listening again. While it was off you could not '
           'speak; this is what you would have said:\n$held\nTell them now, briefly: one short summary if '
           'there are several things, and skip what no longer matters.', notice: true);
       return;
@@ -1653,13 +1484,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
   }
 
-  /// Speaks [text] in the brain's language, or [lang] (for the app's own lines); while the mic
-  /// is muted it is held for when the user unmutes (unless it ends the answer it was muted in).
-  /// Muted turns are written on Telegram instead when it can be ([_ask]): only those without a
-  /// chat get here.
+  /// Speaks [text] in the brain's language, or [lang] (for the app's own lines); while Minerva is
+  /// muted it is held for when the sound comes back. Muted turns are written on Telegram instead
+  /// when it can be ([_ask]): only those without a chat get here.
   void _say(String text, {String? lang}) {
     if (Speaker.cleanForSpeech(text).isEmpty) return;
-    if (_muted && _generation != _voicedTurn) return _hold(text);
+    if (_muted) return _hold(text);
     _spokenStatus = '';
     _pendingTts++;
     _speaker.say(_generation, text, lang: lang);
@@ -1938,6 +1768,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _listener.dispose();
       _speaker.dispose();
       unawaited(_mcp.stop());
+      unawaited(externalMcp.closeAll());
       store.close();
     }
     presence.dispose();

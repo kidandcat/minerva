@@ -15,6 +15,9 @@ abstract interface class AssistantUi implements Listenable {
 
   bool get ready;
   String? get error;
+
+  /// Minerva is muted: nobody can hear the Mac (its output muted or at volume 0). There is no
+  /// mute button; the volume is the mute.
   bool get muted;
 
   /// What the brain is doing right now ("Buscando en la web…"), or empty.
@@ -28,8 +31,6 @@ abstract interface class AssistantUi implements Listenable {
 
   /// A short note about the desktop–phone link for the status bar, or empty.
   String get linkNote;
-
-  void toggleMute();
 
   /// The PIN asked for on screen to confirm an order is the owner's (no fingerprint to ask for, or
   /// the user chose the PIN), or null.

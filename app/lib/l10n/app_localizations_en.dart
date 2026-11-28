@@ -58,49 +58,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get micMuted => 'Microphone muted · space to unmute';
-
-  @override
-  String micMutedKey(String key) {
-    return 'Microphone muted · $key to unmute';
-  }
-
-  @override
-  String get muteKey => 'Mute key';
-
-  @override
-  String muteKeyCurrent(String key) {
-    return 'Mutes and unmutes the mic: $key';
-  }
-
-  @override
-  String get muteKeyHint =>
-      'A key on its own works while Minerva is on screen and you are not typing. Caps Lock and combos with ⌘ or ⌃ work in any app, also while Minerva is closed.';
-
-  @override
-  String get muteKeyRecording => 'Press the new key or combo… (Esc cancels)';
-
-  @override
-  String get muteKeyChange => 'Change';
-
-  @override
-  String get muteKeyCapsLock => 'Use Caps Lock';
-
-  @override
-  String get muteKeyReset => 'Reset to Space';
-
-  @override
-  String get muteKeyNoAccess =>
-      'To use it in other apps, Minerva needs Accessibility (and maybe Input Monitoring) in System Settings → Privacy & Security.';
-
-  @override
-  String get muteKeyGrant => 'Open settings';
-
-  @override
-  String get keySpace => 'Space';
-
-  @override
-  String get keyCapsLock => 'Caps Lock';
+  String get micMuted => 'Muted · turn the Mac\'s volume up to hear her';
 
   @override
   String get linkNoteOnPhone => 'Phone connected · the Mac is silent';
@@ -130,25 +88,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get close => 'Close';
-
-  @override
-  String get copy => 'Copy';
-
-  @override
-  String get webhooks => 'Webhooks';
-
-  @override
-  String get webhooksActive => 'Webhooks active';
-
-  @override
-  String get webhooksExplanation =>
-      'Other services can notify Minerva by calling a webhook\'s address (with any path after it). Each webhook has its own secret address; ask Minerva to create one for each service. The encryption ends on this Mac: the relay does not see what arrives. Keep the addresses private: whoever has one can write to Minerva.';
-
-  @override
-  String get webhooksNone => 'No webhooks yet. Ask Minerva to create one.';
-
-  @override
-  String get addressCopied => 'Address copied';
 
   @override
   String get webhooksHelperMissing =>
@@ -323,34 +262,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get vaultHideSecret => 'Hide';
 
   @override
-  String get vaultCredentials => 'Credentials';
-
-  @override
-  String get vaultDialogIntro =>
-      'Logins and tokens the assistant can use without seeing them. To add one, ask the assistant; it shows a form for it.';
-
-  @override
-  String get vaultEmpty => 'No credentials saved yet.';
-
-  @override
-  String get delete => 'Delete';
-
-  @override
-  String vaultDeleteConfirm(String name) {
-    return 'Delete the credential \"$name\"?';
-  }
-
-  @override
-  String vaultFields(String names) {
-    return 'Fields: $names';
-  }
-
-  @override
-  String vaultUnavailable(String error) {
-    return 'The vault is not available: $error';
-  }
-
-  @override
   String get language => 'Language';
 
   @override
@@ -512,19 +423,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsAppliedOnComputer =>
       'These are the computer\'s settings: changes apply to Minerva there.';
-
-  @override
-  String get voice => 'Voice';
-
-  @override
-  String voiceFemale(int n) {
-    return 'Female $n';
-  }
-
-  @override
-  String voiceMale(int n) {
-    return 'Male $n';
-  }
 
   @override
   String get activityUsingPhone => 'Using the phone…';
@@ -702,51 +600,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelSpeaker => 'Voice identification (CAM++)';
 
   @override
-  String get wakeMode => 'Wake word';
-
-  @override
-  String get wakeModeOff => 'Off';
-
-  @override
-  String get wakeModeOn => 'Always';
-
-  @override
-  String get wakeModeAuto => 'By voice';
-
-  @override
-  String get wakeActive => 'Wake word on: say \"Minerva…\"';
-
-  @override
-  String get wakeTimeout => 'Back off after';
-
-  @override
-  String wakeTimeoutMinutes(int minutes) {
-    return 'Back off after $minutes min';
-  }
-
-  @override
-  String minutes(int minutes) {
-    return '$minutes min';
-  }
-
-  @override
-  String get voiceIdLoading => 'Loading voice identification…';
-
-  @override
-  String voiceIdEnrolling(int done, int total) {
-    return 'Learning your voice ($done/$total)';
-  }
-
-  @override
-  String get voiceIdReady => 'Your voice is learned';
-
-  @override
-  String get voiceIdFailed => 'Voice identification unavailable';
-
-  @override
-  String get voiceIdReset => 'Learn my voice again';
-
-  @override
   String get confirmIdentityActivity => 'Confirm it\'s you…';
 
   @override
@@ -775,50 +628,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pinWrong => 'Wrong PIN, try again';
-
-  @override
-  String get confirmVoice => 'Confirm it\'s me when unsure';
-
-  @override
-  String get confirmVoiceNote =>
-      'With Touch ID, the phone\'s fingerprint or the PIN, only when one voice is around';
-
-  @override
-  String get voicePinSet => 'Set PIN…';
-
-  @override
-  String get voicePinChange => 'Change PIN…';
-
-  @override
-  String get voicePinTitle => 'Confirmation PIN';
-
-  @override
-  String get voicePinIntro =>
-      'For confirming it\'s you where there is no fingerprint. Only a salted hash of it is kept on this computer.';
-
-  @override
-  String get voicePinCurrent => 'Current PIN';
-
-  @override
-  String get voicePinNew => 'New PIN (4–12 digits)';
-
-  @override
-  String get voicePinRepeat => 'Repeat the new PIN';
-
-  @override
-  String get voicePinRemove => 'Remove PIN';
-
-  @override
-  String get voicePinMismatch => 'They don\'t match';
-
-  @override
-  String get voicePinInvalid => '4 to 12 digits';
-
-  @override
-  String get voicePinRefused => 'The current PIN is wrong';
-
-  @override
-  String get voicePinNone => 'No PIN: only a fingerprint can confirm';
 
   @override
   String get save => 'Save';

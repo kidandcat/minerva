@@ -14,7 +14,8 @@ import 'dart:typed_data';
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
 ///                     state {mode, activity, heard, jobs, workers, muted, wake, voice?}
-///                                                     (wake: wake word mode is on now; voice
+///                                                     (muted: nobody can hear the Mac; wake:
+///                                                     wake word mode is on now; voice
 ///                                                     {c, n}: how sure the last judged utterance
 ///                                                     was the owner's, 0..1, n its sequence)
 ///                     stop                            drop the queued voice (barge-in)
@@ -32,17 +33,12 @@ import 'dart:typed_data';
 ///                                                     pin {pin} the PIN typed, checked on the
 ///                                                     host)
 ///                     confirm_cancel                  give up on the confirm in progress
-///                     pin_result {ok}                 whether set {voice_pin} changed the PIN
 ///                     partial {name, json}            streaming tool input (progressive show)
 ///                     cancel_partial
-///                     settings {brain, workers, catalog, fast_unavailable, language, voice,
-///                               wake_mode (off|on|auto), wake_timeout (minutes),
-///                               voice_id (off|loading|enrolling|ready|failed), voice_samples,
-///                               confirm_voice, voice_pin (a PIN is set),
-///                               vault: {error, credentials: [{name, description, fields}]},
-///                               webhooks?: {on, status, hooks: [{name, description, url}]}}
+///                     settings {brain, workers, brain_fallbacks, worker_fallbacks,
+///                               active_brain, limits, catalogs, catalog, unavailable,
+///                               fast_unavailable, language}
 ///                                                     the desktop's settings, when they change
-///                                                     (field names only, never vault values)
 ///                     usage {providers: [{provider, read_at, windows: [{kind, used, resets_at?,
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
@@ -58,20 +54,14 @@ import 'dart:typed_data';
 ///                                                     wrote it, EXIF orientation not applied)
 ///                     idle {n}                        voice queue drained after n voice frames
 ///                     event {text}                    a display action ("[display] ...")
-///                     mute {on}                       the user muted or unmuted the phone mic
 ///                     vault {name, description, fields: [{name, value, secret}]}
 ///                                                     a credential typed in a vault form; the
 ///                                                     host saves it in its vault, never in the
 ///                                                     brain's conversation
-///                     set {brain?, workers?, language?, voice?, wake_mode?, wake_timeout?,
-///                          voice_reset?, confirm_voice?, voice_pin?: {current?, pin?}}
+///                     set {brain?, workers?, brain_fallbacks?, worker_fallbacks?, language?}
 ///                                                     the user changed settings on the phone
 ///                                                     (brain/workers: {model, effort, fast};
-///                                                     language null: follow the OS;
-///                                                     voice_reset true: learn the voice again;
-///                                                     voice_pin: set the PIN, or remove it with
-///                                                     no pin, answered with pin_result)
-///                     vault_delete {name}             the user deleted a credential
+///                                                     language null: follow the OS)
 class RemoteProtocol {
   static const kindMic = 1;
   static const kindVoice = 2;

@@ -48,7 +48,7 @@ class PhoneHost extends ChangeNotifier {
 
   void Function(Float32List samples)? onMic;
   void Function(String text)? onEvent;
-  void Function(bool on)? onMute;
+
 
   /// A credential the user typed in a vault form on the phone (for the vault, not the brain).
   void Function(VaultSubmission submission)? onVault;
@@ -56,8 +56,6 @@ class PhoneHost extends ChangeNotifier {
   /// The user changed settings on the phone (any of the keys of [pushSettings]).
   void Function(Map<String, dynamic> settings)? onSettings;
 
-  /// The user deleted a credential on the phone.
-  void Function(String name)? onVaultDelete;
 
   /// The phone finished playing everything it was sent.
   void Function()? onIdle;
@@ -118,16 +116,11 @@ class PhoneHost extends ChangeNotifier {
       case 'event':
         final text = m['text'];
         if (active && text is String && text.isNotEmpty) onEvent?.call(text);
-      case 'mute':
-        if (active) onMute?.call(m['on'] == true);
       case 'vault':
         final submission = VaultSubmission.fromJson(m);
         if (active && submission != null) onVault?.call(submission);
       case 'set':
         if (active) onSettings?.call(m);
-      case 'vault_delete':
-        final name = m['name'];
-        if (active && name is String && name.isNotEmpty) onVaultDelete?.call(name);
     }
   }
 
@@ -202,10 +195,6 @@ class PhoneHost extends ChangeNotifier {
     if (active) link.send({'t': 'confirm_cancel'});
   }
 
-  /// Whether the PIN change the phone asked for (`set` with `voice_pin`) was made.
-  void pinResult(bool ok) {
-    if (active) link.send({'t': 'pin_result', 'ok': ok});
-  }
 
   // ---------------------------------------------------------------- state
 

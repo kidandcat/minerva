@@ -104,22 +104,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   Set<BrainProvider> unavailableProviders = {};
   @override
   String? fastUnavailable;
-  @override
-  int voice = defaultVoice;
-  @override
-  WakeMode wakeMode = WakeMode.off;
-  @override
-  int wakeTimeout = defaultWakeTimeout;
-  @override
+  /// Wake word mode is on now on the desktop: the orb is blue.
   bool wakeActive = false;
-  @override
-  VoiceIdState voiceId = VoiceIdState.off;
-  @override
-  int voiceSamples = 0;
-  @override
-  bool confirmVoice = false;
-  @override
-  bool hasVoicePin = false;
 
   /// The PIN pad over the orb, while the desktop asks to confirm with the PIN (`confirm` tool).
   @override
@@ -130,23 +116,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   /// Bumped by every `confirm` and `confirm_cancel`: a fingerprint answer for an older one is old.
   int _confirmSeq = 0;
 
-  /// The desktop's answer to the PIN change in progress ([setVoicePin]).
-  Completer<bool>? _pinChange;
 
   /// The voice gauge's last sequence number from the desktop (null: none yet since it joined).
   int? _voiceN;
 
-  /// The desktop's saved credentials: names, descriptions and field names (never values).
-  List<({String name, String description, List<String> fields})> credentials = const [];
-
-  /// Why the desktop's vault can't be used, or null.
-  String? vaultError;
-
-  /// The desktop's webhooks (null when it does not run them), its status line, and whether they
-  /// can be received.
-  List<({String name, String description, String? url})>? webhooks;
-  String webhooksStatus = '';
-  bool webhooksOn = false;
 
   /// The plan usage of the desktop's providers, for the usage rings.
   final usage = SentUsage();
@@ -232,10 +205,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           if (_voiceN != null && n.toInt() != _voiceN) presence.showVoice(c.toDouble());
           _voiceN = n.toInt();
         }
-        if (_unmuteOnState) {
-          _unmuteOnState = false;
-          if (muted) return toggleMute();
-        }
         notifyListeners();
       case 'stop':
         unawaited(audio.stop());
@@ -253,10 +222,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         usage.apply(m['providers']);
       case 'confirm_cancel':
         _cancelConfirm();
-      case 'pin_result':
-        final c = _pinChange;
-        _pinChange = null;
-        if (c != null && !c.isCompleted) c.complete(m['ok'] == true);
+
     }
   }
 
@@ -296,36 +262,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     fastUnavailable = m['fast_unavailable'] as String?;
     // The phone's screens follow the desktop's language too.
     languageSetting.value = validLanguage(m['language'] as String?);
-    voice = validVoice((m['voice'] as num?)?.toInt()) ?? voice;
-    wakeMode = WakeMode.values.where((w) => w.name == m['wake_mode']).firstOrNull ?? wakeMode;
-    wakeTimeout = (m['wake_timeout'] as num?)?.toInt() ?? wakeTimeout;
-    voiceId = VoiceIdState.values.where((v) => v.name == m['voice_id']).firstOrNull ?? voiceId;
-    voiceSamples = (m['voice_samples'] as num?)?.toInt() ?? voiceSamples;
-    confirmVoice = m['confirm_voice'] == true;
-    hasVoicePin = m['voice_pin'] == true;
-    final vault = m['vault'] is Map ? m['vault'] as Map : const {};
-    vaultError = vault['error'] as String?;
-    credentials = [
-      for (final c in vault['credentials'] as List? ?? const [])
-        if (c is Map && c['name'] is String)
-          (
-            name: c['name'] as String,
-            description: '${c['description'] ?? ''}',
-            fields: [for (final f in c['fields'] as List? ?? const []) '$f'],
-          ),
-    ];
-    final hooks = m['webhooks'];
-    if (hooks is Map) {
-      webhooksOn = hooks['on'] == true;
-      webhooksStatus = '${hooks['status'] ?? ''}';
-      webhooks = [
-        for (final h in hooks['hooks'] as List? ?? const [])
-          if (h is Map && h['name'] is String)
-            (name: h['name'] as String, description: '${h['description'] ?? ''}', url: h['url'] as String?),
-      ];
-    } else {
-      webhooks = null;
-    }
     notifyListeners();
   }
 
@@ -365,47 +301,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _set({'language': languageSetting.value});
   }
 
-  @override
-  void setVoice(int voice) {
-    final v = validVoice(voice);
-    if (v == null) return;
-    this.voice = v;
-    _set({'voice': v});
-  }
-
-  @override
-  void setWakeMode(WakeMode mode) {
-    wakeMode = mode;
-    _set({'wake_mode': mode.name});
-  }
-
-  @override
-  void setWakeTimeout(int minutes) {
-    wakeTimeout = minutes;
-    _set({'wake_timeout': minutes});
-  }
-
-  @override
-  void resetVoiceProfile() => _set({'voice_reset': true});
-
-  @override
-  void setConfirmVoice(bool on) {
-    confirmVoice = on;
-    _set({'confirm_voice': on});
-  }
-
-  /// The desktop checks the current PIN and keeps the new one's hash (over the encrypted link;
-  /// the phone keeps nothing).
-  @override
-  Future<bool> setVoicePin({String? current, String? pin}) async {
-    if (!_hostReady) return false;
-    final c = _pinChange = Completer<bool>();
-    link.send({
-      't': 'set',
-      'voice_pin': {'current': ?current, 'pin': ?pin},
-    });
-    return c.future.timeout(const Duration(seconds: 15), onTimeout: () => false);
-  }
 
   /// Asks for the phone's fingerprint (replaced in tests).
   @visibleForTesting
@@ -464,12 +359,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _endPinEntry(null);
   }
 
-  /// Deletes one of the desktop's credentials.
-  void deleteCredential(String name) {
-    credentials = [for (final c in credentials) if (c.name != name) c];
-    link.send({'t': 'vault_delete', 'name': name});
-    notifyListeners();
-  }
 
   Future<void> _startAudio(int rate) async {
     if (_audioStarting) return;
@@ -565,17 +454,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   void _onMic(Float32List samples) {
     if (!audio.isPlaying) presence.addAudio(samples, 16000);
-    if (muted || !_hostReady) return;
+    if (!_hostReady) return;
     link.sendAudio(RemoteProtocol.kindMic, samples);
   }
 
-  @override
-  void toggleMute() {
-    muted = !muted;
-    presence.muted = muted;
-    link.send({'t': 'mute', 'on': muted});
-    notifyListeners();
-  }
 
   /// Back in the foreground: reconnect at once instead of waiting for the next retry, and tell the
   /// desktop when the phone control's setup changed (the user may come back from its settings).
@@ -590,16 +472,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (await phoneControl.refresh() && _hostReady) link.send({'t': 'control', ...phoneControl.status});
   }
 
-  /// Opened as the phone's assistant: unmute and reconnect at once, so the mic streams to the
-  /// desktop as soon as it says hello.
-  void listenNow() {
-    if (!_hostReady) _unmuteOnState = true;
-    if (muted) toggleMute();
-    link.reconnectNow();
-  }
-
-  /// [listenNow] ran before the desktop was there: unmute once it tells its state.
-  bool _unmuteOnState = false;
+  /// Opened as the phone's assistant: reconnect at once, so the mic streams to the desktop as
+  /// soon as it says hello.
+  void listenNow() => link.reconnectNow();
 
   @override
   void dispose() {

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/pin_pad.dart';
-import 'package:minerva/app/settings.dart';
 import 'package:minerva/brain/fallback.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
@@ -31,20 +30,6 @@ Map<String, dynamic> _settings() => {
       },
       'fast_unavailable': null,
       'language': 'es',
-      'voice': 6,
-      'vault': {
-        'error': null,
-        'credentials': [
-          {'name': 'github', 'description': 'GitHub login', 'fields': ['username', 'password']},
-        ],
-      },
-      'webhooks': {
-        'on': true,
-        'status': 'Activo',
-        'hooks': [
-          {'name': 'ci', 'description': 'Builds', 'url': 'https://abc.minerva.kidandcat.com/k/'},
-        ],
-      },
     };
 
 void main() {
@@ -59,9 +44,7 @@ void main() {
       ..handleMessage({'t': 'hello'})
       ..handleMessage(_settings());
     expect(languageSetting.value, 'es');
-    expect(a.voice, 6);
     expect(a.workerModel.model, 'sonnet');
-    expect(a.credentials.single.fields, ['username', 'password']);
     a.handleMessage({
       't': 'usage',
       'providers': [
@@ -86,15 +69,14 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Ajustes'), findsOneWidget);
     expect(find.text('Claude · Opus 5.5 · Bajo'), findsOneWidget);
-    expect(find.text('Masculina 2'), findsOneWidget);
-    final list = find.byType(Scrollable).first;
-    await tester.scrollUntilVisible(find.text('ci'), 200, scrollable: list);
-    expect(find.text('github'), findsOneWidget);
+    // No voice, wake word, PIN, credentials nor webhooks: Minerva handles those herself.
+    expect(find.text('Voz'), findsNothing);
+    expect(find.text('Palabra de activación'), findsNothing);
+    expect(find.text('Confirmar que soy yo si duda'), findsNothing);
+    expect(find.text('CREDENCIALES'), findsNothing);
+    expect(find.text('WEBHOOKS'), findsNothing);
 
     // The model picker fits the phone too.
-    // Back to the top (under the app bar the tile would not take the tap).
-    await tester.drag(list, const Offset(0, 2000));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Conversación'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -106,48 +88,16 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('the phone shows and changes the wake word mode, and its orb turns blue with it', (tester) async {
-    tester.view.physicalSize = const Size(377, 702);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  test("the phone's orb turns blue with the desktop's wake word", () {
     final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
     a
       ..handleMessage({'t': 'hello'})
-      ..handleMessage(_settings()
-        ..['wake_mode'] = 'auto'
-        ..['wake_timeout'] = 10
-        ..['voice_id'] = 'enrolling'
-        ..['voice_samples'] = 2);
-    expect(a.wakeMode, WakeMode.auto);
-    expect(a.wakeTimeout, 10);
-    expect(a.voiceId, VoiceIdState.enrolling);
+      ..handleMessage(_settings());
     a.handleMessage({'t': 'state', 'mode': 'listening', 'wake': true});
     expect(a.wakeActive, isTrue);
     expect(a.presence.wake, isTrue);
     a.handleMessage({'t': 'state', 'mode': 'listening'});
     expect(a.presence.wake, isFalse);
-
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('es'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: RemoteSettingsPage(assistant: a),
-    ));
-    await tester.pumpAndSettle();
-    final list = find.byType(Scrollable).first;
-    await tester.scrollUntilVisible(find.text('Aprendiendo tu voz (2/5)'), 100, scrollable: list);
-    await tester.scrollUntilVisible(find.text('Por voz'), -100, scrollable: list);
-    expect(find.text('Por voz'), findsOneWidget);
-    expect(find.text('10 min'), findsOneWidget);
-    await tester.tap(find.text('Por voz'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Siempre').last);
-    await tester.pumpAndSettle();
-    expect(a.wakeMode, WakeMode.on);
-    // Not automatic: no timeout nor voice profile.
-    expect(find.text('10 min'), findsNothing);
-
-    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets("the phone switches the provider, with each provider's models", (tester) async {
@@ -284,18 +234,12 @@ void main() {
       final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
       a
         ..handleMessage({'t': 'hello'})
-        ..handleMessage(_settings()
-          ..['voice_id'] = 'ready'
-          ..['voice_samples'] = 9
-          ..['confirm_voice'] = true
-          ..['voice_pin'] = false);
+        ..handleMessage(_settings());
       return a;
     }
 
     test('the fingerprint first; the PIN pad when it falls back and the desktop has a PIN', () async {
       final a = connected();
-      expect(a.confirmVoice, isTrue);
-      expect(a.hasVoicePin, isFalse);
       final asked = <String?>[];
       var answer = AuthResult.ok;
       a.authenticate = ({required title, required reason, fallback, required cancel}) async {
@@ -340,16 +284,6 @@ void main() {
       expect(a.pinPrompt, isNull);
     });
 
-    test('the desktop answers a PIN change', () async {
-      final a = connected();
-      final change = a.setVoicePin(pin: '2580');
-      a.handleMessage({'t': 'pin_result', 'ok': true});
-      expect(await change, isTrue);
-      final refused = a.setVoicePin(current: '0000');
-      a.handleMessage({'t': 'pin_result', 'ok': false});
-      expect(await refused, isFalse);
-    });
-
     test('the orb shows the voice gauge for each new utterance, not the one from before joining', () {
       final a = connected();
       a.handleMessage({
@@ -371,46 +305,6 @@ void main() {
       });
       expect(a.presence.voiceSeq, 1);
       expect(a.presence.voiceConfidence, 0.2);
-    });
-
-    testWidgets('the settings switch it on and off, and offer the PIN', (tester) async {
-      tester.view.physicalSize = const Size(377, 702);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final a = connected();
-      await tester.pumpWidget(MaterialApp(
-        locale: const Locale('es'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: RemoteSettingsPage(assistant: a),
-      ));
-      await tester.pumpAndSettle();
-      final list = find.byType(Scrollable).first;
-      // The voice profile, also without automatic wake word mode.
-      await tester.scrollUntilVisible(find.text('Tu voz está aprendida'), 100, scrollable: list);
-      await tester.scrollUntilVisible(find.text('Confirmar que soy yo si duda'), -100, scrollable: list);
-      expect(find.text('Sin PIN: solo la huella puede confirmar'), findsOneWidget);
-      await tester.tap(find.text('Poner PIN…'));
-      await tester.pumpAndSettle();
-      expect(find.text('PIN de confirmación'), findsOneWidget);
-      await tester.enterText(find.byType(TextField).at(0), '12');
-      await tester.enterText(find.byType(TextField).at(1), '12');
-      await tester.tap(find.text('Guardar'));
-      await tester.pumpAndSettle();
-      expect(find.text('De 4 a 12 cifras'), findsOneWidget);
-      await tester.enterText(find.byType(TextField).at(0), '1234');
-      await tester.enterText(find.byType(TextField).at(1), '1235');
-      await tester.tap(find.text('Guardar'));
-      await tester.pumpAndSettle();
-      expect(find.text('No coinciden'), findsOneWidget);
-      await tester.tap(find.text('Cancelar'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Confirmar que soy yo si duda'));
-      await tester.pumpAndSettle();
-      expect(a.confirmVoice, isFalse);
-      expect(find.text('Poner PIN…'), findsNothing);
-      await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('the PIN pad sends what is typed, and says when it was wrong', (tester) async {

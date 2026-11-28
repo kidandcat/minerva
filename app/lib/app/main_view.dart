@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../display/display.dart';
 import '../l10n/l10n.dart';
@@ -21,7 +20,7 @@ ThemeData minervaTheme({Color background = kBackground}) => ThemeData(
 /// The main screen, the same on the desktop and on the phone: the presence orb, always in the
 /// middle, the display on top of it (a view takes the whole screen), columns of cards floating at
 /// the orb's sides while nothing is shown, and a slim bar of status notes and actions (the transcript and the activity are spoken, not shown; the orb
-/// turns red when the mic is muted).
+/// turns red while Minerva is muted, i.e. nobody can hear the Mac).
 class MainView extends StatelessWidget {
   const MainView({
     super.key,
@@ -32,7 +31,6 @@ class MainView extends StatelessWidget {
     this.right,
     this.compactOrb = 180,
     this.showDisplay = true,
-    this.muteKey,
     this.background,
   });
 
@@ -61,18 +59,11 @@ class MainView extends StatelessWidget {
   /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
   final bool showDisplay;
 
-  /// The name of the key that unmutes the mic, for the status bar (null: the space bar's note).
-  final String? muteKey;
 
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
   final Color? background;
 
-  void _tapOrb() {
-    if (!assistant.ready) return;
-    HapticFeedback.selectionClick();
-    assistant.toggleMute();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -118,28 +109,12 @@ class MainView extends StatelessWidget {
                         if (showDisplay)
                           DisplayView(
                               controller: a.display, cornerReserve: Size.square(12 + compactOrb), background: background),
-                        // The full orb: the sphere and its inner rings, ~0.3 of the short side around the center.
-                        // Tapping it (or the corner orb) mutes or unmutes the mic.
-                        if (!showing)
-                          LayoutBuilder(
-                            builder: (context, box) => Center(
-                              child: ClipOval(
-                                child: _OrbTap(
-                                  onTap: _tapOrb,
-                                  child: SizedBox.square(dimension: 0.6 * box.biggest.shortestSide),
-                                ),
-                              ),
-                            ),
-                          ),
                         // While something is on screen the presence shrinks to a large orb in the corner.
                         if (showing)
                           Positioned(
                             top: 12,
                             right: 12,
-                            child: _OrbTap(
-                              onTap: _tapOrb,
-                              child: PresenceView(signal: a.presence, compact: true, compactSize: compactOrb),
-                            ),
+                            child: PresenceView(signal: a.presence, compact: true, compactSize: compactOrb),
                           ),
                       ],
                     ),
@@ -159,8 +134,7 @@ class MainView extends StatelessWidget {
           ),
           // The workers' count only when their cards are not on screen (a view is shown, or the
           // window is narrow).
-          StatusBar(
-              assistant: a, actions: actions, leading: leading, jobs: right == null || !sides, muteKey: muteKey),
+          StatusBar(assistant: a, actions: actions, leading: leading, jobs: right == null || !sides),
         ],
       );
     });
@@ -168,8 +142,7 @@ class MainView extends StatelessWidget {
 }
 
 class StatusBar extends StatelessWidget {
-  const StatusBar(
-      {super.key, required this.assistant, this.actions = const [], this.leading, this.jobs = true, this.muteKey});
+  const StatusBar({super.key, required this.assistant, this.actions = const [], this.leading, this.jobs = true});
 
   static const height = 52.0;
 
@@ -179,9 +152,6 @@ class StatusBar extends StatelessWidget {
 
   /// Shows how many background jobs run.
   final bool jobs;
-
-  /// See [MainView.muteKey].
-  final String? muteKey;
 
   @override
   Widget build(BuildContext context) {
@@ -215,7 +185,7 @@ class StatusBar extends StatelessWidget {
             const SizedBox(width: 16),
           ],
           if (a.muted && !narrow)
-            Text(muteKey == null ? l.micMuted : l.micMutedKey(muteKey!),
+            Text(l.micMuted,
                 style: t.bodySmall?.copyWith(color: Colors.redAccent.withValues(alpha: 0.8))),
           if (a.ready && a.linkNote.isNotEmpty && !narrow) ...[
             const SizedBox(width: 16),
@@ -228,16 +198,3 @@ class StatusBar extends StatelessWidget {
   }
 }
 
-/// Tap target over the orb, with a pointer cursor on desktop.
-class _OrbTap extends StatelessWidget {
-  const _OrbTap({required this.onTap, required this.child});
-
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: child),
-      );
-}

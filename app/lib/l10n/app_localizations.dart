@@ -164,83 +164,11 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 worker working} other{{count} workers working}}'**
   String backgroundJobs(int count);
 
-  /// Status bar while the mic is muted.
+  /// Status bar note while nobody can hear the Mac (output muted or at volume 0).
   ///
   /// In en, this message translates to:
-  /// **'Microphone muted · space to unmute'**
+  /// **'Muted · turn the Mac\'s volume up to hear her'**
   String get micMuted;
-
-  /// Status bar while the mic is muted, with the mute key.
-  ///
-  /// In en, this message translates to:
-  /// **'Microphone muted · {key} to unmute'**
-  String micMutedKey(String key);
-
-  /// Setting: the key that mutes and unmutes the mic, and the tooltip of its button.
-  ///
-  /// In en, this message translates to:
-  /// **'Mute key'**
-  String get muteKey;
-
-  /// Mute key dialog: the current key.
-  ///
-  /// In en, this message translates to:
-  /// **'Mutes and unmutes the mic: {key}'**
-  String muteKeyCurrent(String key);
-
-  /// Mute key dialog: where each kind of key works.
-  ///
-  /// In en, this message translates to:
-  /// **'A key on its own works while Minerva is on screen and you are not typing. Caps Lock and combos with ⌘ or ⌃ work in any app, also while Minerva is closed.'**
-  String get muteKeyHint;
-
-  /// Mute key dialog: waiting for the key.
-  ///
-  /// In en, this message translates to:
-  /// **'Press the new key or combo… (Esc cancels)'**
-  String get muteKeyRecording;
-
-  /// Mute key dialog: record a new key.
-  ///
-  /// In en, this message translates to:
-  /// **'Change'**
-  String get muteKeyChange;
-
-  /// Mute key dialog: make Caps Lock the mute key.
-  ///
-  /// In en, this message translates to:
-  /// **'Use Caps Lock'**
-  String get muteKeyCapsLock;
-
-  /// Mute key dialog: back to the default key.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset to Space'**
-  String get muteKeyReset;
-
-  /// Mute key dialog: the permission is missing.
-  ///
-  /// In en, this message translates to:
-  /// **'To use it in other apps, Minerva needs Accessibility (and maybe Input Monitoring) in System Settings → Privacy & Security.'**
-  String get muteKeyNoAccess;
-
-  /// Mute key dialog: ask for the permission.
-  ///
-  /// In en, this message translates to:
-  /// **'Open settings'**
-  String get muteKeyGrant;
-
-  /// Name of the space bar.
-  ///
-  /// In en, this message translates to:
-  /// **'Space'**
-  String get keySpace;
-
-  /// Name of the Caps Lock key.
-  ///
-  /// In en, this message translates to:
-  /// **'Caps Lock'**
-  String get keyCapsLock;
 
   /// Status bar on the Mac while the phone remote is connected.
   ///
@@ -295,42 +223,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close'**
   String get close;
-
-  /// Dialog button.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy'**
-  String get copy;
-
-  /// Webhooks button tooltip and dialog title.
-  ///
-  /// In en, this message translates to:
-  /// **'Webhooks'**
-  String get webhooks;
-
-  /// Webhooks button tooltip while they can be received.
-  ///
-  /// In en, this message translates to:
-  /// **'Webhooks active'**
-  String get webhooksActive;
-
-  /// Webhooks dialog.
-  ///
-  /// In en, this message translates to:
-  /// **'Other services can notify Minerva by calling a webhook\'s address (with any path after it). Each webhook has its own secret address; ask Minerva to create one for each service. The encryption ends on this Mac: the relay does not see what arrives. Keep the addresses private: whoever has one can write to Minerva.'**
-  String get webhooksExplanation;
-
-  /// Webhooks dialog, when none is registered.
-  ///
-  /// In en, this message translates to:
-  /// **'No webhooks yet. Ask Minerva to create one.'**
-  String get webhooksNone;
-
-  /// Snack bar after copying the webhook address.
-  ///
-  /// In en, this message translates to:
-  /// **'Address copied'**
-  String get addressCopied;
 
   /// Webhooks status.
   ///
@@ -644,48 +536,6 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get vaultHideSecret;
 
-  /// Vault button tooltip and dialog title.
-  ///
-  /// In en, this message translates to:
-  /// **'Credentials'**
-  String get vaultCredentials;
-
-  /// Intro of the credentials dialog.
-  ///
-  /// In en, this message translates to:
-  /// **'Logins and tokens the assistant can use without seeing them. To add one, ask the assistant; it shows a form for it.'**
-  String get vaultDialogIntro;
-
-  /// Credentials dialog, no credentials.
-  ///
-  /// In en, this message translates to:
-  /// **'No credentials saved yet.'**
-  String get vaultEmpty;
-
-  /// Delete button / tooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Delete'**
-  String get delete;
-
-  /// Confirmation before deleting a credential.
-  ///
-  /// In en, this message translates to:
-  /// **'Delete the credential \"{name}\"?'**
-  String vaultDeleteConfirm(String name);
-
-  /// Field names of a saved credential, comma-separated.
-  ///
-  /// In en, this message translates to:
-  /// **'Fields: {names}'**
-  String vaultFields(String names);
-
-  /// Credentials dialog when the vault failed to open.
-  ///
-  /// In en, this message translates to:
-  /// **'The vault is not available: {error}'**
-  String vaultUnavailable(String error);
-
   /// Tooltip of the language button in the bottom bar.
   ///
   /// In en, this message translates to:
@@ -962,24 +812,6 @@ abstract class AppLocalizations {
   /// **'These are the computer\'s settings: changes apply to Minerva there.'**
   String get settingsAppliedOnComputer;
 
-  /// Setting: the voice Minerva reads its replies with.
-  ///
-  /// In en, this message translates to:
-  /// **'Voice'**
-  String get voice;
-
-  /// One of the female voices.
-  ///
-  /// In en, this message translates to:
-  /// **'Female {n}'**
-  String voiceFemale(int n);
-
-  /// One of the male voices.
-  ///
-  /// In en, this message translates to:
-  /// **'Male {n}'**
-  String voiceMale(int n);
-
   /// What the assistant is doing (spoken aloud).
   ///
   /// In en, this message translates to:
@@ -1250,84 +1082,6 @@ abstract class AppLocalizations {
   /// **'Voice identification (CAM++)'**
   String get modelSpeaker;
 
-  /// Setting: Minerva only reacts to what begins with "Minerva".
-  ///
-  /// In en, this message translates to:
-  /// **'Wake word'**
-  String get wakeMode;
-
-  /// Wake word mode: off, Minerva takes everything said.
-  ///
-  /// In en, this message translates to:
-  /// **'Off'**
-  String get wakeModeOff;
-
-  /// Wake word mode: always on.
-  ///
-  /// In en, this message translates to:
-  /// **'Always'**
-  String get wakeModeOn;
-
-  /// Wake word mode: on while another voice than the owner's is around.
-  ///
-  /// In en, this message translates to:
-  /// **'By voice'**
-  String get wakeModeAuto;
-
-  /// Tooltip while wake word mode is filtering.
-  ///
-  /// In en, this message translates to:
-  /// **'Wake word on: say \"Minerva…\"'**
-  String get wakeActive;
-
-  /// Setting: minutes automatic wake word mode stays on after another voice.
-  ///
-  /// In en, this message translates to:
-  /// **'Back off after'**
-  String get wakeTimeout;
-
-  /// Menu item: automatic wake word mode turns off after this many minutes without another voice.
-  ///
-  /// In en, this message translates to:
-  /// **'Back off after {minutes} min'**
-  String wakeTimeoutMinutes(int minutes);
-
-  /// A number of minutes.
-  ///
-  /// In en, this message translates to:
-  /// **'{minutes} min'**
-  String minutes(int minutes);
-
-  /// Voice profile: the model is loading.
-  ///
-  /// In en, this message translates to:
-  /// **'Loading voice identification…'**
-  String get voiceIdLoading;
-
-  /// Voice profile: enrolling.
-  ///
-  /// In en, this message translates to:
-  /// **'Learning your voice ({done}/{total})'**
-  String voiceIdEnrolling(int done, int total);
-
-  /// Voice profile: ready.
-  ///
-  /// In en, this message translates to:
-  /// **'Your voice is learned'**
-  String get voiceIdReady;
-
-  /// Voice profile: the model failed.
-  ///
-  /// In en, this message translates to:
-  /// **'Voice identification unavailable'**
-  String get voiceIdFailed;
-
-  /// Action: forget the owner's voice profile and enroll it again.
-  ///
-  /// In en, this message translates to:
-  /// **'Learn my voice again'**
-  String get voiceIdReset;
-
   /// Status while Minerva waits for the owner's fingerprint or PIN (also spoken).
   ///
   /// In en, this message translates to:
@@ -1381,90 +1135,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Wrong PIN, try again'**
   String get pinWrong;
-
-  /// Setting: ask for a fingerprint or the PIN when Minerva is not sure the voice is the owner's.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm it\'s me when unsure'**
-  String get confirmVoice;
-
-  /// Explains the confirm setting.
-  ///
-  /// In en, this message translates to:
-  /// **'With Touch ID, the phone\'s fingerprint or the PIN, only when one voice is around'**
-  String get confirmVoiceNote;
-
-  /// Action: set the confirmation PIN.
-  ///
-  /// In en, this message translates to:
-  /// **'Set PIN…'**
-  String get voicePinSet;
-
-  /// Action: change or remove the confirmation PIN.
-  ///
-  /// In en, this message translates to:
-  /// **'Change PIN…'**
-  String get voicePinChange;
-
-  /// Title of the PIN settings dialog.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirmation PIN'**
-  String get voicePinTitle;
-
-  /// PIN settings dialog: what the PIN is for.
-  ///
-  /// In en, this message translates to:
-  /// **'For confirming it\'s you where there is no fingerprint. Only a salted hash of it is kept on this computer.'**
-  String get voicePinIntro;
-
-  /// Field: the PIN set now.
-  ///
-  /// In en, this message translates to:
-  /// **'Current PIN'**
-  String get voicePinCurrent;
-
-  /// Field: the new PIN.
-  ///
-  /// In en, this message translates to:
-  /// **'New PIN (4–12 digits)'**
-  String get voicePinNew;
-
-  /// Field: the new PIN again.
-  ///
-  /// In en, this message translates to:
-  /// **'Repeat the new PIN'**
-  String get voicePinRepeat;
-
-  /// Action: remove the confirmation PIN.
-  ///
-  /// In en, this message translates to:
-  /// **'Remove PIN'**
-  String get voicePinRemove;
-
-  /// Error: the new PIN and its repetition differ.
-  ///
-  /// In en, this message translates to:
-  /// **'They don\'t match'**
-  String get voicePinMismatch;
-
-  /// Error: not a valid PIN.
-  ///
-  /// In en, this message translates to:
-  /// **'4 to 12 digits'**
-  String get voicePinInvalid;
-
-  /// Error: the current PIN typed is not the one set.
-  ///
-  /// In en, this message translates to:
-  /// **'The current PIN is wrong'**
-  String get voicePinRefused;
-
-  /// Note: no confirmation PIN is set.
-  ///
-  /// In en, this message translates to:
-  /// **'No PIN: only a fingerprint can confirm'**
-  String get voicePinNone;
 
   /// Button: save.
   ///

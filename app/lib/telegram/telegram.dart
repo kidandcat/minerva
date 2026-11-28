@@ -99,10 +99,10 @@ class Telegram extends ChangeNotifier {
 
   /// The tag after the time in a turn's message to the brain, which also says where the answer
   /// goes. [telegram]: the turn is answered on Telegram anyway (a message from there, or a notice
-  /// while the user is away); [phone]: the phone's tag, or empty. While the mic is [muted] the
-  /// user does not want to hear Minerva, so a turn that would be spoken is written on Telegram
-  /// instead (`[telegram] [muted]`) when the chat is [reachable]; without a chat it is held and
-  /// told on unmute ([mutedNote]).
+  /// while the user is away); [phone]: the phone's tag, or empty. While Minerva is [muted] (nobody
+  /// can hear the Mac) a turn that would be spoken is written on Telegram instead
+  /// (`[telegram] [muted]`) when the chat is [reachable]; without a chat it is held and told when
+  /// the sound comes back ([mutedNote]).
   static String turnTag({
     required bool telegram,
     required bool muted,
@@ -515,9 +515,9 @@ class Telegram extends ChangeNotifier {
 Telegram (the written channel):
 - "[telegram]" after the time means the user wrote to you on Telegram (typed, unless marked as a transcribed recording): they can't talk or listen now. Your reply is sent back to them on Telegram as text, not spoken, so the voice rules don't apply: write it (Markdown allowed: **bold**, *italic*, `code`, lists, links), as long as the answer needs, still to the point.
 - A Telegram message that starts "(voice note transcribed…" or "(audio file transcribed…" is a recording the user sent, transcribed locally: read past likely recognition errors as you do with speech, and ask if something important is unclear. Your reply is still written.
-- Don't use the display or Minerva's window for a Telegram message (the user is not at the Mac) unless they ask for it; put everything in the text. Don't ask for credentials with vault_request there: ask the user to save them in Minerva's settings.
+- Don't use the display or Minerva's window for a Telegram message (the user is not at the Mac) unless they ask for it; put everything in the text. Don't ask for credentials with vault_request there: ask the user to type them in your vault_request form when they are back at the Mac or on the phone.
 - A "[telegram]" in front of a worker report, routine, webhook or other event means the user is away from the Mac (they last wrote on Telegram, or Minerva's window is closed): your reply goes to Telegram as text too, written as above.
-- "[telegram] [muted]" after the time means the user muted Minerva's mic on the Mac: they don't want to hear you, so nothing is spoken and your reply to what follows (a worker report, routine, webhook, display action…) goes to Telegram as text, written as above. Keep working as usual; the display still works, but they may not be looking at it, so put what matters in the text. Nothing you sent is repeated when they unmute.
+- "[telegram] [muted]" after the time means the Mac's sound is off (muted or at volume 0): the user can't hear you, so nothing is spoken and your reply to what follows (a worker report, routine, webhook, display action…) goes to Telegram as text, written as above. Keep working as usual; the display still works, but they may not be looking at it, so put what matters in the text. Nothing you sent is repeated when the sound comes back.
 - To give the user a file or photo (one they ask for, a screenshot, something you made or downloaded), send it with telegram_send_file; also when they are at the Mac and ask for it on their phone. Say in your reply what you sent.''';
   }
 

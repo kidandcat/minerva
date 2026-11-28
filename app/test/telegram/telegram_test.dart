@@ -526,7 +526,7 @@ void main() {
     test('the brain is told what a muted turn means', () async {
       final bot = Telegram(token: () => 'TOKEN', chatId: () => 42, dir: Directory.systemTemp.path, onMessage: (_) {});
       expect(bot.promptSection(), contains('"[telegram] [muted]"'));
-      expect(bot.promptSection(), contains('Nothing you sent is repeated when they unmute'));
+      expect(bot.promptSection(), contains('Nothing you sent is repeated when the sound comes back'));
       await bot.close();
     });
   });

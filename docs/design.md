@@ -313,6 +313,27 @@ view "Cenas rápidas" (shown 12s ago)
     [3] card "Quesadillas" — 12 min
 ```
 
+**External MCP servers** (`lib/mcp/external_mcp.dart`, `mcp_tools.dart`). Minerva can add other MCP
+servers by herself; she never needs a settings screen for this. They are kept in
+`<dataDir>/mcp_servers.json` (mode 0600). The file uses the same `mcpServers` shape as Claude Code's
+config: `type` stdio (`command`, `args`, `env`, `cwd`) or http (`url`, `headers`), plus a `description`.
+The servers are **proxied**, not given to the agent CLI. Every provider (Claude, Antigravity, Codex)
+and every worker reaches them the same way, through Minerva's own tools:
+- `mcp_add {name, description?, command?+args?/env?/cwd? | url?+headers?}` adds a server or replaces
+  the one with the same name. It connects to check the server and returns its tools.
+- `mcp_remove {name}` removes a server.
+- `mcp_list` lists the servers, how each one runs and their tools or last error.
+- `mcp_tools {server, tool?}` gives the descriptions and input schemas.
+- `mcp_call {server, tool, arguments}` calls a tool.
+
+Workers get only list, tools and call. A change works at once, also in the conversation already
+running: there is no restart and no reload. Secrets are written as `{{vault:name.field}}` placeholders and saved that
+way. Minerva fills them in only when she starts a stdio server or sends an HTTP request, so they
+never reach an agent's config, a command line or the file. Results go through the vault scrubber.
+Connections open on first use and stay open until the server is removed or exits. Stdio commands
+resolve on the login shell's PATH. The prompt lists the servers by name and description. OAuth-only
+servers (e.g. Melso's) are not supported yet: they need a static token in `headers`.
+
 ### 3.5 Host tools: commands, files and computer use
 
 Minerva controls the Mac with **its own tools**, served from the same embedded MCP server (not the
@@ -402,14 +423,13 @@ it uses the phone when the user asks for something there.
   kind (1 mic, phone→desktop; 2 voice, desktop→phone) then PCM16LE. JSON messages:
   - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,wake}`, `stop`, `reset`,
     `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo; `phone_*` act on the phone), `partial{name,json}`, `cancel_partial`,
-    `settings{brain,workers,catalog,fast_unavailable,language,voice,wake_mode,wake_timeout,voice_id,voice_samples,vault,webhooks?}` (whenever they change;
-    credential and field names only, never values);
+    `settings{brain,workers,catalog,fast_unavailable,language}` (whenever they change);
   - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
     control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
-    `mute{on}`, `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
-    `set{brain?,workers?,language?,voice?,wake_mode?,wake_timeout?,voice_reset?}`, `vault_delete{name}`.
+    `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
+    `set{brain?,workers?,language?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
-  (conversation and worker models with effort and speed, voice, language, wake word, credentials, webhooks). They are
+  (conversation and worker models with effort and speed, language) plus the phone control's setup. They are
   the desktop's: the phone shows the last `settings` it got and sends changes with `set`, which the desktop
   applies as if made there. The phone's screens follow the desktop's language setting.
 - **While the phone is connected the desktop is quiet**: its mic is ignored, the phone's mic feeds the VAD
@@ -501,7 +521,8 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   unset; otherwise it is shut down, so macOS shows no mic in use.
 - **Overlay**: a 132 pt round window with the orb, floating above other apps on every Space,
   on the right edge of the screen, centred vertically, by default; the widgets Minerva pops over
-  other apps keep clear of it. The native window handles the mouse: a click mutes, a drag moves it
+  other apps keep clear of it. The native window handles the mouse. A click opens the full view when
+  the orb is there because the user went to another app (and does nothing otherwise). A drag moves it
   (position kept in `overlayOrigin`), a right click opens the menu. The orb never keeps the
   keyboard: entering it and clicking it give the focus back to the last other app in front. When
   the phone leaves it goes back to open or hidden.
@@ -531,8 +552,8 @@ log in, call APIs or fill passwords **without ever seeing a value** (`app/lib/va
   `[display] saved credential <name> (fields …)` (or `… cancelled`). Vault forms cannot be changed with
   `update`, and `get_state` shows their fields as `•••`. On the phone the submission travels as
   `vault{…}` over the encrypted remote link, never as an `event`. `vault_list` gives names,
-  descriptions and field names; `vault_delete` removes one. The bottom bar's key button lists them
-  (no reveal) and deletes them.
+  descriptions and field names; `vault_delete` removes one. There is no settings screen for them:
+  Minerva lists and deletes them with these tools.
 - **Placeholders**: the brain writes `{{vault:name.field}}`. `write_file` content and `type_text` get the
   value in place. `run_command` instead gets each placeholder rewritten to an environment variable
   reference (`"${MINERVA_VAULT_1}"`, adapted to the quoting around it) and the value passed in the
@@ -592,12 +613,12 @@ own (`app/lib/telegram/`).
     and no phone is connected. The corner orb while Minerva works in other apps counts as open (the
     window is still the user's, they are at the Mac); the orb while a phone is connected answers on
     the phone by voice.
-- **While muted**: muting the mic means the user doesn't want to hear Minerva either. The answer in
-  progress is still spoken to its end, but every later turn that would be spoken (worker reports,
-  routines, webhooks, display actions…) is answered on Telegram instead, tagged `[telegram] [muted]`
-  (`Telegram.turnTag`; the prompt says the display still works but may not be looked at). Nothing
-  sent there is repeated on unmute. Without a token and chat, what Minerva would say is held
-  (`[muted: …]`) and told briefly on unmute (an `[unmuted]` turn).
+- **While muted** (the Mac's sound is off or at volume 0, see 5): nobody can hear Minerva. Every turn
+  that would be spoken (worker reports, routines, webhooks, display actions…) is answered on Telegram
+  instead, tagged `[telegram] [muted]` (`Telegram.turnTag`). The prompt says the display still works
+  but may not be looked at. Nothing sent there is repeated when the sound comes back. Without a token
+  and chat, what Minerva would say is held (`[muted: …]`) and told briefly when the sound comes back
+  (an `[unmuted]` turn).
 - **Voice at the same time**: a Telegram answer has nothing to talk over, so speech starting does not
   barge in; a real utterance stops it and the voice takes over.
 
@@ -663,32 +684,22 @@ barge-in.
   or within 2 s after it started, the barge-in is treated as a continuation: the previous transcript
   and the new one are merged and sent as one turn. Latency stays low and split sentences are fixed;
   tested live.
-- **Activation**: always listening while the app runs. The **mute key** toggles mute; tapping the
-  orb does the same. While muted Minerva doesn't speak either: it writes on Telegram (3.10, "While
-  muted"), or holds what it would say for the unmute. It is **Space** by default and can be changed
-  in the status bar's keyboard button: record any key or combo, pick **Caps Lock**, or go back to
-  Space (stored as `mute_key`).
-  A key that types (Space, a letter, ⌥ or ⇧ combos) works while Minerva is on screen, in its window
-  and in other apps, but not while a text field has the keyboard (Minerva's own, a custom page's, or
-  the focused element of the app in front, read through Accessibility). Caps Lock and combos with ⌘
-  or ⌃ are global: they work in any app, also while Minerva is closed. Natively (`MuteKey` in
-  MainFlutterWindow.swift) a local event monitor takes the key in Minerva's window (no permission
-  needed) and a keyboard event tap in the other apps; the tap needs Accessibility (and Input
-  Monitoring on some systems: Minerva asks for it when the tap cannot be created) and is retried
-  every few seconds until it is granted; the settings dialog says when it is missing. Caps Lock
-  arrives as a modifier change: each press that turns it on counts, and Minerva turns it off again
-  through the HID system, so it never stays on (if macOS refuses, each toggle counts).
-- **Muted with the Mac**: while the Mac's output is muted or at volume 0, nobody can hear Minerva,
-  so it mutes itself (the same mute as the key: no listening, no voice, Telegram or held answers),
-  and the answer in progress is held rather than spoken into silence. When the sound comes back the
-  mute goes back to what it was before (still muted if the user had muted it). Muting or unmuting
-  by hand meanwhile wins: the sound coming back leaves it as the user set it (`AutoMute`). Natively
+- **Activation**: Minerva always listens while the app runs. There is no mute button or key.
+- **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
+  Minerva, so she is muted:
+  - She doesn't listen and doesn't speak.
+  - Her answers go to Telegram, or are held until the sound comes back (3.10).
+  - The answer in progress is held rather than spoken into silence.
+  - The status bar says to turn the volume up.
+
+  Turning the sound back on unmutes her. Asked to be quiet, the brain sets the volume to 0
+  (`osascript -e 'set volume output volume 0'`). Natively
   (`OutputVolume` in MainFlutterWindow.swift) CoreAudio property listeners watch the default output
   device (which one it is, its mute and its virtual main volume, or its channels' when it has only
   those), so nothing polls; a device without those controls (HDMI, some USB) never counts as silent.
   Not while a phone is connected: Minerva speaks there.
-- **Wake word mode** (`lib/voice/wake_word.dart`; the ear button in the status bar, also in the phone's
-  bar and settings; `kv.wake_mode`, off by default). sherpa-onnx has no Spanish keyword spotter, so it
+- **Wake word mode** (`lib/voice/wake_word.dart`). It has no button. It reads `kv.wake_mode` at launch:
+  `off`, `on` or `auto`, and `auto` (by voice) when unset. sherpa-onnx has no Spanish keyword spotter, so it
   matches the transcript: while the mode is active, an utterance from the mic (the Mac's or the phone's)
   reaches the brain only when it starts with "Minerva", loosely (case, punctuation, "oye/hey/ok"
   before it, and Parakeet's spellings: "mi nerva", "minerba", "menerva"…); the name is stripped. Anything
@@ -705,21 +716,20 @@ barge-in.
     others); after that, clear matches (≥ 0.55) of 1.5 s or more keep refining it (weight capped at 50,
     so it follows the voice over time).
   - A clear non-match (< 0.40) turns the mode on; it goes off after N minutes without another one
-    (`kv.wake_timeout`, 1–30, default 5). In between is unsure and changes nothing. Measured with
+    (`kv.wake_timeout`, read at launch, default 1). In between is unsure and changes nothing. Measured with
     macOS voices: the same voice 0.6–0.97, different ones mostly below 0.3, two similar Spanish female
     voices up to 0.5.
-  - Speech heard while Minerva speaks is not judged (it may be its own echo). "Reset" in the menu deletes
-    the profile and enrolls again.
+  - Speech heard while Minerva speaks is not judged (it may be its own echo). To enroll again, delete
+    `voice_profile.json` while Minerva is closed.
   - Limits: the first utterance from someone else can still barge in before the mode turns on; with the
     phone connected, its mic is another channel and scores run lower; no model or a failed one leaves
-    the mode off (the menu says why).
-- **Confirming the owner's voice** (optional: "Confirm it's me when unsure" in the ear button's menu
-  and the phone's settings; `kv.confirm_voice`, off by default; it loads the speaker model like the
-  "by voice" mode). When only one voice is around and the profile is not sure it is the owner's, an
+    the mode off (the reason is logged).
+- **Confirming the owner's voice** (always on once the voice profile is enrolled; it has no
+  setting). Speaker identification always runs. When only one voice is around and the profile is not sure it is the owner's, an
   order said by voice waits until the owner confirms it with a fingerprint or a PIN
   (`lib/voice/voice_gate.dart`):
   - *Several people*: the owner (≥ 0.55) **and** another voice (< 0.40) were both heard in the last
-    `kv.wake_timeout` minutes (default 5). Then nothing is asked and the wake word decides as before.
+    `kv.wake_timeout` minutes (default 1). Then nothing is asked and the wake word decides as before.
     A stranger alone is not a conversation, so every order of theirs is asked; unsure voices don't
     count as another person.
   - *Alone*: owner → taken; unsure or another voice → confirmed first. Too short to judge (< 1 s, "sí",
@@ -736,10 +746,13 @@ barge-in.
   - What is said while it waits joins the held order. Once confirmed, the order runs and each
     utterance of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`), so the
     profile follows the voice where it drifted (a cold, another room, the phone's mic).
-  - *The PIN*: 4–12 digits, set in the same menu (changing or removing it needs the current one). Only
-    a PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) in `voice_pin.json` in the data
-    directory, mode 600; never in git, never sent anywhere. 5 wrong PINs lock it for 5 min.
-  - Off, or the profile not enrolled yet (or the model failed): everything is taken as before.
+  - *The PIN*: 4–12 digits. It is part of Minerva's configuration, read at launch: only a
+    PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) is kept, in `voice_pin.json` in the
+    data directory, mode 600, never in git and never sent anywhere. It has no UI. To set or change
+    it, run `dart run tool/voice_pin.dart` from `app/` (it asks twice, without echo; `--check` tests
+    a PIN; `MINERVA_DATA_DIR` picks another data directory), then restart Minerva. 5 wrong PINs lock
+    it for 5 min.
+  - If the profile is not enrolled yet (or the model failed), everything is taken as before.
 - **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
   orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner
   (`VoiceProfile.confidence`: a third per verdict, so the first arc is another voice, the second
@@ -776,7 +789,7 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
     faster with stream activity (text and tool deltas arriving).
   - *Speaking*: the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
     voice contour blooms around the shell; the bars turn violet.
-  - *Muted*: both colors fade to red.
+  - *Muted* (the Mac's sound off or at 0): both colors fade to red.
   - *Wake word mode active*: both colors fade to blue (muted wins over it).
   - *Background workers*: each running worker gets an amber ring of its own around the shell, on top
     of the three orbits, with a satellite travelling along it (up to eight; past that newer workers
@@ -835,8 +848,11 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 - **No scrolling**: one view = one screen; views are kept short.
 - **Ordinals**: every selectable item gets a visible number; `get_state` reports them so the agent can
   resolve "la segunda", "el último", "ese".
-- Settings: provider and model (with fallbacks), voice, input device, mute key, "use my Claude Code settings" toggle. The voice
-  button picks one of Supertonic 3's ten speakers (female 1–5, male 1–5; `kv.voice`), from the next sentence.
+- Settings: provider and model (with fallbacks), language and the phone pairing. Nothing else has a
+  button:
+  - The voice is fixed: Supertonic 3's female 2 (`defaultVoice`).
+  - Wake word, voice confirmation and PIN: see 5.
+  - Credentials (3.9), webhooks and MCP servers (3.4) are handled by Minerva through her tools.
 
 ### 7.1 Language
 
@@ -897,7 +913,7 @@ In:
 - Claude Code session manager (spawn, warm, stream-json, interrupt, restart on crash).
 - Local VAD + Parakeet v3 STT + Supertonic 3 TTS, sentence streaming.
 - Native macOS audio plugin (voice processing: echo-cancelled capture + playback).
-- Full-duplex with voice barge-in and continuation merge; configurable global mute key (Space, a combo or Caps Lock); earcon; thinking strip.
+- Full-duplex with voice barge-in and continuation merge; earcon; thinking strip.
 - Embedded MCP with `show`, `update`, `form`, `video`, `clear`, `get_state`, `snapshot`, plus the host
   tools (§3.5), which run without confirmations (the prompts carry the safety rules).
 - A2UI rendering via genui with high-level catalog items; progressive rendering of `show`.

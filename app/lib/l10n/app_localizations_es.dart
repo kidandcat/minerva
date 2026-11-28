@@ -59,50 +59,7 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get micMuted => 'Micrófono silenciado · espacio para activar';
-
-  @override
-  String micMutedKey(String key) {
-    return 'Micrófono silenciado · $key para activar';
-  }
-
-  @override
-  String get muteKey => 'Tecla de silencio';
-
-  @override
-  String muteKeyCurrent(String key) {
-    return 'Silencia y activa el micrófono: $key';
-  }
-
-  @override
-  String get muteKeyHint =>
-      'Una tecla sola funciona mientras Minerva está en pantalla y no estás escribiendo. Bloq Mayús y las combinaciones con ⌘ o ⌃ funcionan en cualquier app, también con Minerva cerrada.';
-
-  @override
-  String get muteKeyRecording =>
-      'Pulsa la nueva tecla o combinación… (Esc cancela)';
-
-  @override
-  String get muteKeyChange => 'Cambiar';
-
-  @override
-  String get muteKeyCapsLock => 'Usar Bloq Mayús';
-
-  @override
-  String get muteKeyReset => 'Volver a Espacio';
-
-  @override
-  String get muteKeyNoAccess =>
-      'Para usarla en otras apps, Minerva necesita Accesibilidad (y quizá Monitorización de entrada) en Ajustes del Sistema → Privacidad y seguridad.';
-
-  @override
-  String get muteKeyGrant => 'Abrir ajustes';
-
-  @override
-  String get keySpace => 'Espacio';
-
-  @override
-  String get keyCapsLock => 'Bloq Mayús';
+  String get micMuted => 'Silenciada · sube el volumen del Mac para oírla';
 
   @override
   String get linkNoteOnPhone => 'Móvil conectado · el Mac está en silencio';
@@ -132,26 +89,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get close => 'Cerrar';
-
-  @override
-  String get copy => 'Copiar';
-
-  @override
-  String get webhooks => 'Webhooks';
-
-  @override
-  String get webhooksActive => 'Webhooks activos';
-
-  @override
-  String get webhooksExplanation =>
-      'Otros servicios pueden avisar a Minerva llamando a la dirección de un webhook (con cualquier ruta detrás). Cada webhook tiene su propia dirección secreta; pídele a Minerva que cree uno para cada servicio. El cifrado termina en este Mac: el intermediario no ve lo que llega. Mantén las direcciones en privado: quien tenga una puede escribir a Minerva.';
-
-  @override
-  String get webhooksNone =>
-      'Aún no hay webhooks. Pídele a Minerva que cree uno.';
-
-  @override
-  String get addressCopied => 'Dirección copiada';
 
   @override
   String get webhooksHelperMissing =>
@@ -326,34 +263,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get vaultHideSecret => 'Ocultar';
 
   @override
-  String get vaultCredentials => 'Credenciales';
-
-  @override
-  String get vaultDialogIntro =>
-      'Accesos y tokens que el asistente puede usar sin verlos. Para añadir uno, pídeselo al asistente; te mostrará un formulario.';
-
-  @override
-  String get vaultEmpty => 'Aún no hay credenciales guardadas.';
-
-  @override
-  String get delete => 'Borrar';
-
-  @override
-  String vaultDeleteConfirm(String name) {
-    return '¿Borrar la credencial «$name»?';
-  }
-
-  @override
-  String vaultFields(String names) {
-    return 'Campos: $names';
-  }
-
-  @override
-  String vaultUnavailable(String error) {
-    return 'La caja fuerte no está disponible: $error';
-  }
-
-  @override
   String get language => 'Idioma';
 
   @override
@@ -517,19 +426,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get settingsAppliedOnComputer =>
       'Son los ajustes del ordenador: los cambios se aplican a Minerva allí.';
-
-  @override
-  String get voice => 'Voz';
-
-  @override
-  String voiceFemale(int n) {
-    return 'Femenina $n';
-  }
-
-  @override
-  String voiceMale(int n) {
-    return 'Masculina $n';
-  }
 
   @override
   String get activityUsingPhone => 'Usando el móvil…';
@@ -709,51 +605,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get modelSpeaker => 'Identificación de voz (CAM++)';
 
   @override
-  String get wakeMode => 'Palabra de activación';
-
-  @override
-  String get wakeModeOff => 'Desactivada';
-
-  @override
-  String get wakeModeOn => 'Siempre';
-
-  @override
-  String get wakeModeAuto => 'Por voz';
-
-  @override
-  String get wakeActive => 'Palabra de activación: di «Minerva…»';
-
-  @override
-  String get wakeTimeout => 'Desactivar tras';
-
-  @override
-  String wakeTimeoutMinutes(int minutes) {
-    return 'Desactivar tras $minutes min';
-  }
-
-  @override
-  String minutes(int minutes) {
-    return '$minutes min';
-  }
-
-  @override
-  String get voiceIdLoading => 'Cargando la identificación de voz…';
-
-  @override
-  String voiceIdEnrolling(int done, int total) {
-    return 'Aprendiendo tu voz ($done/$total)';
-  }
-
-  @override
-  String get voiceIdReady => 'Tu voz está aprendida';
-
-  @override
-  String get voiceIdFailed => 'Identificación de voz no disponible';
-
-  @override
-  String get voiceIdReset => 'Volver a aprender mi voz';
-
-  @override
   String get confirmIdentityActivity => 'Confirma que eres tú…';
 
   @override
@@ -783,50 +634,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get pinWrong => 'PIN incorrecto, prueba otra vez';
-
-  @override
-  String get confirmVoice => 'Confirmar que soy yo si duda';
-
-  @override
-  String get confirmVoiceNote =>
-      'Con Touch ID, la huella del móvil o el PIN, solo cuando se oye una sola voz';
-
-  @override
-  String get voicePinSet => 'Poner PIN…';
-
-  @override
-  String get voicePinChange => 'Cambiar PIN…';
-
-  @override
-  String get voicePinTitle => 'PIN de confirmación';
-
-  @override
-  String get voicePinIntro =>
-      'Para confirmar que eres tú donde no hay huella. En este ordenador solo se guarda un hash con sal.';
-
-  @override
-  String get voicePinCurrent => 'PIN actual';
-
-  @override
-  String get voicePinNew => 'PIN nuevo (4–12 cifras)';
-
-  @override
-  String get voicePinRepeat => 'Repite el PIN nuevo';
-
-  @override
-  String get voicePinRemove => 'Quitar PIN';
-
-  @override
-  String get voicePinMismatch => 'No coinciden';
-
-  @override
-  String get voicePinInvalid => 'De 4 a 12 cifras';
-
-  @override
-  String get voicePinRefused => 'El PIN actual no es correcto';
-
-  @override
-  String get voicePinNone => 'Sin PIN: solo la huella puede confirmar';
 
   @override
   String get save => 'Guardar';

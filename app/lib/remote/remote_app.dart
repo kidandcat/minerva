@@ -8,7 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app/main_view.dart';
-import '../app/wake_button.dart';
+
 import '../l10n/l10n.dart';
 import '../usage/usage_rings.dart';
 import 'phone_control.dart';
@@ -176,7 +176,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                               )
                             : null,
                         actions: [
-                          if (a.ready && a.settingsKnown) WakeButton(assistant: a),
+
                           IconButton(
                             tooltip: AppLocalizations.of(context).settings,
                             icon: const Icon(Icons.tune, color: Colors.white54),
