@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
@@ -40,6 +41,11 @@ class Listener {
 
   static const double endSilence = 0.4;
   static const double bargeInSeconds = 0.3;
+
+  /// Audio put back before each segment: the VAD starts it late and cuts soft onsets (the "m" of
+  /// "Minerva", so Parakeet wrote "Merva", "Nerva" or nothing). 0.3 s fixed most of them in a test
+  /// with Spanish voices.
+  static const double preRoll = 0.3;
 
   final Isolate _isolate;
   final SendPort _send;
@@ -242,13 +248,35 @@ class Listener {
       var buf = Float32List(0);
       var speechRun = 0;
       var announced = false;
+      // The latest audio fed to the VAD, for [preRoll]; [fed] counts the samples since its last
+      // reset, as its segments' start does.
+      final history = Float32List(32 * 16000);
+      var fed = 0;
+      void remember(Float32List w) {
+        for (var k = 0; k < w.length; k++) {
+          history[(fed + k) % history.length] = w[k];
+        }
+        fed += w.length;
+      }
+
+      Float32List withPreRoll(so.SpeechSegment s) {
+        final from = max(max(0, s.start - (preRoll * 16000).round()), fed - history.length);
+        if (from >= s.start || s.start + s.samples.length > fed) return s.samples;
+        final out = Float32List(s.start - from + s.samples.length);
+        for (var k = from; k < s.start; k++) {
+          out[k - from] = history[k % history.length];
+        }
+        return out..setAll(s.start - from, s.samples);
+      }
+
       void drain() {
         while (!vad.isEmpty()) {
           final closedAt = DateTime.now();
-          final seg = vad.front().samples;
+          final front = vad.front();
+          final seg = front.samples;
           vad.pop();
           announced = false;
-          final text = recognize(seg);
+          final text = recognize(withPreRoll(front));
           final speechEnd = closedAt.subtract(
             Duration(milliseconds: (endSilence * 1000).round()),
           );
@@ -301,6 +329,7 @@ class Listener {
           drain();
           buf = Float32List(0);
           vad.reset();
+          fed = 0;
           speechRun = 0;
           announced = false;
           return;
@@ -309,6 +338,7 @@ class Listener {
           if (announced) out.send('dropped');
           buf = Float32List(0);
           vad.reset();
+          fed = 0;
           speechRun = 0;
           announced = false;
           return;
@@ -321,7 +351,9 @@ class Listener {
           ..setAll(buf.length, chunk);
         var i = 0;
         while (merged.length - i >= win) {
-          vad.acceptWaveform(Float32List.sublistView(merged, i, i + win));
+          final w = Float32List.sublistView(merged, i, i + win);
+          remember(w);
+          vad.acceptWaveform(w);
           i += win;
           if (vad.isDetected()) {
             speechRun++;

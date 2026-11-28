@@ -17,15 +17,47 @@ void main() {
         'Menerva qué tiempo hace',
         'Minelva, qué tiempo hace',
         'Miner va, qué tiempo hace',
+        'Mi ner va, qué tiempo hace',
+        'Minera, qué tiempo hace',
         'Oye Minerva, qué tiempo hace',
         'oye, minerva, qué tiempo hace',
         'Hey Minerva qué tiempo hace',
         'Hola, Minerva. Qué tiempo hace',
+        'Eh Minerva, qué tiempo hace',
+        'Y minerva qué tiempo hace',
+        'Vale, pues Minerva, qué tiempo hace',
         '¿Minerva, qué tiempo hace',
         '  "Minerva" qué tiempo hace',
         '¡Mínerva! qué tiempo hace',
+        '— Minerva… qué tiempo hace',
       ]) {
         expect(WakeWord.strip(said)?.toLowerCase(), startsWith('qué tiempo hace'), reason: said);
+      }
+    });
+
+    // What Parakeet v3 (int8, as Minerva runs it) wrote for "Minerva, …" from the logs and from
+    // Spanish voices (Mónica, Paulina, Eddy, Flo) at two speeds, with and without the start cut.
+    test('accepts what Parakeet really writes for the name', () {
+      final heard = {
+        'Vale, mi merda, apunta esto.': 'apunta esto.',
+        'Mi Nerva, apaga la luz.': 'apaga la luz.',
+        '¿Merva, me recibes?': 'me recibes?',
+        'Me nerva, ¿me escuchas?': '¿me escuchas?',
+        'Menerba, ¿qué hora es?': '¿qué hora es?',
+        '¿Nerva, qué hora es?': 'qué hora es?',
+        'Nerva, ¿me recibes?': '¿me recibes?',
+        'Oye me nerva, o música.': 'o música.',
+        'Y mi nerva, pon música.': 'pon música.',
+        'Oye mi nerva, con música.': 'con música.',
+        'Mi nerva, me recibes.': 'me recibes.',
+        '¿Minerva? ¿Qué hice?': '¿Qué hice?',
+        'Minerva, we receives?': 'we receives?',
+        'Minerva, hola.': 'hola.',
+        'Nerba. Pon música': 'Pon música',
+      };
+      heard.forEach((said, rest) => expect(WakeWord.strip(said), rest, reason: said));
+      for (final alone in ['Minerva.', 'Me nerva.', 'Nerva.', 'Nerba.', 'Menerba', '¿Merva?']) {
+        expect(WakeWord.strip(alone), '', reason: alone);
       }
     });
 
@@ -34,6 +66,7 @@ void main() {
       expect(WakeWord.strip('Minerva.'), '');
       expect(WakeWord.strip('¿Minerva?'), '');
       expect(WakeWord.strip('Oye, Minerva…'), '');
+      expect(WakeWord.strip('Hola Minerva'), '');
     });
 
     test('other utterances are not for Minerva', () {
@@ -46,7 +79,30 @@ void main() {
         'oye, ¿vienes a comer?',
         'mineral',
         'Mi novia viene luego',
-        'nerva',
+        'Mierda, se me ha olvidado',
+        'Me enerva que llegue tarde',
+        'La hierba está alta',
+        'La minería de datos',
+        'Mi nena viene luego',
+        'Mi perra ladra mucho',
+        'Mi nevera está vacía',
+        'Me alegra verte',
+        'Mira esto',
+        'Marta viene a cenar',
+        'Menorca en verano',
+        'La moneda de un euro',
+        'Mi nervio ciático',
+        // Dropped in wake word mode on 2026-11-28 (the phone): none says the name.
+        'passado.',
+        'Me recibes.',
+        'Pero mira porque la anterior no ha funcionado.',
+        'Need.',
+        'La de antes no ha funcionado.',
+        'Me to a',
+        'May I.',
+        // The name, but not near the start.
+        'Vale, otra mini mejora para mi Nerva.',
+        'Vale, mientras tanto, eh, tengo el APK con las últimas funcionalidades de mi merda.',
       ]) {
         expect(WakeWord.strip(said), isNull, reason: said);
       }
@@ -75,6 +131,24 @@ void main() {
       expect(w.take('Minerva.', t0), '');
       w.reset();
       expect(w.take('apaga la luz', t0.add(const Duration(seconds: 1))), isNull);
+    });
+
+  });
+
+  group('interrupts', () {
+    test('without the wake word mode, any speech while busy', () {
+      expect(WakeWord.interrupts(wakeActive: false, busy: true, speaking: true), isTrue);
+      expect(WakeWord.interrupts(wakeActive: false, busy: true, speaking: false), isTrue);
+      expect(WakeWord.interrupts(wakeActive: false, busy: false, speaking: false), isFalse);
+    });
+
+    test('with it, anyone talking over her voice stops it, no wake word needed', () {
+      expect(WakeWord.interrupts(wakeActive: true, busy: true, speaking: true), isTrue);
+    });
+
+    test('with it, speech while she only thinks does not cancel the question', () {
+      expect(WakeWord.interrupts(wakeActive: true, busy: true, speaking: false), isFalse);
+      expect(WakeWord.interrupts(wakeActive: true, busy: false, speaking: false), isFalse);
     });
   });
 }

@@ -21,26 +21,87 @@ class WakeWord {
   /// Forgets a pending "Minerva" alone.
   void reset() => _armedUntil = null;
 
-  // The recognizer is local and hears Spanish: leading punctuation, a greeting ("oye Minerva")
-  // and common mis-hearings ("mi nerva", "minerba", "menerva", "minelva").
-  static final _start = RegExp(
-    r'^[\s\p{P}]*(?:(?:oye|oiga|hey|ey|eh|hola|ok|okay|vale)[\s\p{P}]+)?'
-    r'''m[ie]\s?n[ei]\s?[rl]?\s?[vb]a(?![\p{L}\p{N}])[\s,.;:!?…\-–—"'”’»)]*''',
-    unicode: true,
-  );
+  /// Speech that began while Minerva is busy interrupts her at once (before it is transcribed):
+  /// without the wake word mode, always; with it, only while she is speaking (anyone talking
+  /// over her voice stops it, and [take] decides afterwards whether what they said is for her),
+  /// not while she is still thinking, so other people's chatter does not cancel a question.
+  static bool interrupts({required bool wakeActive, required bool busy, required bool speaking}) =>
+      busy && (!wakeActive || speaking);
 
+  /// The name may come after up to this many words ("oye", "y", "hola", "vale"…).
+  static const maxBefore = 2;
+
+  static final _word = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+  static final _after = RegExp(r'''^[\s,.;:!?…\-–—"'”’»)]*''');
   static final _wordy = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
-  /// [text] without the wake word at its start (empty when nothing else was said), or null when
-  /// it does not begin with it. Case and accents don't matter.
+  /// [text] without the wake word near its start (empty when nothing else was said), or null
+  /// when it does not begin with it. Case, accents and punctuation don't matter.
   static String? strip(String text) {
-    final m = _start.firstMatch(_fold(text));
-    if (m == null) return null;
-    final rest = text.substring(m.end).trim();
-    return _wordy.hasMatch(rest) ? rest : '';
+    final folded = _fold(text);
+    final words = _word.allMatches(folded).toList();
+    for (var i = 0; i <= maxBefore && i < words.length; i++) {
+      // The name heard as one word or split in two or three ("mi nerva", "miner va").
+      int? best;
+      var bestDistance = 3;
+      var joined = '';
+      for (var j = i; j < i + 3 && j < words.length; j++) {
+        joined += _sound(words[j][0]!);
+        final d = _distance(words.sublist(i, j + 1).map((w) => _sound(w[0]!)), joined);
+        if (d != null && d < bestDistance) {
+          best = j;
+          bestDistance = d;
+        }
+      }
+      if (best == null) continue;
+      final end = words[best].end;
+      final rest = text.substring(end + _after.firstMatch(text.substring(end))!.end).trim();
+      return _wordy.hasMatch(rest) ? rest : '';
+    }
+    return null;
   }
 
-  static const _plain = {'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u', 'à': 'a', 'è': 'e'};
+  static const _name = 'minerba';
+
+  /// Real words that sound close to the name ("mierda", "hierba", "me enerva", "minería").
+  static const _notName = {'mierda', 'hierba', 'ierba', 'yerba', 'enerba', 'mineria', 'minerias'};
+
+  static final _nameEnd = RegExp(r'[rl][bd]a$');
+
+  /// How far [joined] (the [words] together) is from the name, or null when it is not the name.
+  /// Parakeet's spellings of it: "minerba", "menerva", "minelva", "minera" (one edit); with the
+  /// start cut off or blurred, "merva", "nerva", "mi merda" (two, keeping the "rva" sound).
+  static int? _distance(Iterable<String> words, String joined) {
+    if (words.any(_notName.contains)) return null;
+    if (!joined.startsWith(RegExp('[mn]')) || !joined.endsWith('a')) return null;
+    final d = _levenshtein(joined, _name);
+    if (d <= 1) return d;
+    if (d == 2 && joined.length >= 5 && _nameEnd.hasMatch(joined)) return d;
+    return null;
+  }
+
+  /// A word as it sounds in Spanish: "v" is "b".
+  static String _sound(String word) => word.replaceAll('v', 'b').replaceAll('w', 'b');
+
+  static int _levenshtein(String a, String b) {
+    var prev = List<int>.generate(b.length + 1, (j) => j);
+    for (var i = 1; i <= a.length; i++) {
+      final cur = List<int>.filled(b.length + 1, 0)..[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final sub = prev[j - 1] + (a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1);
+        final del = prev[j] + 1;
+        final ins = cur[j - 1] + 1;
+        cur[j] = sub < del ? (sub < ins ? sub : ins) : (del < ins ? del : ins);
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+
+  static const _plain = {
+    'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u', 'ï': 'i', //
+    'à': 'a', 'è': 'e', 'ì': 'i', 'ò': 'o', 'ù': 'u', 'â': 'a', 'ê': 'e', 'î': 'i', 'ô': 'o',
+  };
 
   /// Lowercase and without accents, one character for one, so offsets match [text]'s.
   static String _fold(String text) {

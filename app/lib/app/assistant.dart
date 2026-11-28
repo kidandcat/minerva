@@ -1026,8 +1026,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       case SpeechStarted():
         _userSpeaking = true;
         // A Telegram answer is not spoken: nothing to talk over (a real utterance takes over below).
-        // With the wake word, only an utterance that begins with it interrupts, once heard.
-        if (busy && !_barged && !_telegramTurn && !wakeActive) _bargeIn();
+        // With the wake word, anyone talking over her voice stops it; only what begins with the
+        // wake word is then taken (below).
+        final interrupts = WakeWord.interrupts(wakeActive: wakeActive, busy: busy, speaking: speaking);
+        if (interrupts && !_barged && !_telegramTurn) _bargeIn();
       case SpeechDropped():
         _heardNothing();
       case Utterance():
@@ -1038,12 +1040,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         if (!busy || wasBargeIn) _hearVoice(e);
         var said = e.text;
         if (wakeActive) {
-          // Only what begins with "Minerva" (or follows "Minerva" alone) is for her.
+          // Only what begins with "Minerva" (or follows "Minerva" alone) is for her, also after it
+          // stopped her voice.
           final rest = _wake.take(said, DateTime.now());
           if (rest == null) {
-            debugPrint('wake word: ignored ${e.seconds.toStringAsFixed(1)}s ("$said")');
+            debugPrint('wake word: ignored ${e.seconds.toStringAsFixed(1)}s ("$said")'
+                '${wasBargeIn ? ', her voice stopped' : ''}');
             return _heardNothing();
           }
+          if (rest.isNotEmpty && rest != said) debugPrint('wake word: "$said"');
           if (busy && !wasBargeIn) _stopTurn();
           if (rest.isEmpty && said.isNotEmpty) {
             debugPrint('wake word: "$said", the next utterance is for Minerva');
