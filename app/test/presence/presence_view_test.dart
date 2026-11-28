@@ -36,6 +36,7 @@ Future<void> _exercise(WidgetTester tester, PresenceSignal signal) async {
   }
   for (final running in [
     [1, 2, 3],
+    [for (var id = 1; id <= PresenceSignal.maxWorkers + 1; id++) id],
     [2],
     <int>[],
   ]) {
@@ -191,12 +192,67 @@ void main() {
           expect(m[i * 4] * x + m[i * 4 + 1] * y, closeTo(a, 1e-9));
           expect(m[i * 4 + 2] * x + m[i * 4 + 3] * y, closeTo(b, 1e-9));
         }
+        for (var k = 0; k < PresenceFrame.workerRings; k++) {
+          final b = frame.workerBasis, m = frame.workerInverse;
+          final u = [b[k * 6], b[k * 6 + 1], b[k * 6 + 2]];
+          final v = [b[k * 6 + 3], b[k * 6 + 4], b[k * 6 + 5]];
+          // An orthonormal pair, never seen edge-on.
+          expect(u[0] * u[0] + u[1] * u[1] + u[2] * u[2], closeTo(1, 1e-9));
+          expect(v[0] * v[0] + v[1] * v[1] + v[2] * v[2], closeTo(1, 1e-9));
+          expect(u[0] * v[0] + u[1] * v[1] + u[2] * v[2], closeTo(0, 1e-9));
+          expect((u[0] * v[1] - u[1] * v[0]).abs(), greaterThan(0.3));
+          const a = -0.6, c = 0.45;
+          final x = a * u[0] + c * v[0], y = a * u[1] + c * v[1];
+          expect(m[k * 4] * x + m[k * 4 + 1] * y, closeTo(a, 1e-9));
+          expect(m[k * 4 + 2] * x + m[k * 4 + 3] * y, closeTo(c, 1e-9));
+        }
         for (final v in frame.hudInverse) {
           expect(v.isFinite, isTrue);
         }
         expect(frame.time, inInclusiveRange(0, PresenceFrame.wrap));
         expect(frame.spin, inInclusiveRange(0, PresenceFrame.wrap));
       }
+      frame.dispose();
+    });
+
+    test('worker rings point every way and fill the band of the orbits', () {
+      final frame = PresenceFrame()..advance(3.7, 2);
+      // Where each ring's ellipse points on screen (its axis, modulo a half
+      // turn), and how far it tilts from the screen.
+      final axes = <double>[];
+      final tilts = <double>[];
+      for (var k = 0; k < PresenceFrame.workerRings; k++) {
+        final b = frame.workerBasis;
+        final ux = b[k * 6], uy = b[k * 6 + 1], uz = b[k * 6 + 2];
+        final vx = b[k * 6 + 3], vy = b[k * 6 + 4], vz = b[k * 6 + 5];
+        final nx = uy * vz - uz * vy, ny = uz * vx - ux * vz;
+        axes.add(math.atan2(ny, nx) % math.pi);
+        tilts.add(math.acos((ux * vy - uy * vx).abs()));
+      }
+      // However many rings are lit (the first n), no two point the same way.
+      for (var n = 2; n <= PresenceFrame.workerRings; n++) {
+        var closest = double.infinity;
+        for (var a = 0; a < n; a++) {
+          for (var b = a + 1; b < n; b++) {
+            final d = (axes[a] - axes[b]).abs() % math.pi;
+            closest = math.min(closest, math.min(d, math.pi - d));
+          }
+        }
+        expect(closest, greaterThan(0.18 * math.pi / n), reason: '$n rings');
+      }
+      expect(tilts.reduce(math.min), lessThan(0.75));
+      expect(tilts.reduce(math.max), greaterThan(1.0));
+      for (final compact in [false, true]) {
+        final radii = [
+          for (var k = 0; k < PresenceFrame.workerRings; k++) PresenceFrame.workerRadius(k, compact: compact),
+        ];
+        // Inside the spectrum bars, outside the shell, all different.
+        expect(radii.reduce(math.min), greaterThan(1.05));
+        expect(radii.reduce(math.max), lessThan(compact ? 1.45 : 1.6));
+        expect(radii.toSet().length, radii.length);
+      }
+      // Satellites go both ways.
+      expect({for (var k = 0; k < PresenceFrame.workerRings; k++) PresenceFrame.workerDirection(k)}, {1.0, -1.0});
       frame.dispose();
     });
 
@@ -210,6 +266,69 @@ void main() {
         PresenceView.orbRect(const Size(122, 122), compact: true),
         const Rect.fromLTWH(0, 0, 122, 122),
       );
+    });
+  });
+
+  group('worker rings', () {
+    setUp(() {
+      PresenceView.debugResetProgramCache();
+      PresenceView.debugProgramLoader = () async => throw Exception('no shader in tests');
+    });
+
+    testWidgets('one per worker: grows in, flares and fades out', (tester) async {
+      final signal = PresenceSignal()..workers = [5];
+      await tester.pumpWidget(_host(signal, compact: false));
+      await tester.pump();
+      final frame =
+          (tester
+                      .widget<CustomPaint>(
+                        find.descendant(of: find.byType(PresenceView), matching: find.byType(CustomPaint)),
+                      )
+                      .painter!
+                  as PresenceFallbackPainter)
+              .frame;
+      Future<void> wait(int ms) async {
+        for (var t = 0; t < ms; t += 16) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      List<bool> lit() => [for (var k = 0; k < PresenceFrame.workerRings; k++) frame.work[k] + frame.done[k] > 0];
+
+      // A worker already running when the view opens: its ring is there.
+      expect(frame.work[0], 1);
+      expect(frame.workerScale[0], 1);
+      expect(lit().where((x) => x).length, 1);
+
+      // A new worker: a second ring grows out of the shell.
+      signal.workers = [5, 6];
+      await wait(48);
+      expect(frame.work[1], inExclusiveRange(0, 1));
+      expect(frame.workerScale[1], lessThan(1));
+      await wait(3000);
+      expect(frame.work[1], 1);
+      expect(frame.workerScale[1], 1);
+
+      // As many rings as workers, up to the cap.
+      signal.workers = [for (var id = 5; id < 5 + PresenceSignal.maxWorkers + 2; id++) id];
+      await wait(2000);
+      expect(lit(), everyElement(isTrue));
+
+      // A worker ends: its ring flares, widens and is gone.
+      signal.workers = [6];
+      await wait(32);
+      expect(frame.done[0], greaterThan(0.8));
+      expect(frame.workerScale[0], greaterThan(1));
+      await wait(5000);
+      expect(lit(), [false, true, for (var k = 2; k < PresenceFrame.workerRings; k++) false]);
+
+      // No workers, no rings.
+      signal.workers = [];
+      await wait(5000);
+      expect(lit(), everyElement(isFalse));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      signal.dispose();
     });
   });
 

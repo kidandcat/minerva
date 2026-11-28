@@ -116,27 +116,33 @@ void main() {
     expect(s.mode, PresenceMode.speaking);
   });
 
-  test('workers take free orbits, keep them, and count their ends', () {
+  test('workers take free rings, keep them, and count their ends', () {
     final s = PresenceSignal();
     var calls = 0;
     s.addListener(() => calls++);
-    bool on(int i) => s.workerOn(i);
+    List<bool> on() => [for (var i = 0; i < PresenceSignal.maxWorkers; i++) s.workerOn(i)];
+    expect(on(), everyElement(isFalse));
     s.workers = [7, 8];
-    expect([on(0), on(1), on(2)], [true, true, false]);
+    expect(on().take(3), [true, true, false]);
     s.workers = [7, 8];
     expect(calls, 1);
-    // 7 ends: its orbit frees and flares; 8 keeps orbit 1.
+    // 7 ends: its ring frees and flares; 8 keeps ring 1.
     s.workers = [8];
-    expect([on(0), on(1)], [false, true]);
+    expect(on().take(2), [false, true]);
     expect([s.workerEnds(0), s.workerEnds(1)], [1, 0]);
-    // Four at once: the fourth waits for an orbit.
-    s.workers = [8, 9, 10, 11];
-    expect([on(0), on(1), on(2)], [true, true, true]);
-    s.workers = [8, 10, 11];
-    expect([on(0), on(1), on(2)], [true, true, true]);
+    // One ring per worker, up to the cap; past it, newer ones wait.
+    final many = [8, for (var id = 100; id < 100 + PresenceSignal.maxWorkers; id++) id];
+    s.workers = many;
+    expect(on(), everyElement(isTrue));
+    expect(on().where((x) => x).length, PresenceSignal.maxWorkers);
+    // 100 (ring 0) ends: the one that waited takes its ring, nothing else moves.
+    s.workers = many.where((id) => id != 100);
+    expect(on(), everyElement(isTrue));
     expect(s.workerEnds(0), 2);
+    expect([for (var i = 1; i < PresenceSignal.maxWorkers; i++) s.workerEnds(i)], everyElement(0));
     s.workers = [];
-    expect([on(0), on(1), on(2)], [false, false, false]);
+    expect(on(), everyElement(isFalse));
+    expect([for (var i = 0; i < PresenceSignal.maxWorkers; i++) s.workerEnds(i)], everyElement(greaterThan(0)));
     s.dispose();
   });
 

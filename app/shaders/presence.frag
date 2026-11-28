@@ -5,7 +5,8 @@
 //   plasma     a counter-rotating inner ball of energy filaments
 //   shell      a sphere of data points (rows of dots, each row turning at its own rate), seen
 //              from the front and, dimmer, through to the back
-//   gyroscope  three tilted orbits with comets, passing behind and in front of the shell
+//   gyroscope  three tilted orbits with comets, passing behind and in front of the shell, and one
+//              amber ring per running background worker
 //   HUD        a slightly tilted instrument plane: spectrum bars, chasers, a tick dial with a radar
 //              sweep, drifting motes, a data track, bracket arcs and cardinal marks (the compact
 //              orb keeps the spectrum bars only)
@@ -20,9 +21,10 @@
 //   speaking   the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
 //              voice contour blooms around the shell
 //   muted      the app fades both accents to red
-//   workers    each running background worker (up to three) takes an orbit of the gyroscope: a
-//              bright amber satellite (kPresenceWorkerAccent) travels along it with an amber wake,
-//              the only amber in the orb; when the worker ends, the orbit flares amber and fades
+//   workers    each running background worker (up to eight) gets a ring of its own, apart from the
+//              three orbits and tilted its own way: it grows out of the shell, and a bright amber
+//              satellite (kPresenceWorkerAccent) travels along it with an amber wake, the only amber
+//              in the orb; when the worker ends, the ring flares amber, widens and fades
 //
 // Uniform layout (float indices for FragmentShader.setFloat):
 //   0      uTime        seconds, wrapped by the app at 2000*pi
@@ -41,18 +43,23 @@
 //   27..35 uRotX/Y/Z    rows of the shell's rotation matrix (view -> object)
 //   36..53 uRing0..2    per orbit: inverse 2x2 projection (vec4) and depth coefficients (vec2)
 //   54..57 uHud         inverse 2x2 projection of the HUD plane
-//   58..60 uWork        per orbit: how much a running background worker is on it, 0..1 (eased)
-//   61..63 uDone        per orbit: the flare of a worker that just ended, 1 fading to 0
+//   58..89    uWorkM[8] per worker ring: inverse 2x2 projection of its plane
+//   90..121   uWorkP[8] per worker ring: depth coefficients (xy) and the satellite's screen direction
+//                       (zw, times -radius)
+//   122..153  uWorkS[8] per worker ring: how much its worker is there 0..1 (eased; 0 = no ring), the
+//                       flare of a worker that just ended (1 fading to 0), radius in shell radii, and
+//                       which way the satellite goes (1 or -1)
 //
 // uTime and uSpin wrap so they keep float precision for days. A wrap is seamless as long as every
 // multiplier applied to them inside a sin/cos (or to uSpin / TAU inside a fract, times an integer)
 // has at most three decimals: keep it that way.
 //
 // Cost: everything is analytic (no ray marching). One sqrt for the shell, two dot lookups, two
-// plasma samples, three 2x2-projected orbits and one polar transform for the HUD; each part is
-// skipped outside its own radius, and pixels outside the orb return at once. The app paints only a
-// square around the orb (not the window), at 20-30 fps while calm and 60 fps while busy. All
-// per-frame trigonometry (rotations, orbit planes) is done once in Dart, not per pixel.
+// plasma samples, three 2x2-projected orbits (and one per running worker) and one polar transform
+// for the HUD; each part is skipped outside its own radius, a worker ring that is not lit costs one
+// test, and pixels outside the orb return at once. The app paints only a square around the orb (not
+// the window), at 20-30 fps while calm and 60 fps while busy. All per-frame trigonometry (rotations,
+// orbit planes) is done once in Dart, not per pixel.
 // The output is premultiplied light. The full orb's alpha is 0 (additive), so it sits on any
 // backdrop. The small orb's alpha follows its light (a little over it, a faint shade that keeps it
 // readable over light apps), so it also shows on a transparent window, where pixels of alpha 0 are
@@ -87,8 +94,9 @@ uniform vec2 uRing1Z;
 uniform vec4 uRing2;
 uniform vec2 uRing2Z;
 uniform vec4 uHud;
-uniform vec3 uWork;
-uniform vec3 uDone;
+uniform vec4 uWorkM[8];
+uniform vec4 uWorkP[8];
+uniform vec4 uWorkS[8];
 
 out vec4 fragColor;
 
@@ -256,13 +264,11 @@ void main() {
   // --- Gyroscope: three tilted orbits with comets -------------------------------
   float gyroR = mix(1.25, 1.21, compact);
   float gyroStep = mix(0.12, 0.105, compact);
+  float lw = max(0.0032, 0.42 * pxW);
   if (r > 0.35 && r < gyroR + 2.0 * gyroStep + 0.25) {
-    float lw = max(0.0032, 0.42 * pxW);
     for (int i = 0; i < 3; i++) {
       vec4 m = i == 0 ? uRing0 : (i == 1 ? uRing1 : uRing2);
       vec2 zc = i == 0 ? uRing0Z : (i == 1 ? uRing1Z : uRing2Z);
-      float wk = i == 0 ? uWork.x : (i == 1 ? uWork.y : uWork.z);
-      float wd = i == 0 ? uDone.x : (i == 1 ? uDone.y : uDone.z);
       float rad = gyroR + gyroStep * float(i);
       // Screen point -> point of the orbit's plane (orthographic view, so this is linear).
       vec2 ab = vec2(dot(m.xy, q), dot(m.zw, q));
@@ -270,10 +276,6 @@ void main() {
       vec2 dir = ab / len;
       float grad = max(length(dir.x * m.xy + dir.y * m.zw), 1e-3);
       float ds = (len - rad) / grad; // distance to the orbit, on screen
-      // Where a worker's satellite is on this orbit, as an angle of its plane; it goes the way the
-      // comets go.
-      float sgn = i == 1 ? -1.0 : 1.0;
-      float ma = sgn * uTime * (0.45 + 0.1 * float(i)) + float(i) * 2.1;
       if (abs(ds) < 0.2) {
         float turn = atan(ab.y, ab.x) / TAU + 0.5;
         float depth = dot(zc, ab);
@@ -301,25 +303,46 @@ void main() {
         float vis = depth >= 0.0 ? 1.0 : mix(0.5, 0.13, 1.0 - smoothstep(shellR - 0.02, shellR + 0.02, r));
         vec3 rc = mix(A, B, i == 1 ? 0.85 : 0.12);
         col += (rc * lum + hot * head * 1.3) * vis * (0.8 + 0.4 * wThink + 0.35 * lvl * react);
-        // A background worker on this orbit: the orbit turns amber, brightest in the satellite's
-        // wake. When the worker ends, the whole orbit flares amber and fades back.
-        if (wk + wd > 0.002) {
-          float wake = exp(-fract(sgn * (ma / TAU + 0.5 - turn)) * 5.0);
-          float tint = line(ds, lw * 1.3, pxW) * (0.45 + 1.4 * wake) + exp(-abs(ds) * 24.0) * (0.06 + 0.3 * wake);
-          col += WORK * tint * wk * max(vis, 0.35);
-          col += (mix(WORK, vec3(1.0), 0.4) * line(ds, lw * 2.2, pxW) * 1.3 + WORK * exp(-abs(ds) * 16.0) * 0.6)
-              * wd * max(vis, 0.35);
-        }
+      }
+    }
+  }
+
+  // --- Workers: one amber ring each, tilted its own way ---------------------------
+  if (r > 0.35 && r < mix(1.95, 1.75, compact)) {
+    for (int i = 0; i < 8; i++) {
+      vec4 m = uWorkM[i];
+      vec4 wp = uWorkP[i];
+      vec4 ws = uWorkS[i];
+      float wk = ws.x;
+      float wd = ws.y;
+      if (wk + wd < 0.002) continue;
+      float rad = ws.z;
+      vec2 ab = vec2(dot(m.xy, q), dot(m.zw, q));
+      float len = max(length(ab), 1e-4);
+      vec2 dir = ab / len;
+      float grad = max(length(dir.x * m.xy + dir.y * m.zw), 1e-3);
+      float ds = (len - rad) / grad;
+      if (abs(ds) < 0.2) {
+        float turn = atan(ab.y, ab.x) / TAU + 0.5;
+        // As for the orbits, but eased across the plane's crossing: the flare's wide glow would show a seam.
+        float depth = dot(wp.xy, ab);
+        float vis = mix(mix(0.5, 0.13, 1.0 - smoothstep(shellR - 0.02, shellR + 0.02, r)), 1.0, smoothstep(-0.06, 0.06, depth));
+        // The satellite sits at -u (turn 0); its wake trails behind it, the way it came.
+        float wake = exp(-(ws.w > 0.0 ? 1.0 - turn : turn) * 5.0);
+        float tint = line(ds, lw * 1.3, pxW) * (0.4 + 1.4 * wake) + exp(-abs(ds) * 24.0) * (0.05 + 0.3 * wake);
+        col += WORK * tint * wk * max(vis, 0.35);
+        // When the worker ends, the whole ring flares amber and fades; its glow is wide, so it fades out
+        // before the edge of the window this is drawn in.
+        float glow = exp(-abs(ds) * 16.0) * (1.0 - smoothstep(0.1, 0.2, abs(ds)));
+        col += (mix(WORK, vec3(1.0), 0.4) * line(ds, lw * 2.2, pxW) * 1.3 + WORK * glow * 0.6) * wd * max(vis, 0.35);
       }
       // The worker's satellite: a white-hot amber bead with a wide halo, a few pixels across even on
       // the corner orb, and only dimmed (never hidden) behind the shell.
       if (wk > 0.002) {
-        vec2 sab = rad * vec2(cos(ma), sin(ma));
-        // Back from the orbit's plane to the screen: the inverse of m.
-        vec2 sq = vec2(m.w * sab.x - m.y * sab.y, m.x * sab.y - m.z * sab.x) / (m.x * m.w - m.y * m.z);
+        vec2 sq = -rad * wp.zw;
         float dm = length(q - sq);
         float sr = max(mix(0.045, 0.085, compact), 2.5 * pxW);
-        float behind = dot(zc, sab) < 0.0 && length(sq) < shellR ? 0.5 : 1.0;
+        float behind = wp.x > 0.0 && length(sq) < shellR ? 0.5 : 1.0;
         float beat = 0.85 + 0.15 * sin(uTime * 3.0 + float(i) * 2.1);
         float core = 1.0 - smoothstep(sr - pxW, sr + pxW, dm);
         float halo = exp(-dm * dm / (sr * sr) * 0.35);

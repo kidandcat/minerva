@@ -54,6 +54,30 @@ class PresenceFrame extends ChangeNotifier {
   static const List<double> _ringPrecession = [0.05, -0.036, 0.06];
   static const List<double> _ringComet = [0.30, -0.21, 0.16];
 
+  /// Most rings for background workers, one per running worker, on top of the
+  /// three orbits (see [PresenceSignal.maxWorkers]).
+  static const int workerRings = PresenceSignal.maxWorkers;
+
+  // Per worker ring: resting tilt and heading, and how fast (radians a second)
+  // and which way its satellite goes. The headings step by the golden section
+  // of a half turn (an ellipse looks the same turned half a turn), so however
+  // many rings are lit their ellipses point every way, and the tilts take
+  // turns between flat and steep; the rings all precess together, so they
+  // stay spread.
+  static final List<double> _workerTilt = [for (var k = 0; k < workerRings; k++) 0.55 + 0.6 * ((0.2 + k * 0.382) % 1)];
+  static final List<double> _workerYaw = [for (var k = 0; k < workerRings; k++) 0.9 + k * 1.2];
+  static const List<double> _workerSpeed = [0.45, -0.5, 0.55, -0.45, 0.5, -0.55, 0.45, -0.5];
+
+  /// Radius of worker ring [k] at rest, in shell radii: spread over the band of
+  /// the three orbits, the first ring mid-band and the next ones in the gaps.
+  static double workerRadius(int k, {required bool compact}) {
+    final f = (0.5 + k * 0.618) % 1;
+    return compact ? 1.10 + 0.32 * f : 1.13 + 0.44 * f;
+  }
+
+  /// Which way the satellite of worker ring [k] goes around it (1 or -1).
+  static double workerDirection(int k) => _workerSpeed[k].sign;
+
   double time = 0;
   double spin = 0;
   double level = 0;
@@ -83,11 +107,23 @@ class PresenceFrame extends ChangeNotifier {
   /// The same inverse projection for the HUD plane.
   final Float64List hudInverse = Float64List(4);
 
-  /// Per orbit, how much a running background worker is on it (0..1, eased).
-  final Float64List work = Float64List(ringCount);
+  /// Per worker ring, the same two vectors as [ringBasis], turned so the
+  /// worker's satellite sits at `-u`.
+  final Float64List workerBasis = Float64List(workerRings * 6);
 
-  /// Per orbit, the flare of a worker that just ended (1, fading to 0).
-  final Float64List done = Float64List(ringCount);
+  /// Per worker ring, the inverse projection, as [ringInverse].
+  final Float64List workerInverse = Float64List(workerRings * 4);
+
+  /// Per worker ring, how much its worker is there (0..1, eased): 0 means no
+  /// ring.
+  final Float64List work = Float64List(workerRings);
+
+  /// Per worker ring, the flare of a worker that just ended (1, fading to 0).
+  final Float64List done = Float64List(workerRings);
+
+  /// Per worker ring, its size relative to [workerRadius]: a new ring grows
+  /// out of the shell, and one that ended widens as it fades.
+  final Float64List workerScale = Float64List(workerRings)..fillRange(0, workerRings, 1);
 
   /// [accent] blended toward [kPresenceWakeAccent] by [wake], then toward
   /// [kPresenceMutedAccent] by [muted].
@@ -127,30 +163,24 @@ class PresenceFrame extends ChangeNotifier {
       ..[8] = cy * cp;
 
     for (var i = 0; i < ringCount; i++) {
-      final tilt = _ringTilt[i] + 0.17 * math.sin(spin * 0.023 * (i + 1) + i * 2.1);
-      final heading = _ringYaw[i] + time * 0.03 + spin * _ringPrecession[i];
-      final phase = spin * _ringComet[i];
-      final st = math.sin(tilt), ct = math.cos(tilt);
-      final sh = math.sin(heading), ch = math.cos(heading);
-      // u0 is the line where the orbit's plane crosses the screen, v0 the
-      // direction that leans away from it; (u, v) is that pair turned by the
-      // comet's phase.
-      final c = math.cos(phase), s = math.sin(phase);
-      final ux = sh * c + ct * ch * s, uy = -ch * c + ct * sh * s, uz = -st * s;
-      final vx = -sh * s + ct * ch * c, vy = ch * s + ct * sh * c, vz = -st * c;
-      ringBasis
-        ..[i * 6] = ux
-        ..[i * 6 + 1] = uy
-        ..[i * 6 + 2] = uz
-        ..[i * 6 + 3] = vx
-        ..[i * 6 + 4] = vy
-        ..[i * 6 + 5] = vz;
-      // det = the plane normal's z = cos(tilt), never near zero by construction.
-      ringInverse
-        ..[i * 4] = vy / ct
-        ..[i * 4 + 1] = -vx / ct
-        ..[i * 4 + 2] = -uy / ct
-        ..[i * 4 + 3] = ux / ct;
+      _plane(
+        ringBasis,
+        ringInverse,
+        i,
+        tilt: _ringTilt[i] + 0.17 * math.sin(spin * 0.023 * (i + 1) + i * 2.1),
+        heading: _ringYaw[i] + time * 0.03 + spin * _ringPrecession[i],
+        phase: spin * _ringComet[i],
+      );
+    }
+    for (var k = 0; k < workerRings; k++) {
+      _plane(
+        workerBasis,
+        workerInverse,
+        k,
+        tilt: _workerTilt[k] + 0.12 * math.sin(spin * 0.019 * (k % 4 + 1) + k * 1.7),
+        heading: _workerYaw[k] + time * 0.03 + spin * 0.04 + 0.06 * math.sin(time * 0.013 * (k % 3 + 1) + k),
+        phase: time * _workerSpeed[k],
+      );
     }
 
     // The HUD plane leans a little, and the lean slowly travels around.
@@ -169,6 +199,40 @@ class PresenceFrame extends ChangeNotifier {
       ..[1] = -vx / det
       ..[2] = -uy / det
       ..[3] = ux / det;
+  }
+
+  /// Writes plane [i]'s basis and inverse projection into [basis] and
+  /// [inverse], for an orbit tilted [tilt] away from the viewer, its axis
+  /// heading [heading] and its own angle turned by [phase].
+  static void _plane(
+    Float64List basis,
+    Float64List inverse,
+    int i, {
+    required double tilt,
+    required double heading,
+    required double phase,
+  }) {
+    final st = math.sin(tilt), ct = math.cos(tilt);
+    final sh = math.sin(heading), ch = math.cos(heading);
+    // u0 is the line where the orbit's plane crosses the screen, v0 the
+    // direction that leans away from it; (u, v) is that pair turned by the
+    // phase.
+    final c = math.cos(phase), s = math.sin(phase);
+    final ux = sh * c + ct * ch * s, uy = -ch * c + ct * sh * s, uz = -st * s;
+    final vx = -sh * s + ct * ch * c, vy = ch * s + ct * sh * c, vz = -st * c;
+    basis
+      ..[i * 6] = ux
+      ..[i * 6 + 1] = uy
+      ..[i * 6 + 2] = uz
+      ..[i * 6 + 3] = vx
+      ..[i * 6 + 4] = vy
+      ..[i * 6 + 5] = vz;
+    // det = the plane normal's z = cos(tilt), never near zero by construction.
+    inverse
+      ..[i * 4] = vy / ct
+      ..[i * 4 + 1] = -vx / ct
+      ..[i * 4 + 2] = -uy / ct
+      ..[i * 4 + 3] = ux / ct;
   }
 
   void markDirty() => notifyListeners();
@@ -259,11 +323,16 @@ class _PresenceViewState extends State<PresenceView> {
   // Seconds for the muted color fade to get ~63% of the way.
   static const double _muteTau = 0.3;
 
-  // Seconds (~63%) for an orbit to light up for a worker, to let it go, and
-  // for the flare of a worker that ended to fade.
+  // Seconds (~63%) for a worker's ring to come, to go, and for the flare of
+  // a worker that ended to fade.
   static const double _workRiseTau = 0.3;
   static const double _workFallTau = 0.6;
   static const double _doneTau = 0.5;
+
+  // A new worker's ring grows from this fraction of its size (out of the
+  // shell); one that ended widens by this fraction as it fades.
+  static const double _workBirthScale = 0.72;
+  static const double _workEndSpread = 0.12;
 
   // The timer that asks for the next frame fires this long before the frame
   // is due, so the request lands before that display refresh, not after it.
@@ -282,8 +351,8 @@ class _PresenceViewState extends State<PresenceView> {
   int? _frameCallback;
   Duration? _lastStamp;
 
-  // The signal's per-orbit count of ended workers, as last seen.
-  final List<int> _workerEnds = List.filled(PresenceFrame.ringCount, 0);
+  // The signal's per-ring count of ended workers, as last seen.
+  final List<int> _workerEnds = List.filled(PresenceFrame.workerRings, 0);
 
   @override
   void initState() {
@@ -293,7 +362,7 @@ class _PresenceViewState extends State<PresenceView> {
       ..[widget.signal.mode.index] = 1;
     _frame.muted = widget.signal.muted ? 1 : 0;
     _frame.wake = widget.signal.wake ? 1 : 0;
-    for (var i = 0; i < PresenceFrame.ringCount; i++) {
+    for (var i = 0; i < PresenceFrame.workerRings; i++) {
       _frame.work[i] = widget.signal.workerOn(i) ? 1 : 0;
       _workerEnds[i] = widget.signal.workerEnds(i);
     }
@@ -422,9 +491,10 @@ class _PresenceViewState extends State<PresenceView> {
       );
     _frame.bands.setAll(0, signal.bands);
 
-    // Background workers: each one lights an orbit; one that ends flares it.
+    // Background workers: each one has a ring, which grows out of the shell
+    // when it starts and flares, widens and fades when it ends.
     var settling = false;
-    for (var i = 0; i < PresenceFrame.ringCount; i++) {
+    for (var i = 0; i < PresenceFrame.workerRings; i++) {
       final on = signal.workerOn(i) ? 1.0 : 0.0;
       final tau = on > _frame.work[i] ? _workRiseTau : _workFallTau;
       _frame.work[i] += (on - _frame.work[i]) * (1 - math.exp(-dt / tau));
@@ -437,6 +507,8 @@ class _PresenceViewState extends State<PresenceView> {
         _frame.done[i] *= math.exp(-dt / _doneTau);
         if (_frame.done[i] < 1e-3) _frame.done[i] = 0;
       }
+      final work = _frame.work[i];
+      _frame.workerScale[i] = on > 0 ? _workBirthScale + (1 - _workBirthScale) * work : 1 + _workEndSpread * (1 - work);
       settling = settling || _frame.work[i] != on || _frame.done[i] > 0;
     }
 
@@ -500,7 +572,7 @@ class _ShaderPainter extends CustomPainter {
   }) : super(repaint: frame);
 
   /// Number of float uniforms in shaders/presence.frag.
-  static const int floatCount = 64;
+  static const int floatCount = 154;
 
   final PresenceFrame frame;
   final ui.FragmentShader shader;
@@ -560,11 +632,26 @@ class _ShaderPainter extends CustomPainter {
     for (var n = 0; n < 4; n++) {
       put(frame.hudInverse[n]);
     }
-    for (var n = 0; n < PresenceFrame.ringCount; n++) {
-      put(frame.work[n]);
+    // Worker rings: inverse projections, then depth and satellite, then state.
+    const k = PresenceFrame.workerRings;
+    for (var r = 0; r < k; r++) {
+      for (var n = 0; n < 4; n++) {
+        put(frame.workerInverse[r * 4 + n]);
+      }
     }
-    for (var n = 0; n < PresenceFrame.ringCount; n++) {
-      put(frame.done[n]);
+    for (var r = 0; r < k; r++) {
+      // The z of the plane's two basis vectors, and the satellite's direction
+      // on screen (-u, times the radius in the shader).
+      put(frame.workerBasis[r * 6 + 2]);
+      put(frame.workerBasis[r * 6 + 5]);
+      put(frame.workerBasis[r * 6]);
+      put(frame.workerBasis[r * 6 + 1]);
+    }
+    for (var r = 0; r < k; r++) {
+      put(frame.work[r]);
+      put(frame.done[r]);
+      put(PresenceFrame.workerRadius(r, compact: compact) * frame.workerScale[r]);
+      put(PresenceFrame.workerDirection(r));
     }
     assert(i == floatCount);
     canvas.drawRect(rect, _paint..shader = shader);

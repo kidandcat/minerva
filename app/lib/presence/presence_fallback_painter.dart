@@ -7,7 +7,8 @@ import 'presence_view.dart';
 /// Canvas-only version of the presence (used when the fragment shader cannot
 /// be loaded). Same layout and inputs as the shader, far fewer details: the
 /// glowing nucleus, the shell's outline, the three gyroscope orbits with their
-/// comets and the workers' satellites, and the ring of spectrum bars.
+/// comets, a ring and a satellite per running worker, and the ring of spectrum
+/// bars.
 class PresenceFallbackPainter extends CustomPainter {
   PresenceFallbackPainter({
     required this.frame,
@@ -90,42 +91,13 @@ class PresenceFallbackPainter extends CustomPainter {
     final fill = Paint()..isAntiAlias = true;
     for (var i = 0; i < PresenceFrame.ringCount; i++) {
       final ux = frame.ringBasis[i * 6], uy = frame.ringBasis[i * 6 + 1];
-      final vx = frame.ringBasis[i * 6 + 3], vy = frame.ringBasis[i * 6 + 4];
       final radius =
           unit * ((compact ? 1.21 : 1.25) + (compact ? 0.105 : 0.12) * i);
       final ringColor = Color.lerp(accent, accent2, i == 1 ? 0.85 : 0.12)!;
-      // Plane normal = u x v; the ellipse's short axis points along its
-      // screen projection, squeezed by the normal's z.
-      final nx =
-          uy * frame.ringBasis[i * 6 + 5] - frame.ringBasis[i * 6 + 2] * vy;
-      final ny =
-          frame.ringBasis[i * 6 + 2] * vx - ux * frame.ringBasis[i * 6 + 5];
-      final nz = ux * vy - uy * vx;
-      canvas
-        ..save()
-        ..translate(c.dx, c.dy)
-        ..rotate(math.atan2(-ny, nx));
       stroke
         ..strokeWidth = math.max(1.0, minStroke)
         ..color = ringColor.withValues(alpha: 0.4 + 0.25 * think);
-      final orbit = Rect.fromCenter(
-        center: Offset.zero,
-        width: 2 * radius * nz.abs(),
-        height: 2 * radius,
-      );
-      canvas.drawOval(orbit, stroke);
-      // A background worker on this orbit turns it amber; one that ended
-      // flares it.
-      final work = frame.work[i], done = frame.done[i];
-      if (work + done > 0.002) {
-        stroke
-          ..strokeWidth = math.max(1.5, minStroke)
-          ..color = kPresenceWorkerAccent.withValues(
-            alpha: (0.6 * work + 0.9 * done).clamp(0.0, 1.0),
-          );
-        canvas.drawOval(orbit, stroke);
-      }
-      canvas.restore();
+      _ellipse(canvas, c, frame.ringBasis, i, radius, stroke);
       // The comet's head sits at -u (screen y points down, the plane's up).
       fill.color = Color.lerp(ringColor, _white, 0.7)!;
       canvas.drawCircle(
@@ -133,12 +105,25 @@ class PresenceFallbackPainter extends CustomPainter {
         math.max(unit * 0.03, 1.5),
         fill,
       );
-      // The worker's satellite, where the shader puts it.
+    }
+
+    // Workers: an amber ring each, which flares when its worker ends, and the
+    // satellite at -u, where the shader puts it.
+    for (var k = 0; k < PresenceFrame.workerRings; k++) {
+      final work = frame.work[k], done = frame.done[k];
+      if (work + done <= 0.002) continue;
+      final radius = unit *
+          PresenceFrame.workerRadius(k, compact: compact) *
+          frame.workerScale[k];
+      stroke
+        ..strokeWidth = math.max(1.2 + 1.3 * done, minStroke)
+        ..color = Color.lerp(kPresenceWorkerAccent, _white, 0.4 * done)!
+            .withValues(alpha: (0.55 * work + 0.9 * done).clamp(0.0, 1.0));
+      _ellipse(canvas, c, frame.workerBasis, k, radius, stroke);
       if (work > 0.002) {
-        final sgn = i == 1 ? -1.0 : 1.0;
-        final ma = sgn * frame.time * (0.45 + 0.1 * i) + i * 2.1;
-        final a = math.cos(ma), b = math.sin(ma);
-        final at = c + Offset(a * ux + b * vx, -(a * uy + b * vy)) * radius;
+        final at = c +
+            Offset(-frame.workerBasis[k * 6], frame.workerBasis[k * 6 + 1]) *
+                radius;
         final sr = math.max(unit * (compact ? 0.085 : 0.045), 2.5);
         fill.color = kPresenceWorkerAccent.withValues(alpha: 0.35 * work);
         canvas.drawCircle(at, sr * 2.2, fill);
@@ -183,6 +168,38 @@ class PresenceFallbackPainter extends CustomPainter {
         )!.withValues(alpha: speak * (0.3 + 0.6 * frame.level));
       canvas.drawCircle(c, shellR + unit * (0.08 + 0.25 * say), stroke);
     }
+  }
+
+  /// Draws plane [i] of [basis] (u.xyz, v.xyz per plane) as the ellipse a
+  /// circle of [radius] around [c] in it makes on screen.
+  static void _ellipse(
+    Canvas canvas,
+    Offset c,
+    List<double> basis,
+    int i,
+    double radius,
+    Paint paint,
+  ) {
+    final ux = basis[i * 6], uy = basis[i * 6 + 1], uz = basis[i * 6 + 2];
+    final vx = basis[i * 6 + 3], vy = basis[i * 6 + 4], vz = basis[i * 6 + 5];
+    // Plane normal = u x v; the ellipse's short axis points along its screen
+    // projection, squeezed by the normal's z.
+    final nx = uy * vz - uz * vy;
+    final ny = uz * vx - ux * vz;
+    final nz = ux * vy - uy * vx;
+    canvas
+      ..save()
+      ..translate(c.dx, c.dy)
+      ..rotate(math.atan2(-ny, nx))
+      ..drawOval(
+        Rect.fromCenter(
+          center: Offset.zero,
+          width: 2 * radius * nz.abs(),
+          height: 2 * radius,
+        ),
+        paint,
+      )
+      ..restore();
   }
 
   @override

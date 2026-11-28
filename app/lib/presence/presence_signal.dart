@@ -102,22 +102,23 @@ class PresenceSignal extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Orbits of the gyroscope that can show a background worker.
-  static const int maxWorkers = 3;
+  /// Most background workers the gyroscope shows, one ring each. Past it the
+  /// orb is full: newer workers wait, unseen, for a ring to free up.
+  static const int maxWorkers = 8;
 
   final List<int?> _workerIds = List.filled(maxWorkers, null);
   final List<int> _workerEnds = List.filled(maxWorkers, 0);
 
-  /// Whether a running background worker is on orbit [ring].
+  /// Whether a running background worker has ring [ring].
   bool workerOn(int ring) => _workerIds[ring] != null;
 
-  /// How many workers have ended on orbit [ring]; a view flares the orbit
-  /// when it grows.
+  /// How many workers have ended on ring [ring]; a view flares the ring when
+  /// it grows.
   int workerEnds(int ring) => _workerEnds[ring];
 
-  /// Ids of the running background workers, oldest first. Each takes a free
-  /// orbit and keeps it while it runs; past [maxWorkers], newer ones wait for
-  /// an orbit to free up.
+  /// Ids of the running background workers, oldest first. Each takes the
+  /// first free ring and keeps it while it runs, so no ring moves when another
+  /// one goes; past [maxWorkers], newer ones wait for a ring to free up.
   set workers(Iterable<int> running) {
     final ids = running.toSet();
     var changed = false;
