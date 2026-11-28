@@ -22,12 +22,13 @@ void main() {
     }
   });
 
-  test('the owner and another voice in the conversation window: several people, nobody is asked', () {
+  test('the owner and another voice in the conversation window: unsure voices are taken, the other voice is not', () {
     final g = VoiceGate(conversation: const Duration(minutes: 5));
     g.heard(VoiceMatch.owner, at(0));
     g.heard(VoiceMatch.foreign, at(30));
     expect(g.several(at(30)), isTrue);
-    expect(g.check(VoiceMatch.foreign, at(30)), GateVerdict.take);
+    // A guest right after the owner is still a guest (audit S9).
+    expect(g.check(VoiceMatch.foreign, at(30)), GateVerdict.confirm);
     expect(g.check(VoiceMatch.unsure, at(60)), GateVerdict.take);
     // Five minutes after the owner last spoke, the other voice is alone again.
     expect(g.several(at(301)), isFalse);
@@ -55,8 +56,11 @@ void main() {
     expect(g.foreignAround(at(5)), isFalse);
     expect(g.trusted(at(5)), isTrue);
     expect(g.check(VoiceMatch.unsure, at(300)), GateVerdict.take);
-    expect(g.check(VoiceMatch.foreign, at(604)), GateVerdict.take);
-    expect(g.check(VoiceMatch.foreign, at(606)), GateVerdict.confirm);
+    expect(g.check(null, at(500)), GateVerdict.take);
+    expect(g.check(VoiceMatch.unsure, at(604)), GateVerdict.take);
+    expect(g.check(VoiceMatch.unsure, at(606)), GateVerdict.confirm);
+    // The trust is not for another voice.
+    expect(g.check(VoiceMatch.foreign, at(300)), GateVerdict.confirm);
   });
 
   test('too short to judge: taken when the owner spoke lately, else confirmed', () {

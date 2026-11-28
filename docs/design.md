@@ -725,17 +725,21 @@ barge-in.
     phone connected, its mic is another channel and scores run lower; no model or a failed one leaves
     the mode off (the reason is logged).
 - **Confirming the owner's voice** (always on once the voice profile is enrolled; it has no
-  setting). Speaker identification always runs. When only one voice is around and the profile is not sure it is the owner's, an
-  order said by voice waits until the owner confirms it with a fingerprint or a PIN
+  setting). Speaker identification always runs. When the profile is not sure an order said by voice
+  is the owner's, it waits until the owner confirms it with a fingerprint or a PIN
   (`lib/voice/voice_gate.dart`):
-  - *Several people*: the owner (≥ 0.55) **and** another voice (< 0.40) were both heard in the last
-    `kv.wake_timeout` minutes (default 1). Then nothing is asked and the wake word decides as before.
-    A stranger alone is not a conversation, so every order of theirs is asked; unsure voices don't
-    count as another person.
-  - *Alone*: owner → taken; unsure or another voice → confirmed first. Too short to judge (< 1 s, "sí",
-    "para") → taken when the owner was heard in the last 2 min, else confirmed.
-  - *Grace*: after a confirmation the owner is trusted for 10 min, so they are not asked on every
-    phrase, and the utterances confirmed count as theirs (they don't make a "conversation").
+  - *Another voice* (< 0.40) → always confirmed first, whoever else is around: a guest speaking right
+    after the owner is still a guest (audit S9).
+  - *Unsure* → taken while several people are around (the owner, ≥ 0.55, **and** another voice were
+    both heard in the last `kv.wake_timeout` minutes, default 1: likelier the owner across the room),
+    else confirmed. Unsure voices don't count as another person.
+  - *Owner* → taken. Too short to judge (< 1 s, "sí", "para") → taken when the owner was heard in the
+    last 2 min or the owner is trusted, else confirmed.
+  - *Grace*: after a confirmation the owner is trusted for 10 min for unsure and too-short utterances
+    (never for another voice), so they are not asked on every phrase, and the utterances confirmed
+    count as theirs (they don't make a "conversation").
+  - *Not covered*: what does not come by voice (Telegram, the phone's display and its events) and a
+    recording of the owner's voice (speaker verification has no liveness check).
   - *How*: with the phone connected, the phone's biometrics (BiometricPrompt, `minerva/auth`), with
     "Use PIN" when a PIN is set and the PIN pad over its orb (the PIN goes over the E2E link and is
     checked on the Mac). Otherwise Touch ID (LocalAuthentication, `macos/Runner/Biometrics.swift`),
@@ -746,12 +750,13 @@ barge-in.
   - What is said while it waits joins the held order. Once confirmed, the order runs and each
     utterance of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`), so the
     profile follows the voice where it drifted (a cold, another room, the phone's mic).
-  - *The PIN*: 4–12 digits. It is part of Minerva's configuration, read at launch: only a
+  - *The PIN*: 6–12 digits for a new one (4-digit PINs set before still work). It is part of Minerva's configuration, read at launch: only a
     PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) is kept, in `voice_pin.json` in the
     data directory, mode 600, never in git and never sent anywhere. It has no UI. To set or change
     it, run `dart run tool/voice_pin.dart` from `app/` (it asks twice, without echo; `--check` tests
     a PIN; `MINERVA_DATA_DIR` picks another data directory), then restart Minerva. 5 wrong PINs lock
-    it for 5 min.
+    it for 5 min, twice as long each time it locks again (up to 24 h) until the right PIN is typed;
+    the count and the lockout are kept in `voice_pin.json`, so a restart doesn't reset them.
   - If the profile is not enrolled yet (or the model failed), everything is taken as before.
 - **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
   orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner

@@ -10,7 +10,8 @@ import 'package:cryptography/cryptography.dart';
 ///
 /// Only a salted PBKDF2-HMAC-SHA256 hash of it is kept, in `<dataDir>/voice_pin.json` (mode
 /// 0600, never in the repo nor sent anywhere). After [maxFailures] wrong PINs in a row it refuses
-/// every PIN for [lockout].
+/// every PIN for [lockout], twice as long each time it locks again until the right PIN is typed.
+/// The count and the lockout are saved with the hash, so restarting Minerva does not reset them.
 class VoicePin {
   VoicePin(this.path, {this.iterations = defaultIterations});
 
@@ -24,10 +25,17 @@ class VoicePin {
   /// user's alone (0600) and the [lockout] when it is tried by hand.
   static const defaultIterations = 20000;
 
+  /// What can be typed: PINs set before [newMinLength] still work.
   static const minLength = 4;
+
+  /// A new PIN has at least this many digits: 4 are 10000 guesses, little for its hash.
+  static const newMinLength = 6;
   static const maxLength = 12;
   static const maxFailures = 5;
   static const lockout = Duration(minutes: 5);
+
+  /// The longest lockout, however many times it doubled.
+  static const maxLockout = Duration(hours: 24);
 
   static final _digits = RegExp(r'^\d+$');
 
@@ -35,11 +43,17 @@ class VoicePin {
   int _failures = 0;
   DateTime? _lockedUntil;
 
+  /// Lockouts in a row (each one twice as long as the one before).
+  int _lockouts = 0;
+
   /// A PIN is set.
   bool get isSet => _saved != null;
 
   /// [pin] can be a PIN: [minLength] to [maxLength] digits.
   static bool valid(String pin) => pin.length >= minLength && pin.length <= maxLength && _digits.hasMatch(pin);
+
+  /// [pin] can be set as a new PIN: [newMinLength] to [maxLength] digits.
+  static bool validNew(String pin) => pin.length >= newMinLength && valid(pin);
 
   /// Reads the saved hash (none or unreadable: no PIN).
   Future<void> load() async {
@@ -51,6 +65,9 @@ class VoicePin {
         return;
       }
       _saved = m;
+      _failures = (m['failures'] as num?)?.toInt() ?? 0;
+      _lockouts = (m['lockouts'] as num?)?.toInt() ?? 0;
+      _lockedUntil = DateTime.tryParse('${m['locked_until'] ?? ''}');
     } catch (_) {
       _saved = null;
     }
@@ -58,7 +75,7 @@ class VoicePin {
 
   /// Sets the PIN (a new salt every time).
   Future<void> set(String pin) async {
-    if (!valid(pin)) throw ArgumentError('the PIN must be $minLength to $maxLength digits');
+    if (!validNew(pin)) throw ArgumentError('the PIN must be $newMinLength to $maxLength digits');
     final r = math.Random.secure();
     final salt = List<int>.generate(16, (_) => r.nextInt(256));
     final hash = await _derive(pin, salt, iterations);
@@ -68,15 +85,39 @@ class VoicePin {
       'salt': base64Encode(salt),
       'hash': base64Encode(hash),
     };
+    await _write(m);
+    _saved = m;
+    _failures = 0;
+    _lockouts = 0;
+    _lockedUntil = null;
+  }
+
+  Future<void> _write(Map<String, dynamic> m) async {
     // Owner-only before anything is written to it.
     final tmp = File('$path.tmp');
     await tmp.writeAsString('');
     await Process.run('/bin/chmod', ['600', tmp.path]);
     await tmp.writeAsString(jsonEncode(m), flush: true);
     await tmp.rename(path);
-    _saved = m;
-    _failures = 0;
-    _lockedUntil = null;
+  }
+
+  /// Saves the failure count and the lockout next to the hash.
+  Future<void> _saveState() async {
+    final m = _saved;
+    if (m == null) return;
+    final next = {...m}
+      ..remove('failures')
+      ..remove('lockouts')
+      ..remove('locked_until');
+    if (_failures > 0) next['failures'] = _failures;
+    if (_lockouts > 0) next['lockouts'] = _lockouts;
+    if (_lockedUntil != null) next['locked_until'] = _lockedUntil!.toUtc().toIso8601String();
+    _saved = next;
+    try {
+      await _write(next);
+    } catch (_) {
+      // Still counted in memory.
+    }
   }
 
   /// Removes the PIN.
@@ -104,14 +145,26 @@ class VoicePin {
       diff |= hash[i] ^ want[i];
     }
     if (diff == 0) {
-      _failures = 0;
+      if (_failures > 0 || _lockouts > 0 || _lockedUntil != null) {
+        _failures = 0;
+        _lockouts = 0;
+        _lockedUntil = null;
+        await _saveState();
+      }
       return true;
     }
     if (++_failures >= maxFailures) {
       _failures = 0;
-      _lockedUntil = t.add(lockout);
+      _lockedUntil = t.add(lockoutAfter(++_lockouts));
     }
+    await _saveState();
     return false;
+  }
+
+  /// How long the [n]th lockout in a row lasts.
+  static Duration lockoutAfter(int n) {
+    final d = lockout * (1 << (n - 1).clamp(0, 20));
+    return d > maxLockout ? maxLockout : d;
   }
 
   /// In another isolate: the rounds take a while in Dart, and the UI must not stall.

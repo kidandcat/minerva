@@ -14,14 +14,17 @@ class VoiceSighting {
 /// Whether an order said by voice is taken at once or first confirmed as the owner's (Touch ID,
 /// the phone's fingerprint or the PIN), when the voice profile is not sure it is theirs.
 ///
-/// It only asks while one voice is around: when the owner and another voice were both heard in
-/// the last [conversation] (the wake word timeout), people are talking to each other and the
-/// wake word decides as before, without asking. Alone, an order is taken when its voice is the
-/// owner's; when it is unsure or another voice's (the owner from far away or with a cold, or
-/// someone else alone with Minerva) it is confirmed first. Once confirmed, the owner is trusted
-/// for [trust] whatever the profile says, so they are not asked again on every phrase; an
-/// utterance too short to judge ("sí", "para") is taken when the owner's voice was heard in the
-/// last [recentOwner], else confirmed too.
+/// An order in another voice than the owner's is always confirmed first, whoever else is in the
+/// room: a guest speaking right after the owner is still a guest. An unsure one (the owner from
+/// far away or with a cold) is confirmed only while no other person is around: when the owner and
+/// another voice were both heard in the last [conversation] (the wake word timeout), people are
+/// talking to each other and an unsure voice is likelier the owner's. Once confirmed, the owner is
+/// trusted for [trust] for unsure voices, so they are not asked again on every phrase (never for
+/// another voice); an utterance too short to judge ("sí", "para") is taken when the owner's voice
+/// was heard in the last [recentOwner] or while trusted, else confirmed too.
+///
+/// It does not cover what does not come by voice (Telegram, the phone's display) nor a recording of
+/// the owner's voice: speaker verification has no liveness check.
 class VoiceGate {
   VoiceGate({
     this.conversation = const Duration(minutes: 5),
@@ -61,13 +64,17 @@ class VoiceGate {
   /// Whether to take an utterance whose voice was judged [match] (null: too short to judge) or
   /// to confirm it first.
   GateVerdict check(VoiceMatch? match, DateTime now) {
-    if (match == VoiceMatch.owner || several(now) || trusted(now)) return GateVerdict.take;
-    if (match == null && _within(VoiceMatch.owner, recentOwner, now)) return GateVerdict.take;
-    return GateVerdict.confirm;
+    return switch (match) {
+      VoiceMatch.owner => GateVerdict.take,
+      VoiceMatch.foreign => GateVerdict.confirm,
+      VoiceMatch.unsure when several(now) || trusted(now) => GateVerdict.take,
+      null when trusted(now) || _within(VoiceMatch.owner, recentOwner, now) => GateVerdict.take,
+      _ => GateVerdict.confirm,
+    };
   }
 
   /// The owner confirmed the utterances of [sightings] were theirs: they count as the owner's
-  /// (not another voice in the room), and the owner is trusted for [trust].
+  /// (not another voice in the room), and the owner is trusted for [trust] (unsure voices only).
   void confirmed(Iterable<VoiceSighting> sightings, DateTime now) {
     for (final s in sightings) {
       s.match = VoiceMatch.owner;

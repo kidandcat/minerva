@@ -19,9 +19,9 @@ Future<void> main(List<String> args) async {
     print(await pin.verify(_ask('PIN: ')) ? 'that is the PIN' : 'that is not the PIN');
     return;
   }
-  final first = _ask('New PIN (${VoicePin.minLength}-${VoicePin.maxLength} digits): ');
-  if (!VoicePin.valid(first)) {
-    print('the PIN must be ${VoicePin.minLength} to ${VoicePin.maxLength} digits');
+  final first = _ask('New PIN (${VoicePin.newMinLength}-${VoicePin.maxLength} digits): ');
+  if (!VoicePin.validNew(first)) {
+    print('the PIN must be ${VoicePin.newMinLength} to ${VoicePin.maxLength} digits');
     exitCode = 1;
     return;
   }
