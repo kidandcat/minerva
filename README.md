@@ -239,7 +239,8 @@ go test ./...
 go run . -addr 0.0.0.0:8094          # add -tap to log every frame as the relay sees it
 ```
 
-and start the desktop with `MINERVA_RELAY=ws://<host>:8094`. `relay/deploy/` has a systemd unit, a
+and start a debug build of the desktop with `MINERVA_RELAY=ws://<host>:8094` (release builds take only a
+`wss://` relay, behind TLS). `relay/deploy/` has a systemd unit, a
 deploy script and the Caddy configuration (including SNI passthrough for webhooks).
 
 ### Releases
@@ -271,17 +272,18 @@ and webhooks. Models are whatever your installed agents offer. Telegram is set u
 named `telegram` with the bot's `token` and your Telegram user id as `chat_id` (messages from other
 chats are ignored).
 
-Environment variables:
+Environment variables (the ones that move data, models or the helper are honoured in debug builds only,
+so a line added to a shell profile can't redirect a release build):
 
 | Variable | Effect |
 |---|---|
-| `MINERVA_DATA_DIR` | Data directory (default `~/Library/Application Support/com.kidandcat.minerva/`) |
-| `MINERVA_MODELS_DIR` | Speech models directory (default `~/Library/Application Support/com.kidandcat.minerva/models`) |
-| `MINERVA_RELAY` | Relay URL for the phone remote |
+| `MINERVA_DATA_DIR` | Debug builds: data directory (default `~/Library/Application Support/com.kidandcat.minerva/`) |
+| `MINERVA_MODELS_DIR` | Debug builds: speech models directory (default `~/Library/Application Support/com.kidandcat.minerva/models`) |
+| `MINERVA_RELAY` | Relay URL for the phone remote (`wss://` only in release builds) |
 | `MINERVA_NO_MIC` | Keep the Mac's microphone off (tests) |
 | `MINERVA_NO_WEBHOOKS` | Don't start the webhook helper |
 | `MINERVA_NO_TELEGRAM` | Don't poll Telegram |
-| `MINERVA_WEBHOOKS_BIN` | Path to the `minerva-webhooks` helper |
+| `MINERVA_WEBHOOKS_BIN` | Debug builds: path to the `minerva-webhooks` helper |
 
 ## Privacy and security
 

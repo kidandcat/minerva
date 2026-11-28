@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import '../app/dev_env.dart';
 import '../l10n/l10n.dart';
 
 /// One downloadable model: a single file or a .tar.bz2 that unpacks into [dirName].
@@ -99,7 +100,7 @@ class ModelStore extends ChangeNotifier {
   Future<String>? _speaker;
 
   Future<void> ensure() async {
-    final override = Platform.environment['MINERVA_MODELS_DIR'];
+    final override = DevEnv.get('MINERVA_MODELS_DIR');
     dir = override ?? '${(await getApplicationSupportDirectory()).path}/models';
     await Directory(dir).create(recursive: true);
     try {

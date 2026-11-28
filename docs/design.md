@@ -353,7 +353,7 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 | `open`, `activate`, `apps`, `windows` | Apps, URLs and files. |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
 | `set_language` | Minerva's language (UI and voice): `system`, `en` or `es` (see 7.1). |
-| `vault_list`, `vault_request`, `vault_delete` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
+| `vault_list`, `vault_request`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
 | `camera` | A photo the brain looks at: `device` `mac` or `phone` (default: where the user is, the phone while it is connected), `facing` `back` (default) or `front` on the phone. Saved full size as `$TMPDIR/minerva-camera/photo-<time>.jpg` (path in the result, for `telegram_send_file`); the model gets a JPEG of at most 1568 px a side. |
 
 The native side is `macos/Runner/ComputerControl.swift` (method channel `minerva/computer`); it needs
@@ -378,7 +378,7 @@ waits for the answer. Workers get the same tools without confirmation too (see 3
 ### 3.6 Memory, history, skills, workers and routines
 
 All of it belongs to Minerva, not to the brain, so another brain provider gets the same data and tools. Data
-lives in `~/Library/Application Support/com.kidandcat.minerva/` (`MINERVA_DATA_DIR` overrides it):
+lives in `~/Library/Application Support/com.kidandcat.minerva/` (`MINERVA_DATA_DIR` overrides it in debug builds only, `app/lib/app/dev_env.dart`):
 `minerva.db` (SQLite, WAL, FTS5 with accent-insensitive tokenizing), `skills/` and `projects/`.
 
 | Feature | Tools | How it works |
@@ -404,10 +404,17 @@ it uses the phone when the user asks for something there.
 - **Relay** (`relay/`, Go, `wss://minerva.kidandcat.com/ws?role=host|remote`): both sides dial out, so neither
   needs a public address. `Authorization: Bearer <room token>` (≥ 32 chars); the room is `sha256(token)`. It
   forwards frames between the two roles and sends only `{"t":"peer","up":…}`, the newcomer first. A newer
-  connection with the same role replaces the old one (close code 4000). `MINERVA_RELAY` overrides the relay URL.
-- **Pairing**: the desktop's phone button shows a QR with `minerva://pair?r=<relay>&k=<key>` (key in the
-  `kv` table, "Nuevo código" rotates it). The phone scans it or opens the link, and keeps it in `remote.json`.
-  The QR is the only place the pairing key is ever shared.
+  connection with the same role replaces the old one (close code 4000). `MINERVA_RELAY` overrides the relay URL
+  (`wss://` only in release builds; `ws://` in debug builds).
+- **Pairing** (`app/lib/remote/pairing.dart`): the desktop's phone button shows a QR with
+  `minerva://pair?r=<relay>&k=<one-time key>&o=1`, a key for a pairing room of its own, fresh each time the
+  dialog opens. The phone scans it or opens the link and first asks the user to confirm (relay host shown;
+  a link never replaces an existing pairing: unpair first). In the pairing room both screens show the code
+  of their encrypted session and the user allows the phone on the desktop; only then does the desktop send
+  the device key over that session. The device key never shows on a screen. It lives in the login Keychain
+  on the Mac (`remote_key`, moved there from the `kv` table of older builds) and in the phone app's private
+  `remote.json` (no backups: `allowBackup=false`). A key that was once shown in a QR (pairings from before
+  one-time codes) is replaced the next time the phone connects (`PhoneRekey`).
 - **End-to-end encryption** (`app/lib/remote/secure_channel.dart`): the relay is untrusted.
   - From the pairing key, HKDF-SHA256 derives the room token (all the relay gets) and a psk that never
     leaves the devices.
@@ -556,8 +563,9 @@ log in, call APIs or fill passwords **without ever seeing a value** (`app/lib/va
   `[display] saved credential <name> (fields …)` (or `… cancelled`). Vault forms cannot be changed with
   `update`, and `get_state` shows their fields as `•••`. On the phone the submission travels as
   `vault{…}` over the encrypted remote link, never as an `event`. `vault_list` gives names,
-  descriptions and field names; `vault_delete` removes one. There is no settings screen for them:
-  Minerva lists and deletes them with these tools.
+  descriptions and field names; `vault_delete` moves one to the vault's trash, where it stays (still
+  encrypted, its values still scrubbed) for 30 days, and `vault_restore` brings it back; `vault_list` shows
+  the trash. There is no settings screen for them: Minerva lists, deletes and restores them with these tools.
 - **Placeholders**: the brain writes `{{vault:name.field}}`. `write_file` content and `type_text` get the
   value in place. `run_command` instead gets each placeholder rewritten to an environment variable
   reference (`"${MINERVA_VAULT_1}"`, adapted to the quoting around it) and the value passed in the

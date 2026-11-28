@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../app/dev_env.dart';
 import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import 'resend.dart';
@@ -154,10 +155,10 @@ class Webhooks extends ChangeNotifier {
   int _failures = 0;
   Completer<void>? _ready;
 
-  /// Where the helper is: MINERVA_WEBHOOKS_BIN, else next to the app's executable.
+  /// Where the helper is: next to the app's executable (MINERVA_WEBHOOKS_BIN in debug builds).
   static String? helperPath() {
-    final env = Platform.environment['MINERVA_WEBHOOKS_BIN'];
-    if (env != null && env.isNotEmpty) return env;
+    final env = DevEnv.get('MINERVA_WEBHOOKS_BIN');
+    if (env != null) return env;
     final bundled = '${File(Platform.resolvedExecutable).parent.path}/minerva-webhooks';
     return File(bundled).existsSync() ? bundled : null;
   }

@@ -73,6 +73,9 @@ class VaultException implements Exception {
 /// Mac), so a copy of the directory is useless on its own. Without [keys] (tests) it is the file
 /// `key` (mode 0600) beside the data; a key file from before the Keychain moves into [keys] on
 /// open. Writes are atomic (temp file + rename).
+///
+/// A deleted credential goes to a trash kept in the same file for [trashDays] days, so a
+/// deletion by mistake (or by a brain that was talked into it) can be undone with [restore].
 class Vault extends ChangeNotifier {
   Vault._(this.dir, this.keys);
 
@@ -102,6 +105,15 @@ class Vault extends ChangeNotifier {
   static const minScrubLength = 4;
 
   final Map<String, Credential> _items = {};
+
+  /// Deleted credentials, by name, with when they were deleted; purged after [trashDays].
+  final Map<String, (Credential, DateTime)> _trash = {};
+  static const trashDays = 30;
+
+  /// The clock (tests move it).
+  @visibleForTesting
+  DateTime Function() now = DateTime.now;
+
   SecretKey? _key;
 
   /// Why the vault could not be read (its file is then left untouched), or null.
@@ -162,6 +174,26 @@ class Vault extends ChangeNotifier {
       final cred = Credential.fromJson((c as Map).cast<String, Object?>());
       _items[cred.name] = cred;
     }
+    for (final t in (json['trash'] as List? ?? const [])) {
+      final j = (t as Map).cast<String, Object?>();
+      final cred = Credential.fromJson(j);
+      _trash[cred.name] = (cred, DateTime.fromMillisecondsSinceEpoch((j['deleted'] as num?)?.toInt() ?? 0));
+    }
+  }
+
+  /// Deleted credentials that can still be restored, newest first, with when each one goes.
+  List<(Credential, DateTime)> get trash {
+    _purgeTrash();
+    return [for (final (c, at) in _trash.values) (c, at.add(const Duration(days: trashDays)))]
+      ..sort((a, b) => b.$2.compareTo(a.$2));
+  }
+
+  /// Drops trashed credentials older than [trashDays]; true when one went.
+  bool _purgeTrash() {
+    final limit = now().subtract(const Duration(days: trashDays));
+    final before = _trash.length;
+    _trash.removeWhere((_, t) => t.$2.isBefore(limit));
+    return _trash.length != before;
   }
 
   /// AES-256-GCM: magic + nonce + ciphertext + tag.
@@ -267,9 +299,13 @@ class Vault extends ChangeNotifier {
     final done = _writes.then((_) async {
       final key = await _ensureKey();
       await _ensureDir();
+      _purgeTrash();
       final json = jsonEncode({
         'version': 1,
         'credentials': [for (final c in credentials) c.toJson()],
+        'trash': [
+          for (final (c, at) in _trash.values) {...c.toJson(), 'deleted': at.millisecondsSinceEpoch},
+        ],
       });
       await _atomicWrite(dataPath, await encrypt(utf8.encode(json), key));
     });
@@ -293,6 +329,8 @@ class Vault extends ChangeNotifier {
     final desc = description.trim().isNotEmpty ? description.trim() : (old?.description ?? '');
     final c = Credential(name, desc, merged.values.toList(), updated: DateTime.now());
     _items[name] = c;
+    // Saved again: an older copy in the trash would only confuse a later restore.
+    _trash.remove(name);
     _rebuildScrubs();
     try {
       await _persist();
@@ -302,10 +340,32 @@ class Vault extends ChangeNotifier {
     return c;
   }
 
+  /// Moves [name] to the trash (see [restore]); false when there is no such credential.
   Future<bool> delete(String name) async {
     if (loadError != null) throw VaultException(loadError!);
-    if (_items.remove(normalizeName(name)) == null) return false;
-    // Values stay in the scrub list until restart: a deleted secret may still be in outputs.
+    final c = _items.remove(normalizeName(name));
+    if (c == null) return false;
+    _trash[c.name] = (c, now());
+    // Values stay in the scrub list: a deleted secret may still be in outputs.
+    try {
+      await _persist();
+    } finally {
+      notifyListeners();
+    }
+    return true;
+  }
+
+  /// Brings [name] back from the trash; false when it is not there (never deleted, or purged).
+  /// Refused while a credential with the same name exists.
+  Future<bool> restore(String name) async {
+    if (loadError != null) throw VaultException(loadError!);
+    name = normalizeName(name);
+    _purgeTrash();
+    if (_items.containsKey(name)) throw VaultException('a credential "$name" already exists; delete it first');
+    final t = _trash.remove(name);
+    if (t == null) return false;
+    _items[name] = t.$1;
+    _rebuildScrubs();
     try {
       await _persist();
     } finally {
@@ -436,7 +496,7 @@ class Vault extends ChangeNotifier {
 
   void _rebuildScrubs() {
     final out = <String, String>{};
-    for (final c in _items.values) {
+    for (final c in [..._items.values, for (final t in _trash.values) t.$1]) {
       final user = c.fields.where((f) => !f.secret && f.value.isNotEmpty).firstOrNull;
       for (final f in c.fields) {
         if (!f.secret || f.value.length < minScrubLength) continue;

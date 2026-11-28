@@ -85,6 +85,36 @@ void main() {
       expect((await Vault.open(dir)).credentials, isEmpty);
     });
 
+    test('a deleted credential stays in the trash for 30 days', () async {
+      final v = await github();
+      await v.delete('github');
+      final again = await Vault.open(dir);
+      expect(again.credentials, isEmpty);
+      expect(again.trash.map((t) => t.$1.name), ['github']);
+      // Its values are still scrubbed after a restart.
+      expect(again.scrub(_secret), '{{vault:github.password}}');
+      expect(await again.restore('GitHub'), isTrue);
+      expect(again.value('github', 'password'), _secret);
+      expect(again.trash, isEmpty);
+      expect((await Vault.open(dir)).value('github', 'password'), _secret);
+      expect(await again.restore('gitlab'), isFalse);
+    });
+
+    test('the trash forgets after 30 days, and a restore never overwrites', () async {
+      final v = await github();
+      await v.delete('github');
+      await v.save('github', 'new', [const VaultField('token', 'abcdefgh')]);
+      expect(v.trash, isEmpty, reason: 'saved again: the old copy is dropped');
+      await v.delete('github');
+      await v.save('github', 'newer', [const VaultField('token', 'ijklmnop')]);
+      expect(() => v.restore('github'), throwsA(isA<VaultException>()));
+      await v.delete('github');
+      final start = DateTime.now();
+      v.now = () => start.add(const Duration(days: 31));
+      expect(v.trash, isEmpty);
+      expect(await v.restore('github'), isFalse);
+    });
+
     test('a wrong key or a modified file does not open', () async {
       await github();
       final data = File('$dir/vault.bin');
@@ -253,7 +283,18 @@ void main() {
     test('workers get no vault_delete', () async {
       final v = await Vault.open(dir);
       expect(VaultTools(v, readOnly: true).tools.map((t) => t.name), ['vault_list']);
-      expect(VaultTools(v).tools.map((t) => t.name), ['vault_list', 'vault_delete']);
+      expect(VaultTools(v).tools.map((t) => t.name), ['vault_list', 'vault_delete', 'vault_restore']);
+    });
+
+    test('vault_list shows the trash and vault_restore empties it', () async {
+      final v = await github();
+      final tools = VaultTools(v);
+      expect((await tools.call('vault_delete', {'name': 'github'})).text, 'deleted credential github');
+      final list = (await tools.call('vault_list', {})).text;
+      expect(list, contains('no saved credentials'));
+      expect(list, contains('deleted (vault_restore brings them back): github until '));
+      expect((await tools.call('vault_restore', {'name': 'github'})).text, 'restored credential github');
+      expect((await tools.call('vault_list', {})).text, isNot(contains('deleted')));
     });
 
     test('vault_request becomes a vault form', () {

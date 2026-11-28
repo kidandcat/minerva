@@ -88,9 +88,11 @@ class AppDelegate: FlutterAppDelegate, NSMenuDelegate {
 
   /// True when another Minerva already runs for this user; unless this launch is the background
   /// one, that instance is asked to show its window. Test instances with their own data folder
-  /// (MINERVA_DATA_DIR) may run side by side.
+  /// (MINERVA_DATA_DIR, debug builds only, as in DevEnv) may run side by side.
   static func handOffToRunningInstance() -> Bool {
+    #if DEBUG
     if ProcessInfo.processInfo.environment["MINERVA_DATA_DIR"] != nil { return false }
+    #endif
     guard let id = Bundle.main.bundleIdentifier else { return false }
     let me = ProcessInfo.processInfo.processIdentifier
     guard NSRunningApplication.runningApplications(withBundleIdentifier: id)

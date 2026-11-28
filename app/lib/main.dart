@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app/assistant.dart';
 import 'app/desktop_window.dart';
+import 'app/dev_env.dart';
 import 'app/main_view.dart';
 import 'app/model_picker.dart';
 import 'app/overlay_shell.dart';
@@ -59,7 +60,7 @@ class _MinervaAppState extends State<MinervaApp> {
 
   Future<void> _boot() async {
     // Before anything creates the data folder: it may still be under the app's former name.
-    if (Platform.environment['MINERVA_DATA_DIR'] == null) {
+    if (DevEnv.get('MINERVA_DATA_DIR') == null) {
       await migrateLegacyData((await getApplicationSupportDirectory()).path);
     }
     await _models.ensure();

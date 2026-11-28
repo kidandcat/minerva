@@ -3,13 +3,14 @@ import '../mcp/display_mcp_server.dart';
 import '../tools/tool_provider.dart';
 import 'vault.dart';
 
-/// The vault's brain tools: list and delete saved credentials. [requestTool] (ask the user for
+/// The vault's brain tools: list, delete and restore saved credentials (a deleted one stays
+/// in the vault's trash for [Vault.trashDays] days). [requestTool] (ask the user for
 /// one on the display) is run by the assistant, because it shows a form; [requestForm] builds it.
 ///
 /// No tool ever returns a value.
 class VaultTools extends ToolProvider {
   VaultTools(this.vault, {bool readOnly = false})
-      : tools = [_listTool, if (!readOnly) _deleteTool];
+      : tools = [_listTool, if (!readOnly) ...[_deleteTool, _restoreTool]];
 
   final Vault vault;
 
@@ -26,7 +27,20 @@ class VaultTools extends ToolProvider {
 
   static const _deleteTool = McpTool(
     'vault_delete',
-    'Delete a saved credential.',
+    'Delete a saved credential. It stays in the vault\'s trash for 30 days (vault_restore brings it '
+        'back).',
+    {
+      'type': 'object',
+      'properties': {
+        'name': {'type': 'string'},
+      },
+      'required': ['name'],
+    },
+  );
+
+  static const _restoreTool = McpTool(
+    'vault_restore',
+    'Restore a credential deleted in the last 30 days (vault_list shows them).',
     {
       'type': 'object',
       'properties': {
@@ -110,6 +124,15 @@ class VaultTools extends ToolProvider {
         } on VaultException catch (e) {
           return ToolResult.error('error: $e');
         }
+      case 'vault_restore':
+        final n = '${args['name'] ?? ''}';
+        try {
+          return await vault.restore(n)
+              ? ToolResult('restored credential ${Vault.normalizeName(n)}')
+              : ToolResult.error('error: "$n" is not in the trash');
+        } on VaultException catch (e) {
+          return ToolResult.error('error: $e');
+        }
     }
     return ToolResult.error('error: unknown tool $name');
   }
@@ -117,11 +140,15 @@ class VaultTools extends ToolProvider {
   /// The credentials for the brain: names, descriptions and field names only.
   static String describe(Vault vault) {
     final items = vault.credentials;
-    if (items.isEmpty) return 'no saved credentials';
+    final trash = vault.trash;
     return [
+      if (items.isEmpty) 'no saved credentials',
       for (final c in items)
         '${c.name}${c.description.isEmpty ? '' : ' — ${c.description}'}: '
             '${c.fields.map((f) => '{{vault:${c.name}.${f.name}}}${f.secret ? '' : ' (not secret)'}').join(', ')}',
+      if (trash.isNotEmpty)
+        'deleted (vault_restore brings them back): '
+            '${trash.map((t) => '${t.$1.name} until ${t.$2.toIso8601String().substring(0, 10)}').join(', ')}',
     ].join('\n');
   }
 }

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../audio/native_audio.dart';
 import 'desktop_window.dart';
+import 'dev_env.dart';
 import '../brain/antigravity_session.dart';
 import '../brain/brain_session.dart';
 import '../brain/codex_session.dart';
@@ -424,7 +425,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   Future<void> start() async {
     try {
-      final dataDir = Platform.environment['MINERVA_DATA_DIR'] ??
+      final dataDir = DevEnv.get('MINERVA_DATA_DIR') ??
           (await getApplicationSupportDirectory()).path;
       store = await Store.open(dataDir);
       // Minerva's data and log are the user's alone, whatever a backup or a copy does to ~/Library.
@@ -967,7 +968,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   // ---------------------------------------------------------------- phone remote
 
   String get _relay =>
-      Platform.environment['MINERVA_RELAY'] ?? store.get('remote_relay') ?? RemoteProtocol.defaultRelay;
+      DevEnv.relay() ?? store.get('remote_relay') ?? RemoteProtocol.defaultRelay;
 
   /// Opens the pairing room the QR code points to: a one-time key, valid while the pairing
   /// dialog is open ([closePairing]); the phone that joins it is allowed or refused here.
