@@ -7,6 +7,7 @@ import '../brain/brain_session.dart';
 import '../brain/claude_session.dart';
 import '../brain/fallback.dart';
 import '../brain/models.dart';
+import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
 import '../projects/projects.dart';
@@ -510,7 +511,10 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
         [status, Store.now(), result, w.id]);
     notifyListeners();
     if (status == 'stopped') return;
-    notify('[worker ${w.id} «${w.title}» ${status == 'done' ? 'finished' : 'failed'}]\n$result\n'
+    // The report is the worker's own text, and a worker may have read anything: quoted, so it
+    // can't pass for the user or another message.
+    notify('[worker ${w.id} «${Untrusted.line(w.title, 80)}» ${status == 'done' ? 'finished' : 'failed'}]\n'
+        '${Untrusted.quote('report', result)}\n'
         '(Tell the user briefly; show it on the display if it helps.)');
   }
 

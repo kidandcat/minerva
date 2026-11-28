@@ -63,7 +63,7 @@ void main() {
 
       c.handleAction(c.current!.surfaceId, 'page1', 'message', {'text': 'won'});
       await Future<void>.delayed(Duration.zero);
-      expect(events.single, '[display] page "Juego" (page1) sent: won');
+      expect(events.single, matches(RegExp(r'^\[page\] "Juego" \(page1\) sent:\n<<<page message ([0-9a-f]{8})\n│ won\n>>>page message \1$')));
 
       expect(c.callTool('update', {'id': 'page1', 'set': {'data': {'level': 2}}}), startsWith('ok'));
       final page = c.current!.root.children.single;

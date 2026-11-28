@@ -86,12 +86,12 @@ void main() {
     expect(jsonDecode(File(ev['email_file'] as String).readAsStringSync())['subject'], 'Arca has a page on Example');
 
     final text = Webhooks.describe(ev);
-    expect(text, startsWith('[webhook resend] POST / from 127.0.0.1\nWebhook for: Resend inbound email'));
-    expect(text, contains('From: Sophie <sophie@example.com>\nTo: hola@example.org\nReply-To: sophie@example.com\n'));
-    expect(text, contains('Subject: Arca has a page on Example\n'));
-    expect(text, contains('Authentication: spf pass, dkim pass, dmarc pass\n'));
-    expect(text, contains('Attachments: factura.pdf (application/pdf, 1234 B)\n'));
-    expect(text, contains("Text:\nHi there,\nI've given Arca a page: see it (https://example.com/tool/arca) & vote.\n"));
+    expect(text, startsWith('[webhook resend] a request from the internet (from 127.0.0.1)\nWebhook for: Resend inbound email'));
+    expect(text, contains('│ From: Sophie <sophie@example.com>\n│ To: hola@example.org\n│ Reply-To: sophie@example.com\n'));
+    expect(text, contains('│ Subject: Arca has a page on Example\n'));
+    expect(text, contains('│ Authentication: spf pass, dkim pass, dmarc pass\n'));
+    expect(text, contains('│ Attachments: factura.pdf (application/pdf, 1234 B)\n'));
+    expect(text, contains("│ Text:\n│ Hi there,\n│ I've given Arca a page: see it (https://example.com/tool/arca) & vote.\n"));
     expect(text, contains('Full email (text, HTML, headers): ${ev['email_file']}'));
     expect(text, contains('{{' 'vault:resend.api_key}}'));
     expect(text, isNot(contains('Svix-Id')));

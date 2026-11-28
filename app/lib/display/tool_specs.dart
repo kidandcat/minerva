@@ -225,16 +225,18 @@ final List<DisplayToolSpec> displayToolSpecs = [
     name: 'html',
     description:
         'Show a view you program yourself: an HTML page with its CSS and JS '
-        '(canvas, SVG, animations, games, 3D, charts, custom controls; load '
-        'libraries from a CDN). Use it when no show node fits. The page fills '
+        '(canvas, SVG, animations, games, 3D, charts, custom controls; scripts '
+        'load only inline or from cdn.jsdelivr.net, unpkg.com, '
+        'cdnjs.cloudflare.com or esm.sh, and iframes are blocked). Use it when '
+        'no show node fits. The page fills '
         'the view under the title (full: edge to edge, no title; keep the '
         'top-right corner free, the orb sits there). It gets the display theme '
         'as CSS variables (--bg --surface --border --accent --accent2 --text '
         '--muted --positive --negative; --s = scale, base font 22px*--s) and '
         'a `minerva` object: minerva.data (the data arg); minerva.onData = '
         'fn(data), called when update sets data (no reload); minerva.send(v) '
-        'reaches you as a "[display] page ... sent: v" message (use it for '
-        'clicks and results); minerva.state(v) shows v in get_state. Returns '
+        'reaches you as a "[page] ... sent:" message with v quoted (use it '
+        'for clicks and results); minerva.state(v) shows v in get_state. Returns '
         'once the page loads, with its JS errors: fix them at once. '
         'update {id, set:{data}} pushes new data; set:{html} reloads it.',
     inputSchema: {

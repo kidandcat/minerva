@@ -21,6 +21,16 @@ import 'theme.dart';
 /// origin (localStorage, fetch to CDNs) without pointing at anyone's server.
 const String htmlBaseUrl = 'https://display.minerva.invalid/';
 
+/// What a page may load. Scripts run inline or from a few well-known CDNs (whatever runs in the
+/// page can call minerva.send), no frames (a frame from elsewhere would reach the bridge too), no
+/// plugins, forms that post away or base URL tricks. A page's own policy can only narrow it.
+const String htmlContentPolicy =
+    "default-src 'self' https: data: blob:; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://unpkg.com "
+    'https://cdnjs.cloudflare.com https://esm.sh; '
+    "worker-src 'self' blob:; frame-src 'none'; child-src 'none'; object-src 'none'; "
+    "form-action 'none'; base-uri 'none'";
+
 /// The page around the model's HTML: theme variables, defaults and the bridge, all on one line
 /// so the line numbers of JS errors match the model's HTML.
 String htmlDocument(String html, {required double scale, String? dataJson}) {
@@ -32,7 +42,9 @@ String htmlDocument(String html, {required double scale, String? dataJson}) {
       'rgba(${(c.r * 255).round()},${(c.g * 255).round()},${(c.b * 255).round()},'
       '${c.a.toStringAsFixed(3)})';
   final String head =
-      '<meta charset="utf-8"><meta name="viewport" content="width=device-width,'
+      '<meta charset="utf-8">'
+      '<meta http-equiv="Content-Security-Policy" content="$htmlContentPolicy">'
+      '<meta name="viewport" content="width=device-width,'
       'initial-scale=1,user-scalable=no"><style>:root{color-scheme:dark;'
       '--bg:${css(DisplayColors.background)};--surface:${css(DisplayColors.surface)};'
       '--surface2:${css(DisplayColors.surfaceHigh)};--border:${css(DisplayColors.border)};'
@@ -181,11 +193,12 @@ class _DisplayHtmlState extends State<DisplayHtml> {
     );
     await _web.setNavigationDelegate(
       NavigationDelegate(
-        // The page stays put: links and scripts cannot navigate it away from the view.
+        // The page stays put: links and scripts cannot navigate it away from the view, from the
+        // start, and frames can't load anything from elsewhere.
         onNavigationRequest: (r) =>
-            r.isMainFrame && _status.loaded
-                ? NavigationDecision.prevent
-                : NavigationDecision.navigate,
+            _ownUrl(r.url) && !(r.isMainFrame && _status.loaded)
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent,
         onPageFinished: (_) {
           if (_status.loaded) return;
           _status.loaded = true;
@@ -198,6 +211,13 @@ class _DisplayHtmlState extends State<DisplayHtml> {
       ),
     );
   }
+
+  /// The page's own document (loaded at [htmlBaseUrl]) or one it makes itself.
+  static bool _ownUrl(String url) =>
+      url.startsWith(htmlBaseUrl) ||
+      url.startsWith('about:') ||
+      url.startsWith('data:') ||
+      url.startsWith('blob:');
 
   @override
   void didChangeDependencies() {

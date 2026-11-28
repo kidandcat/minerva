@@ -122,8 +122,11 @@ class PhoneHost extends ChangeNotifier {
           onIdle?.call();
         }
       case 'event':
+        // Only what the phone's display makes (see DisplayController.handleAction).
         final text = m['text'];
-        if (active && text is String && text.isNotEmpty) onEvent?.call(text);
+        if (active && text is String && text.length < 8000 && (text.startsWith('[display] ') || text.startsWith('[page] '))) {
+          onEvent?.call(text);
+        }
       case 'vault':
         final submission = VaultSubmission.fromJson(m);
         if (active && submission != null) onVault?.call(submission);

@@ -16,6 +16,7 @@ import '../brain/fallback.dart';
 import '../brain/idle_compaction.dart';
 import '../brain/models.dart';
 import '../brain/system_prompt.dart';
+import '../brain/untrusted.dart';
 import '../camera/camera_tools.dart';
 import '../display/display.dart';
 import '../display/display_runner.dart';
@@ -319,6 +320,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Views that pop up as a widget over the other apps while the window is the orb.
   static const _widgetTools = {'show', 'html'};
+
+  /// All the display's tools: a turn started by a webhook can use them ([Untrusted.webhookTools]).
+  static final _displayTools = {for (final t in DisplayController.toolSpecs) t.name};
+
+  /// The turn in progress was started by a webhook or an email (third-party text): tools outside
+  /// [Untrusted.webhookTools] and the display wait for the user.
+  bool _thirdPartyTurn = false;
 
   /// The window is the orb because Minerva works in other apps of the Mac (or the user does).
   bool _usingMac = false;
@@ -1279,8 +1287,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// webhook (not something the user did, so it does not change where they are). While the mic
   /// is muted it is answered on Telegram too, when the chat can be written to.
   void _ask(String text, {bool telegram = false, bool notice = false}) {
-    final event = text.startsWith('[display]') || text.startsWith('[worker') || text.startsWith('[routine') ||
-        text.startsWith('[webhook') || text.startsWith('[unmuted]');
+    final event = text.startsWith('[display]') || text.startsWith('[page]') || text.startsWith('[worker') ||
+        text.startsWith('[routine') || text.startsWith('[webhook') || text.startsWith('[unmuted]');
+    // A webhook or an email starts this turn: until the next one, only some tools work.
+    _thirdPartyTurn = text.startsWith('[webhook');
     store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : text);
     _idleCompaction?.activity();
     if (!notice) _lastOnTelegram = telegram;
@@ -1551,6 +1561,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   // ---------------------------------------------------------------- tools
 
   Future<ToolResult> _handleTool(String name, Map<String, dynamic> args) async {
+    if (_thirdPartyTurn && !Untrusted.webhookTools.contains(name) && !_displayTools.contains(name)) {
+      debugPrint('tool $name withheld: the turn was started by a webhook');
+      return ToolResult.error(Untrusted.withheld(name));
+    }
     for (final p in providers) {
       if (p.handles(name)) {
         _setActivity(_activityFor(name, strings));

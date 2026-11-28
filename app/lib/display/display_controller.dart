@@ -9,6 +9,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 import 'package:genui/genui.dart' show SurfaceContext;
 
+import '../brain/untrusted.dart';
 import 'catalog.dart' show DisplayActions, formPath;
 import 'form_widgets.dart' show formatFieldValue;
 import 'genui_adapter.dart';
@@ -720,9 +721,17 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
             '${quote(e.title)}';
       case DisplayActions.message:
         final String said = cellText(context['text']);
-        text =
-            'page ${quote(e.title.isEmpty ? node.id : e.title)} '
-            '(${node.id}) sent: ${_clipText(said, 2000)}';
+        // Whatever runs in the page wrote it (a script it loaded, data put in it), not the user.
+        final String page = quote(e.title.isEmpty ? node.id : e.title);
+        _actions.add(_Action('page $page sent a message'));
+        if (_actions.length > 5) _actions.removeAt(0);
+        if (!_events.isClosed) {
+          _events.add(
+            '[page] $page (${node.id}) sent:\n'
+            '${Untrusted.quote('page message', _clipText(said, 2000))}',
+          );
+        }
+        return;
       case DisplayActions.submit when str(node.props['vault']) != null:
         _submitVault(e, node);
         return;
