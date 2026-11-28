@@ -46,7 +46,7 @@ class Biometrics(private val activity: Activity) : MethodChannel.MethodCallHandl
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val m = activity.getSystemService(BiometricManager::class.java) ?: return false
-            return m.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+            return m.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
@@ -80,7 +80,7 @@ class Biometrics(private val activity: Activity) : MethodChannel.MethodCallHandl
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setConfirmationRequired(false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
         }
         try {
             builder.build().authenticate(s, executor, object : BiometricPrompt.AuthenticationCallback() {

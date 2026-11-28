@@ -39,6 +39,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var computer: ComputerControl?
   private var camera: CameraCapture?
   private var biometrics: Biometrics?
+  private var keychain: Keychain?
   private var channel: FlutterMethodChannel?
   private let output = OutputVolume()
 
@@ -78,6 +79,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     computer = ComputerControl(messenger: engine.binaryMessenger)
     camera = CameraCapture(messenger: engine.binaryMessenger)
     biometrics = Biometrics(messenger: engine.binaryMessenger)
+    keychain = Keychain(messenger: engine.binaryMessenger)
     let pages = FlutterMethodChannel(name: "minerva/webview", binaryMessenger: engine.binaryMessenger)
     pages.setMethodCallHandler { [weak flutterViewController] call, result in
       guard let controller = flutterViewController else {

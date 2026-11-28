@@ -10,6 +10,8 @@ import 'dart:typed_data';
 ///   [kindMic]  remote → host: echo-cancelled mic audio, 16 kHz.
 ///   [kindVoice] host → remote: the assistant's voice, at the rate given in the host's hello.
 ///
+/// Pairing happens in a room of its own, with a one-time key; see pairing.dart.
+///
 /// JSON messages have a "t" field:
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
@@ -43,10 +45,12 @@ import 'dart:typed_data';
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
 ///                                                     when it changes (times: ms since epoch)
-///   remote → host:    hello {w, h, platform, control?}
+///   remote → host:    hello {w, h, platform, control?, rekey?}
 ///                                                     logical screen size of the remote display;
 ///                                                     control: the phone control's setup
-///                                                     {accessibility, screenshots, sdk}
+///                                                     {accessibility, screenshots, sdk}; rekey:
+///                                                     it can take a new device key (rekey {key},
+///                                                     answered rekey_ok, see pairing.dart)
 ///                     control {accessibility, ...}    that setup changed
 ///                     result {id, text, error?, png?, jpeg?}
 ///                                                     a display tool's result (png: base64); a
@@ -69,20 +73,31 @@ class RemoteProtocol {
   /// The relay Minerva uses unless MINERVA_RELAY says otherwise. Run your own with relay/.
   static const defaultRelay = 'wss://minerva.kidandcat.com';
 
-  /// Pairing link encoded in the QR code the desktop shows.
-  static String pairingLink(String relay, String key) =>
-      'minerva://pair?r=${Uri.encodeQueryComponent(relay)}&k=${Uri.encodeQueryComponent(key)}';
+  /// Pairing link encoded in the QR code the desktop shows. [once]: a one-time key for the
+  /// pairing room (see pairing.dart), not the key of the room the devices use afterwards.
+  static String pairingLink(String relay, String key, {bool once = false}) =>
+      'minerva://pair?r=${Uri.encodeQueryComponent(relay)}&k=${Uri.encodeQueryComponent(key)}${once ? '&o=1' : ''}';
 
-  /// (relay, key) from a pairing link, or null.
-  static (String, String)? parsePairingLink(String link) {
+  /// Plain `ws://` relays (the room token would travel in clear) only in debug builds.
+  static const allowInsecureRelay = !bool.fromEnvironment('dart.vm.product');
+
+  /// The relay, the key and whether it is a one-time pairing key, from a pairing link; or null.
+  static ({String relay, String key, bool once})? parsePairingLink(String link) {
     final uri = Uri.tryParse(link.trim());
     if (uri == null || uri.scheme != 'minerva' || uri.host != 'pair') return null;
     final relay = uri.queryParameters['r'];
     final key = uri.queryParameters['k'];
-    if (relay == null || key == null || key.length < 32) return null;
-    if (!relay.startsWith('wss://') && !relay.startsWith('ws://')) return null;
-    return (relay, key);
+    if (relay == null || key == null || key.length < 32 || key.length > 128) return null;
+    final relayUri = Uri.tryParse(relay);
+    if (relayUri == null || relayUri.host.isEmpty) return null;
+    if (relayUri.scheme != 'wss' && !(relayUri.scheme == 'ws' && allowInsecureRelay)) return null;
+    return (relay: relay, key: key, once: uri.queryParameters['o'] == '1');
   }
+
+  /// The host part of a relay URL, for the user to read.
+  static String relayHost(String relay) => Uri.tryParse(relay)?.host ?? relay;
+
+  static bool isDefaultRelay(String relay) => relayHost(relay) == relayHost(defaultRelay);
 
   /// A new random pairing key (256 bits, base64url).
   static String newKey() {

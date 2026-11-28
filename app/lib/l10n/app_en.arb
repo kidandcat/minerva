@@ -92,13 +92,13 @@
   "@connectingToRelay": {
     "description": "Pairing and webhooks status: reaching the relay server."
   },
-  "pairingInstructions": "Scan it with the Minerva app on the phone. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.",
+  "pairingInstructions": "Scan it with the Minerva app on the phone. The code works for one phone, only while this window is open, and you allow the phone here. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.",
   "@pairingInstructions": {
     "description": "Pairing dialog, under the QR code."
   },
-  "pairingNewCode": "New code",
+  "pairingNewCode": "Forget the phone",
   "@pairingNewCode": {
-    "description": "Pairing dialog button: forget the old pairing and make a new QR code."
+    "description": "Pairing dialog button: forget the paired phone (it can no longer connect)."
   },
   "close": "Close",
   "@close": {
@@ -748,5 +748,75 @@
   "save": "Save",
   "@save": {
     "description": "Button: save."
+  },
+  "pairingAsk": "A phone ({platform}) wants to pair. Allow it only if your phone shows this same code:",
+  "@pairingAsk": {
+    "description": "Pairing dialog on the Mac: a phone scanned the code and asks to pair.",
+    "placeholders": {
+      "platform": {
+        "type": "String"
+      }
+    }
+  },
+  "pairingAllow": "Allow",
+  "@pairingAllow": {
+    "description": "Pairing dialog button on the Mac: allow the phone."
+  },
+  "pairingDeny": "Refuse",
+  "@pairingDeny": {
+    "description": "Pairing dialog button on the Mac: refuse the phone."
+  },
+  "pairingAllowed": "Phone allowed. It connects in a moment.",
+  "@pairingAllowed": {
+    "description": "Pairing dialog status after allowing a phone."
+  },
+  "pairingPaired": "Paired phone: {platform}, since {date}.",
+  "@pairingPaired": {
+    "description": "Pairing dialog: the phone paired now.",
+    "placeholders": {
+      "platform": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "pairConfirmTitle": "Pair with this computer?",
+  "@pairConfirmTitle": {
+    "description": "Phone: confirmation before pairing from a code or link."
+  },
+  "pairConfirmBody": "Pair only if you just scanned the code on your own computer. That computer will hear through this phone's microphone, can use its camera and, if you allow it, its screen.",
+  "@pairConfirmBody": {
+    "description": "Phone: confirmation before pairing."
+  },
+  "pairConfirmRelay": "Relay: {host}",
+  "@pairConfirmRelay": {
+    "description": "Phone: the relay server of the pairing link.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "pairConfirmForeignRelay": "This is not Minerva's usual relay. Pair only if you run it yourself.",
+  "@pairConfirmForeignRelay": {
+    "description": "Phone: warning when the pairing link uses another relay."
+  },
+  "pairConfirmAction": "Pair",
+  "@pairConfirmAction": {
+    "description": "Phone: button that confirms the pairing."
+  },
+  "pairWhilePaired": "This phone is already paired. To pair it with another computer, unpair it first (menu ⋮).",
+  "@pairWhilePaired": {
+    "description": "Phone: a pairing link arrived while already paired; it is ignored."
+  },
+  "pairWaitingCode": "Check that the computer shows this same code and allow the phone there:",
+  "@pairWaitingCode": {
+    "description": "Phone: waiting for the user to allow the phone on the computer."
+  },
+  "pairDenied": "The computer refused the pairing.",
+  "@pairDenied": {
+    "description": "Phone: the user refused the phone on the computer."
   }
 }

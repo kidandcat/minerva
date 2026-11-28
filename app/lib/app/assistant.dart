@@ -25,11 +25,14 @@ import '../mcp/external_mcp.dart';
 import '../mcp/mcp_tools.dart';
 import '../presence/presence.dart';
 import '../projects/projects.dart';
+import '../remote/pairing.dart';
 import '../remote/phone_host.dart';
+import '../remote/phone_keys.dart';
 import '../remote/phone_tools.dart';
 import '../remote/protocol.dart';
 import '../computer/computer_tools.dart';
 import '../routines/routines.dart';
+import '../store/secrets.dart';
 import '../store/store.dart';
 import '../telegram/telegram.dart';
 import '../telegram/telegram_tools.dart';
@@ -179,8 +182,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   final presence = PresenceSignal();
 
-  /// The paired phone remote, once a pairing key exists (see [pairingLink]).
+  /// The paired phone remote, once a phone was allowed (see [openPairing]).
   PhoneHost? phone;
+
+  /// The paired phone's device key and what is known of it.
+  late final PhoneKeys phoneKeys;
+
+  /// The pairing room behind the QR code, while the pairing dialog is open.
+  PairingHost? pairingHost;
+
+  /// The vault key and the phone's key: the login Keychain on the Mac.
+  late final SecretStore _secrets;
 
   /// Webhooks from third parties at this Mac's own address, through the relay.
   Webhooks? webhooks;
@@ -413,7 +425,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _gate.conversation = Duration(minutes: wakeTimeout);
       _pin = VoicePin('${store.dir}/voice_pin.json');
       await _pin.load();
-      vault = await Vault.open('${store.dir}/vault');
+      _secrets = await SecretStore.platform('${store.dir}/secrets');
+      vault = await Vault.open('${store.dir}/vault', keys: _secrets);
 
       externalMcp = ExternalMcp('${store.dir}/mcp_servers.json', fill: vault.substitute);
       await externalMcp.load();
@@ -529,7 +542,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _syncOutput();
       _earcon = _makeEarcon(_speaker.sampleRate);
       presence.addListener(_pushState);
-      if (store.get('remote_key') != null) _startPhone();
+      phoneKeys = PhoneKeys(store, _secrets);
+      await phoneKeys.load();
+      if (phoneKeys.key != null) _startPhone();
 
       _subs
         ..add(audio.mic.listen(_onMic))
@@ -909,46 +924,77 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   String get _relay =>
       Platform.environment['MINERVA_RELAY'] ?? store.get('remote_relay') ?? RemoteProtocol.defaultRelay;
 
-  /// The link the phone scans to pair (creates the pairing key the first time).
-  String pairingLink() {
-    var key = store.get('remote_key');
-    if (key == null) {
-      key = RemoteProtocol.newKey();
-      store.set('remote_key', key);
-    }
-    if (phone == null) _startPhone();
-    return RemoteProtocol.pairingLink(_relay, key);
+  /// Opens the pairing room the QR code points to: a one-time key, valid while the pairing
+  /// dialog is open ([closePairing]); the phone that joins it is allowed or refused here.
+  PairingHost openPairing() {
+    final p = pairingHost ??= PairingHost(relay: _relay, onPaired: _phonePaired);
+    p.addListener(notifyListeners);
+    return p;
   }
 
-  /// Forgets the old pairing (the phone that has it can no longer connect) and makes a new one.
-  Future<String> newPairing() async {
+  Future<void> closePairing() async {
+    final p = pairingHost;
+    pairingHost = null;
+    if (p == null) return;
+    p.removeListener(notifyListeners);
+    await p.close();
+  }
+
+  /// The user allowed a phone: the phone link moves to its new room before the phone gets the
+  /// key (the phone paired before can no longer connect).
+  Future<void> _phonePaired(String key, String platform) async {
+    await _stopPhone();
+    await phoneKeys.paired(key, platform);
+    _startPhone();
+    notifyListeners();
+  }
+
+  /// Forgets the paired phone: its key no longer opens anything.
+  Future<void> forgetPhone() async {
+    await _stopPhone();
+    await phoneKeys.forget();
+    notifyListeners();
+  }
+
+  Future<void> _stopPhone() async {
     final old = phone;
-    if (old != null) {
-      if (old.active) {
-        old.active = false;
-        _phoneLeft();
-      }
-      phone = null;
-      await old.close();
+    if (old == null) return;
+    if (old.active) {
+      old.active = false;
+      _phoneLeft();
     }
-    store.set('remote_key', RemoteProtocol.newKey());
-    return pairingLink();
+    phone = null;
+    await old.close();
+  }
+
+  /// The phone saved the key that replaces one shown in a QR code: both move to the new room.
+  Future<void> _phoneRekeyed() async {
+    final k = await phoneKeys.finishRekey();
+    if (k == null) return;
+    await _stopPhone();
+    _startPhone();
   }
 
   void _startPhone() {
-    final p = phone = PhoneHost(relay: _relay, key: store.get('remote_key')!, playRate: _speaker.sampleRate, log: _displayLog)
+    final p = phone = PhoneHost(relay: _relay, key: phoneKeys.key!, playRate: _speaker.sampleRate, log: _displayLog)
       ..onMic = _onPhoneMic
       ..onEvent = _onDisplayEvent
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
 
       ..onIdle = _onAudioIdle
+      ..onRekeyed = (() => unawaited(_phoneRekeyed()))
       ..onJoin = _phoneJoined
       ..onLeave = _phoneLeft;
     p.addListener(notifyListeners);
   }
 
   void _phoneJoined() {
+    final p = phone;
+    if (p != null && p.canRekey) {
+      final k = phoneKeys.startRekey();
+      if (k != null) p.rekey(k);
+    }
     // The Mac goes quiet: its voice stops, its mic is released, the phone takes over, and the
     // window shrinks to the orb.
     unawaited(audio.stop());
@@ -963,6 +1009,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _phoneLeft() {
+    phoneKeys.cancelRekey();
     unawaited(window.setOverlay(false));
     _syncAudio();
     _syncOutput();
@@ -1758,6 +1805,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     window.dispose();
     presence.removeListener(_pushState);
     unawaited(phone?.close());
+    unawaited(closePairing());
     webhooks?.dispose();
     if (ready) {
       usage.dispose();

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/computer/computer.dart';
 import 'package:minerva/computer/computer_tools.dart';
 import 'package:minerva/mcp/display_mcp_server.dart';
+import 'package:minerva/store/secrets.dart';
 import 'package:minerva/tools/command_tools.dart';
 import 'package:minerva/vault/vault.dart';
 import 'package:minerva/vault/vault_tools.dart';
@@ -250,6 +251,49 @@ void main() {
         }),
         startsWith('error:'),
       );
+    });
+  });
+
+  group('key in a secret store', () {
+    test('a key file from an older build moves into the store and is shredded', () async {
+      await github();
+      final secrets = MemorySecrets();
+      final v = await Vault.open(dir, keys: secrets);
+      expect(v.loadError, isNull);
+      expect(v.value('github', 'password'), _secret);
+      expect(File('$dir/key').existsSync(), isFalse);
+      expect(base64Decode(secrets.values[Vault.keyName]!).length, 32);
+      // Saving again keeps using the stored key, and no key file comes back.
+      await v.save('Other', 'x', const [VaultField('token', 'abc')]);
+      expect(File('$dir/key').existsSync(), isFalse);
+      final again = await Vault.open(dir, keys: secrets);
+      expect(again.value('other', 'token'), 'abc');
+    });
+
+    test('a new vault writes its key to the store only', () async {
+      final secrets = MemorySecrets();
+      final v = await Vault.open(dir, keys: secrets);
+      await v.save('GitHub', 'GitHub login', const [VaultField('password', _secret)]);
+      expect(File('$dir/key').existsSync(), isFalse);
+      expect(secrets.values.containsKey(Vault.keyName), isTrue);
+    });
+
+    test('a locked store keeps the key file and reports the vault as unreadable', () async {
+      await github();
+      final secrets = MemorySecrets()..locked = true;
+      final v = await Vault.open(dir, keys: secrets);
+      expect(v.loadError, isNotNull);
+      expect(File('$dir/key').existsSync(), isTrue);
+      secrets.locked = false;
+      final again = await Vault.open(dir, keys: secrets);
+      expect(again.value('github', 'password'), _secret);
+    });
+
+    test('data without its key is an error, not a new empty vault', () async {
+      await github();
+      File('$dir/key').deleteSync();
+      final v = await Vault.open(dir, keys: MemorySecrets());
+      expect(v.loadError, isNotNull);
     });
   });
 }

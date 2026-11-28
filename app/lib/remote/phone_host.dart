@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../display/display_controller.dart' show VaultSubmission;
 import '../display/display_runner.dart';
+import 'pairing.dart';
 import 'protocol.dart';
 import 'remote_link.dart';
 
@@ -57,6 +58,12 @@ class PhoneHost extends ChangeNotifier {
   void Function(Map<String, dynamic> settings)? onSettings;
 
 
+  /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
+  bool canRekey = false;
+
+  /// The phone saved the device key sent with [rekey]: both move to the new room.
+  void Function()? onRekeyed;
+
   /// The phone finished playing everything it was sent.
   void Function()? onIdle;
   void Function()? onJoin;
@@ -91,6 +98,7 @@ class PhoneHost extends ChangeNotifier {
         height = (m['h'] as num?)?.toDouble() ?? 0;
         platform = '${m['platform'] ?? ''}';
         control = (m['control'] as Map?)?.cast<String, dynamic>();
+        canRekey = m[PhoneRekey.capability] == true;
         if (!active) {
           active = true;
           _lastState = '';
@@ -121,6 +129,8 @@ class PhoneHost extends ChangeNotifier {
         if (active && submission != null) onVault?.call(submission);
       case 'set':
         if (active) onSettings?.call(m);
+      case 'rekey_ok':
+        if (active) onRekeyed?.call();
     }
   }
 
@@ -195,6 +205,11 @@ class PhoneHost extends ChangeNotifier {
     if (active) link.send({'t': 'confirm_cancel'});
   }
 
+
+  /// Gives the phone a new device key ([PhoneRekey]); it answers `rekey_ok` once saved.
+  void rekey(String key) {
+    if (active) link.send({'t': 'rekey', 'key': key});
+  }
 
   // ---------------------------------------------------------------- state
 

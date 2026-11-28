@@ -17,6 +17,7 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage.dart';
 import '../voice/biometrics.dart';
+import 'pairing.dart';
 import 'phone_control.dart';
 import 'protocol.dart';
 import 'remote_link.dart';
@@ -46,6 +47,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   /// The brain's hands on this phone.
   final phoneControl = PhoneControl();
+
+  /// The desktop replaced this phone's device key ([PhoneRekey]): the app saves [key], then
+  /// reconnects with it once this told the desktop.
+  Future<void> Function(String key)? onRekey;
+  bool _rekeying = false;
 
   /// The brain acted on the phone since Minerva was last in front, so the app may be behind the
   /// apps it used: a view it shows brings it back.
@@ -162,6 +168,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         'h': _size.height.round(),
         'platform': Platform.operatingSystem,
         if (PhoneControl.supported) 'control': phoneControl.status,
+        if (onRekey != null) PhoneRekey.capability: true,
       });
 
   void _onMessage(Map<String, dynamic> m) {
@@ -222,7 +229,20 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         usage.apply(m['providers']);
       case 'confirm_cancel':
         _cancelConfirm();
+      case 'rekey':
+        final key = m['key'];
+        if (key is String && key.length >= 32 && onRekey != null && !_rekeying) unawaited(_rekey(key));
+    }
+  }
 
+  Future<void> _rekey(String key) async {
+    _rekeying = true;
+    try {
+      await onRekey!(key);
+      link.send({'t': 'rekey_ok'});
+    } catch (e) {
+      _rekeying = false;
+      debugPrint('could not save the new pairing key: $e');
     }
   }
 

@@ -209,13 +209,13 @@ abstract class AppLocalizations {
   /// Pairing dialog, under the QR code.
   ///
   /// In en, this message translates to:
-  /// **'Scan it with the Minerva app on the phone. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.'**
+  /// **'Scan it with the Minerva app on the phone. The code works for one phone, only while this window is open, and you allow the phone here. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.'**
   String get pairingInstructions;
 
-  /// Pairing dialog button: forget the old pairing and make a new QR code.
+  /// Pairing dialog button: forget the paired phone (it can no longer connect).
   ///
   /// In en, this message translates to:
-  /// **'New code'**
+  /// **'Forget the phone'**
   String get pairingNewCode;
 
   /// Dialog button.
@@ -1141,6 +1141,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get save;
+
+  /// Pairing dialog on the Mac: a phone scanned the code and asks to pair.
+  ///
+  /// In en, this message translates to:
+  /// **'A phone ({platform}) wants to pair. Allow it only if your phone shows this same code:'**
+  String pairingAsk(String platform);
+
+  /// Pairing dialog button on the Mac: allow the phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow'**
+  String get pairingAllow;
+
+  /// Pairing dialog button on the Mac: refuse the phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Refuse'**
+  String get pairingDeny;
+
+  /// Pairing dialog status after allowing a phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone allowed. It connects in a moment.'**
+  String get pairingAllowed;
+
+  /// Pairing dialog: the phone paired now.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phone: {platform}, since {date}.'**
+  String pairingPaired(String platform, String date);
+
+  /// Phone: confirmation before pairing from a code or link.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair with this computer?'**
+  String get pairConfirmTitle;
+
+  /// Phone: confirmation before pairing.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair only if you just scanned the code on your own computer. That computer will hear through this phone\'s microphone, can use its camera and, if you allow it, its screen.'**
+  String get pairConfirmBody;
+
+  /// Phone: the relay server of the pairing link.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay: {host}'**
+  String pairConfirmRelay(String host);
+
+  /// Phone: warning when the pairing link uses another relay.
+  ///
+  /// In en, this message translates to:
+  /// **'This is not Minerva\'s usual relay. Pair only if you run it yourself.'**
+  String get pairConfirmForeignRelay;
+
+  /// Phone: button that confirms the pairing.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair'**
+  String get pairConfirmAction;
+
+  /// Phone: a pairing link arrived while already paired; it is ignored.
+  ///
+  /// In en, this message translates to:
+  /// **'This phone is already paired. To pair it with another computer, unpair it first (menu ⋮).'**
+  String get pairWhilePaired;
+
+  /// Phone: waiting for the user to allow the phone on the computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that the computer shows this same code and allow the phone there:'**
+  String get pairWaitingCode;
+
+  /// Phone: the user refused the phone on the computer.
+  ///
+  /// In en, this message translates to:
+  /// **'The computer refused the pairing.'**
+  String get pairDenied;
 }
 
 class _AppLocalizationsDelegate

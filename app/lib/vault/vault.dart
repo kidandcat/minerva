@@ -8,6 +8,7 @@ import 'package:cryptography/dart.dart';
 import 'package:flutter/foundation.dart';
 
 import '../mcp/display_mcp_server.dart';
+import '../store/secrets.dart';
 
 /// One named value of a credential (e.g. username, password, token).
 class VaultField {
@@ -67,13 +68,21 @@ class VaultException implements Exception {
 /// secret values ([scrub]).
 ///
 /// On disk (`<dataDir>/vault/`, mode 0700): `vault.bin` is the JSON of all credentials sealed
-/// with AES-256-GCM (magic, 12-byte nonce, ciphertext, 16-byte tag); `key` is the random 32-byte
-/// key (mode 0600), created on the first save. Writes are atomic (temp file + rename).
+/// with AES-256-GCM (magic, 12-byte nonce, ciphertext, 16-byte tag). The random 32-byte key,
+/// created on the first save, is the secret `vault_key` of [keys] (the login Keychain on the
+/// Mac), so a copy of the directory is useless on its own. Without [keys] (tests) it is the file
+/// `key` (mode 0600) beside the data; a key file from before the Keychain moves into [keys] on
+/// open. Writes are atomic (temp file + rename).
 class Vault extends ChangeNotifier {
-  Vault._(this.dir);
+  Vault._(this.dir, this.keys);
 
   /// The vault directory (`<dataDir>/vault`).
   final String dir;
+
+  /// Where the key lives, or null for the key file.
+  final SecretStore? keys;
+
+  static const keyName = 'vault_key';
 
   String get keyPath => '$dir/key';
   String get dataPath => '$dir/vault.bin';
@@ -103,9 +112,9 @@ class Vault extends ChangeNotifier {
 
   Future<void> _writes = Future.value();
 
-  /// Opens the vault in [dir] (nothing is created until the first save).
-  static Future<Vault> open(String dir) async {
-    final v = Vault._(dir);
+  /// Opens the vault in [dir] (nothing is created until the first save), its key in [keys].
+  static Future<Vault> open(String dir, {SecretStore? keys}) async {
+    final v = Vault._(dir, keys);
     try {
       await v._load();
     } catch (e) {
@@ -138,11 +147,14 @@ class Vault extends ChangeNotifier {
 
   Future<void> _load() async {
     final data = File(dataPath);
-    if (!data.existsSync()) return;
-    final keyFile = File(keyPath);
-    if (!keyFile.existsSync()) throw const VaultException('vault.bin exists but its key file is missing');
-    final keyBytes = await keyFile.readAsBytes();
-    if (keyBytes.length != 32) throw const VaultException('the key file is not 32 bytes');
+    if (!data.existsSync()) {
+      // A key without data (a vault that was never saved, or emptied by hand) is reused.
+      final k = await _readKey();
+      if (k != null) _key = SecretKey(k);
+      return;
+    }
+    final keyBytes = await _readKey();
+    if (keyBytes == null) throw const VaultException('vault.bin exists but its key is missing');
     _key = SecretKey(keyBytes);
     final plain = await decrypt(await data.readAsBytes(), _key!);
     final json = jsonDecode(utf8.decode(plain)) as Map<String, Object?>;
@@ -176,13 +188,57 @@ class Vault extends ChangeNotifier {
     }
   }
 
+  /// The key's 32 bytes, or null when there is none yet. A key file left from before [keys]
+  /// existed is moved there: written, read back, and only then deleted.
+  Future<List<int>?> _readKey() async {
+    final keyFile = File(keyPath);
+    final store = keys;
+    if (store == null) {
+      if (!keyFile.existsSync()) return null;
+      return _checkKey(await keyFile.readAsBytes());
+    }
+    final stored = await store.read(keyName);
+    if (stored != null) {
+      final bytes = _checkKey(base64Decode(stored));
+      // A file left by an older build next to a key already moved: the moved one wins.
+      if (keyFile.existsSync()) await _shred(keyFile);
+      return bytes;
+    }
+    if (!keyFile.existsSync()) return null;
+    final bytes = _checkKey(await keyFile.readAsBytes());
+    await store.write(keyName, base64Encode(bytes));
+    if (await store.read(keyName) != base64Encode(bytes)) {
+      throw VaultException('the key could not be moved into the ${store.kind}');
+    }
+    await _shred(keyFile);
+    debugPrint('vault: key moved into the ${store.kind}');
+    return bytes;
+  }
+
+  static List<int> _checkKey(List<int> bytes) {
+    if (bytes.length != 32) throw const VaultException('the vault key is not 32 bytes');
+    return bytes;
+  }
+
+  /// Overwrites [f] before deleting it, so the old key is not left in the freed blocks.
+  static Future<void> _shred(File f) async {
+    final len = await f.length();
+    await f.writeAsBytes(List<int>.filled(len, 0), flush: true);
+    await f.delete();
+  }
+
   Future<SecretKey> _ensureKey() async {
     final k = _key;
     if (k != null) return k;
     await _ensureDir();
     final r = Random.secure();
     final bytes = Uint8List.fromList(List<int>.generate(32, (_) => r.nextInt(256)));
-    await _atomicWrite(keyPath, bytes);
+    final store = keys;
+    if (store != null) {
+      await store.write(keyName, base64Encode(bytes));
+    } else {
+      await _atomicWrite(keyPath, bytes);
+    }
     return _key = SecretKey(bytes);
   }
 

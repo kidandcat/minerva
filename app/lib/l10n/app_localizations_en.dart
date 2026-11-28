@@ -81,10 +81,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pairingInstructions =>
-      'Scan it with the Minerva app on the phone. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.';
+      'Scan it with the Minerva app on the phone. The code works for one phone, only while this window is open, and you allow the phone here. The phone will be the microphone, the speaker and the screen; everything is still processed on this Mac.';
 
   @override
-  String get pairingNewCode => 'New code';
+  String get pairingNewCode => 'Forget the phone';
 
   @override
   String get close => 'Close';
@@ -631,4 +631,53 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get save => 'Save';
+
+  @override
+  String pairingAsk(String platform) {
+    return 'A phone ($platform) wants to pair. Allow it only if your phone shows this same code:';
+  }
+
+  @override
+  String get pairingAllow => 'Allow';
+
+  @override
+  String get pairingDeny => 'Refuse';
+
+  @override
+  String get pairingAllowed => 'Phone allowed. It connects in a moment.';
+
+  @override
+  String pairingPaired(String platform, String date) {
+    return 'Paired phone: $platform, since $date.';
+  }
+
+  @override
+  String get pairConfirmTitle => 'Pair with this computer?';
+
+  @override
+  String get pairConfirmBody =>
+      'Pair only if you just scanned the code on your own computer. That computer will hear through this phone\'s microphone, can use its camera and, if you allow it, its screen.';
+
+  @override
+  String pairConfirmRelay(String host) {
+    return 'Relay: $host';
+  }
+
+  @override
+  String get pairConfirmForeignRelay =>
+      'This is not Minerva\'s usual relay. Pair only if you run it yourself.';
+
+  @override
+  String get pairConfirmAction => 'Pair';
+
+  @override
+  String get pairWhilePaired =>
+      'This phone is already paired. To pair it with another computer, unpair it first (menu ⋮).';
+
+  @override
+  String get pairWaitingCode =>
+      'Check that the computer shows this same code and allow the phone there:';
+
+  @override
+  String get pairDenied => 'The computer refused the pairing.';
 }

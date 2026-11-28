@@ -15,6 +15,8 @@ class Store {
   static Future<Store> open(String dir) async {
     await Directory(dir).create(recursive: true);
     final db = sqlite3.open('$dir/minerva.db');
+    // Deleted rows (a moved secret, a forgotten memory) are overwritten, not left in free pages.
+    db.execute('PRAGMA secure_delete = ON');
     final s = Store._(db, dir);
     s._migrate();
     return s;

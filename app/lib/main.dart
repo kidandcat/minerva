@@ -17,6 +17,7 @@ import 'app/workers_panel.dart';
 import 'l10n/l10n.dart';
 import 'store/legacy_data.dart';
 import 'usage/usage_rings.dart';
+import 'remote/pairing.dart';
 import 'remote/remote_app.dart';
 import 'voice/model_store.dart';
 
@@ -202,21 +203,33 @@ class _PairingDialog extends StatefulWidget {
 }
 
 class _PairingDialogState extends State<_PairingDialog> {
-  late String _link = widget.assistant.pairingLink();
+  /// The pairing room behind the QR code: open while this dialog is.
+  late final PairingHost _host = widget.assistant.openPairing();
+
+  @override
+  void dispose() {
+    unawaited(widget.assistant.closePairing());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final l = AppLocalizations.of(context);
     return ListenableBuilder(
-      listenable: widget.assistant,
+      listenable: Listenable.merge([widget.assistant, _host]),
       builder: (context, _) {
-        final phone = widget.assistant.phone;
-        final status = widget.assistant.onPhone
+        final a = widget.assistant;
+        final request = _host.request;
+        final device = a.phoneKeys.device;
+        final status = a.onPhone
             ? l.pairingConnected
-            : phone != null && phone.link.online
-                ? l.pairingWaiting
-                : l.connectingToRelay;
+            : _host.state == PairingState.paired
+                ? l.pairingAllowed
+                : _host.online
+                    ? l.pairingWaiting
+                    : l.connectingToRelay;
+        final asking = _host.state == PairingState.asking && request != null;
         return AlertDialog(
           title: Text(l.phoneConnect),
           content: SizedBox(
@@ -224,28 +237,49 @@ class _PairingDialogState extends State<_PairingDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(12),
-                  child: QrImageView(data: _link, size: 260, backgroundColor: Colors.white),
-                ),
-                const SizedBox(height: 16),
-                Text(l.pairingInstructions, style: t.bodyMedium, textAlign: TextAlign.center),
-                const SizedBox(height: 12),
+                if (asking) ...[
+                  Text(l.pairingAsk(request.platform.isEmpty ? '?' : request.platform),
+                      style: t.bodyMedium, textAlign: TextAlign.center),
+                  const SizedBox(height: 20),
+                  Text(request.code,
+                      style: t.displaySmall?.copyWith(fontFamily: 'Menlo', letterSpacing: 4, color: kAccent)),
+                  const SizedBox(height: 20),
+                ] else if (_host.state != PairingState.paired) ...[
+                  Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.all(12),
+                    child: QrImageView(data: _host.link, size: 260, backgroundColor: Colors.white),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(l.pairingInstructions, style: t.bodyMedium, textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                ],
                 Text(status, style: t.bodySmall?.copyWith(color: kAccent), textAlign: TextAlign.center),
+                if (device != null && a.phoneKeys.key != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    l.pairingPaired(device.platform.isEmpty ? '?' : device.platform,
+                        MaterialLocalizations.of(context).formatMediumDate(device.since)),
+                    style: t.bodySmall?.copyWith(color: Colors.white54),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                final link = await widget.assistant.newPairing();
-                if (mounted) setState(() => _link = link);
-              },
-              child: Text(l.pairingNewCode),
-            ),
-            FilledButton(onPressed: () => Navigator.pop(context), child: Text(l.close)),
-          ],
+          actions: asking
+              ? [
+                  TextButton(onPressed: () => unawaited(_host.deny()), child: Text(l.pairingDeny)),
+                  FilledButton(onPressed: () => unawaited(_host.allow()), child: Text(l.pairingAllow)),
+                ]
+              : [
+                  if (a.phoneKeys.key != null)
+                    TextButton(
+                      onPressed: () => unawaited(a.forgetPhone()),
+                      child: Text(l.pairingNewCode),
+                    ),
+                  FilledButton(onPressed: () => Navigator.pop(context), child: Text(l.close)),
+                ],
         );
       },
     );

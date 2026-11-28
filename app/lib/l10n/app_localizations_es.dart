@@ -82,10 +82,10 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get pairingInstructions =>
-      'Escanéalo con la app Minerva del móvil. El móvil será el micrófono, el altavoz y la pantalla; todo se sigue procesando en este Mac.';
+      'Escanéalo con la app Minerva del móvil. El código sirve para un móvil, solo mientras esta ventana esté abierta, y el móvil se permite aquí. El móvil será el micrófono, el altavoz y la pantalla; todo se sigue procesando en este Mac.';
 
   @override
-  String get pairingNewCode => 'Nuevo código';
+  String get pairingNewCode => 'Olvidar el móvil';
 
   @override
   String get close => 'Cerrar';
@@ -637,4 +637,53 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get save => 'Guardar';
+
+  @override
+  String pairingAsk(String platform) {
+    return 'Un móvil ($platform) quiere emparejarse. Permítelo solo si tu móvil muestra este mismo código:';
+  }
+
+  @override
+  String get pairingAllow => 'Permitir';
+
+  @override
+  String get pairingDeny => 'Rechazar';
+
+  @override
+  String get pairingAllowed => 'Móvil permitido. Se conecta enseguida.';
+
+  @override
+  String pairingPaired(String platform, String date) {
+    return 'Móvil emparejado: $platform, desde $date.';
+  }
+
+  @override
+  String get pairConfirmTitle => '¿Emparejar con este ordenador?';
+
+  @override
+  String get pairConfirmBody =>
+      'Empareja solo si acabas de escanear el código en tu propio ordenador. Ese ordenador oirá por el micrófono de este móvil, podrá usar su cámara y, si lo permites, su pantalla.';
+
+  @override
+  String pairConfirmRelay(String host) {
+    return 'Intermediario: $host';
+  }
+
+  @override
+  String get pairConfirmForeignRelay =>
+      'Este no es el intermediario habitual de Minerva. Empareja solo si lo gestionas tú.';
+
+  @override
+  String get pairConfirmAction => 'Emparejar';
+
+  @override
+  String get pairWhilePaired =>
+      'Este móvil ya está emparejado. Para emparejarlo con otro ordenador, desempareja primero (menú ⋮).';
+
+  @override
+  String get pairWaitingCode =>
+      'Comprueba que el ordenador muestra este mismo código y permite el móvil allí:';
+
+  @override
+  String get pairDenied => 'El ordenador ha rechazado el emparejamiento.';
 }
