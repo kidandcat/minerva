@@ -192,10 +192,14 @@ class Telegram extends ChangeNotifier {
 
   Future<void> _onUpdate(Map<String, dynamic> m) async {
     final chat = (m['chat'] as Map?)?['id'];
+    final type = (m['chat'] as Map?)?['type'];
+    final from = (m['from'] as Map?)?['id'];
     final allowed = chatId();
-    if (allowed == null || chat != allowed) {
+    // Only the user's private chat with the bot, written by the user: in a group (should the
+    // configured chat ever become one) every member could give orders.
+    if (allowed == null || chat != allowed || type != 'private' || from != allowed) {
       // Not the user: no answer at all, so the bot gives nothing away.
-      debugPrint('telegram: ignored a message from chat $chat${allowed == null ? ' (no chat configured)' : ''}');
+      debugPrint('telegram: ignored a message from chat $chat ($type)${allowed == null ? ' (no chat configured)' : ''}');
       return;
     }
     final text = '${m['text'] ?? m['caption'] ?? ''}'.trim();
@@ -279,7 +283,13 @@ class Telegram extends ChangeNotifier {
     final stamp = DateTime.now().toIso8601String().substring(0, 19).replaceAll(':', '-');
     var file = '$dir/files/$stamp-${m['message_id']}-$safe';
     if (ext != null && !file.toLowerCase().endsWith('.$ext')) file = '$file.$ext';
-    await File(file).create(recursive: true);
+    final folder = Directory('$dir/files');
+    if (!await folder.exists()) {
+      await folder.create(recursive: true);
+      await Process.run('/bin/chmod', ['700', dir, folder.path]);
+    }
+    await File(file).create();
+    await Process.run('/bin/chmod', ['600', file]);
     await File(file).writeAsBytes(r.bodyBytes, flush: true);
     return file;
   }

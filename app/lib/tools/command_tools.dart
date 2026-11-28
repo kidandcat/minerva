@@ -117,7 +117,10 @@ class CommandTools extends ToolProvider {
   }
 
   /// The error for a path inside [protect], or null.
-  String? _guard(String path) {
+  String? _guard(String path) => guard(path, protect);
+
+  /// The error for [path] when it is inside one of [protect] (symbolic links resolved), or null.
+  static String? guard(String path, List<String> protect) {
     final real = _real(path);
     for (final p in protect) {
       final r = _real(p);

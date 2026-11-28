@@ -35,6 +35,7 @@ import '../computer/computer_tools.dart';
 import '../routines/routines.dart';
 import '../store/secrets.dart';
 import '../store/store.dart';
+import '../store/file_modes.dart';
 import '../telegram/telegram.dart';
 import '../telegram/telegram_tools.dart';
 import '../tools/command_tools.dart';
@@ -149,6 +150,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// The PIN that confirms where there is no fingerprint: a salted hash in
   /// `<data dir>/voice_pin.json`, read at launch (set it with tool/voice_pin.dart).
   late final VoicePin _pin;
+
+  Timer? _logRotation;
 
   /// Which orders are confirmed first, from the voices heard lately.
   final _gate = VoiceGate();
@@ -424,6 +427,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final dataDir = Platform.environment['MINERVA_DATA_DIR'] ??
           (await getApplicationSupportDirectory()).path;
       store = await Store.open(dataDir);
+      // Minerva's data and log are the user's alone, whatever a backup or a copy does to ~/Library.
+      unawaited(FileModes.tighten(dataDir));
+      _logRotation ??= FileModes.keepLogSmall();
       languageSetting.value = validLanguage(store.get('language'));
       for (final p in BrainProvider.values) {
         final c = ModelCatalog.load(store, p);
@@ -445,6 +451,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       await _pin.load();
       _secrets = await SecretStore.platform('${store.dir}/secrets');
       vault = await Vault.open('${store.dir}/vault', keys: _secrets);
+
+      // The Telegram chat used to be a plain kv value anyone writing minerva.db could change: it
+      // moves into the vault, the only place it is read from now.
+      final legacyChat = store.get('telegram_chat');
+      if (legacyChat != null) {
+        try {
+          if (vault['telegram'] != null && vault.value('telegram', 'chat_id') == null) {
+            await vault.save('telegram', '', [VaultField('chat_id', legacyChat, secret: false)]);
+          }
+          if (vault.value('telegram', 'chat_id') != null) store.set('telegram_chat', null);
+        } catch (e) {
+          debugPrint('telegram: could not move the chat into the vault: $e');
+        }
+      }
 
       // Tokens and keys exported by the login shell reach every command: scrubbed like the vault's.
       vault.scrubEnvironment(await loginEnvironment());
@@ -496,7 +516,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       if (Platform.environment['MINERVA_NO_TELEGRAM'] == null) {
         final t = telegram = Telegram(
           token: () => vault.value('telegram', 'token'),
-          chatId: () => int.tryParse(vault.value('telegram', 'chat_id') ?? store.get('telegram_chat') ?? ''),
+          chatId: () => int.tryParse(vault.value('telegram', 'chat_id') ?? ''),
           dir: '${store.dir}/telegram',
           offset: int.tryParse(store.get('telegram_offset') ?? '') ?? 0,
           onOffset: (o) => store.set('telegram_offset', '$o'),
@@ -517,7 +537,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         workers,
         routines,
         if (webhooks != null) WebhookTools(webhooks!),
-        if (telegram != null) TelegramTools(telegram!),
+        if (telegram != null) TelegramTools(telegram!, protect: _protectedFiles),
         CameraTools(
           onPhone: () => onPhone,
           // Time for the phone to ask for the camera permission and focus.
@@ -1827,6 +1847,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _statusTimer?.cancel();
+    _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();
     telegram?.dispose();

@@ -61,6 +61,10 @@ sign --entitlements "$repo/macos/Runner/Release.entitlements" -r="$requirement" 
 codesign --verify --deep --strict "$dest"
 
 mkdir -p "$(dirname "$plist")"
+# The log holds every utterance heard: the user's alone (Minerva also rotates it past 20 MB).
+mkdir -p "$HOME/Library/Logs"
+touch "$HOME/Library/Logs/Minerva.log"
+chmod 600 "$HOME/Library/Logs/Minerva.log"
 cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

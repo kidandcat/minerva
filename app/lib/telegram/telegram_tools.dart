@@ -3,14 +3,19 @@ import 'dart:io';
 import '../mcp/display_mcp_server.dart';
 import '../tools/tool_provider.dart';
 import 'telegram.dart';
+import '../tools/command_tools.dart';
 
 /// The Telegram channel's brain tool: send the user files and photos in their chat with the bot
 /// (the same chat their written messages come from).
 class TelegramTools extends ToolProvider {
-  TelegramTools(this.telegram, {String? home}) : home = home ?? Platform.environment['HOME'] ?? '/';
+  TelegramTools(this.telegram, {String? home, this.protect = const []})
+      : home = home ?? Platform.environment['HOME'] ?? '/';
 
   final Telegram telegram;
   final String home;
+
+  /// Minerva's own secret files: never sent ([CommandTools.guard]).
+  final List<String> protect;
 
   @override
   final List<McpTool> tools = const [_sendFileTool];
@@ -53,6 +58,10 @@ class TelegramTools extends ToolProvider {
       if (args['more_paths'] is List) for (final p in args['more_paths'] as List) '$p'.trim(),
     ].where((p) => p.isNotEmpty).map(_path).toList();
     if (paths.isEmpty) return const ToolResult.error('error: path is required');
+    for (final p in paths) {
+      final refused = CommandTools.guard(p, protect);
+      if (refused != null) return ToolResult.error(refused);
+    }
     final as = args['as'] as String?;
     if (as != null && as != 'photo' && as != 'document') {
       return const ToolResult.error('error: as must be "photo" or "document"');

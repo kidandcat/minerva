@@ -76,9 +76,14 @@ void main() {
     setUp(() => tmp = Directory.systemTemp.createTempSync('minerva-telegram-test'));
     tearDown(() => tmp.deleteSync(recursive: true));
 
-    Map<String, dynamic> update(int id, int chat, Map<String, dynamic> m) => {
+    Map<String, dynamic> update(int id, int chat, Map<String, dynamic> m, {String type = 'private', int? from}) => {
           'update_id': id,
-          'message': {'message_id': id, 'chat': {'id': chat}, ...m},
+          'message': {
+            'message_id': id,
+            'chat': {'id': chat, 'type': type},
+            'from': {'id': from ?? chat},
+            ...m,
+          },
         };
 
     test('takes only the user\'s chat, keeps the offset, answers what it cannot read', () async {
@@ -96,6 +101,9 @@ void main() {
                 'ok': true,
                 'result': [
                   update(10, 999, {'text': 'stranger'}),
+                  // The user's chat id, but a group, or someone else writing: not the user.
+                  update(8, 42, {'text': 'group'}, type: 'group'),
+                  update(9, 42, {'text': 'other member'}, from: 7),
                   update(11, 42, {'text': 'hola **Minerva**'}),
                   update(12, 42, {'voice': {'file_id': 'v'}}),
                 ],
