@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -32,7 +33,9 @@ class ToolResult {
 
 typedef ToolHandler = FutureOr<ToolResult> Function(String name, Map<String, dynamic> args);
 
-/// The app's embedded MCP server (streamable HTTP on 127.0.0.1, random port and secret path).
+/// The app's embedded MCP server (streamable HTTP on 127.0.0.1, random port and a 128-bit secret
+/// path). The secret is the only credential: it reaches the brains through a private file
+/// (Claude Code) or their stdin (Antigravity, Codex), never the command line nor the log.
 ///
 /// Every capability the brain gets (display, commands, computer use, files) is served from here,
 /// so any MCP-capable brain (Claude Code today, others later) can use the same tools.
@@ -46,11 +49,21 @@ class DisplayMcpServer {
   final void Function(String name)? onCall;
 
   StreamableMcpServer? _server;
-  final String _secret = List.generate(16, (_) => Random.secure().nextInt(16).toRadixString(16)).join();
+  final String _secret = List.generate(32, (_) => Random.secure().nextInt(16).toRadixString(16)).join();
+
+  /// [text] with the secret paths of MCP URLs hidden.
+  static String mask(String text) => text.replaceAll(RegExp(r'/mcp/[0-9a-f]{8,}'), '/mcp/…');
+
+  static bool _logMasked = false;
 
   String get url => 'http://127.0.0.1:${_server!.boundPort}/mcp/$_secret';
 
   Future<void> start() async {
+    if (!_logMasked) {
+      // mcp_dart logs the URL it listens on (with the secret path) to stderr, which is the log file.
+      _logMasked = true;
+      setMcpLogHandler((name, level, message) => stderr.writeln('[${level.name.toUpperCase()}][$name] ${mask(message)}'));
+    }
     final server = StreamableMcpServer(
       serverFactory: (_) => _build(),
       host: '127.0.0.1',

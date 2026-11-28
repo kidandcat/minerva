@@ -102,6 +102,24 @@ class ClaudeSession implements BrainSession {
   @override
   String get stderrTail => _log.toString();
 
+  /// Writes the MCP config to a file only the user can read (a fresh mkdtemp directory, 0700, and
+  /// the file 0600), for `--mcp-config`; removed when the process exits.
+  static Future<String> _writeMcpConfig(String json) async {
+    final dir = await Directory.systemTemp.createTemp('minerva-mcp-');
+    await Process.run('/bin/chmod', ['700', dir.path]);
+    final f = File('${dir.path}/mcp.json');
+    await f.writeAsString('');
+    await Process.run('/bin/chmod', ['600', f.path]);
+    await f.writeAsString(json, flush: true);
+    return f.path;
+  }
+
+  static void _removeMcpConfig(String path) {
+    try {
+      File(path).parent.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+
   /// Starts Claude Code, resuming [sessionId] if it exists. Concurrent calls share one start.
   @override
   Future<void> start() => _starting ??= _start().whenComplete(() => _starting = null);
@@ -111,11 +129,13 @@ class ClaudeSession implements BrainSession {
     final claude = findExecutable('claude', env['PATH']!);
     if (claude == null) throw StateError('`claude` not found. Install Claude Code and sign in first.');
     await Directory(workDir).create(recursive: true);
-    final mcpConfig = jsonEncode({
+    // In a private file, not on the command line: `ps` shows every process's arguments to every
+    // local user, and the URL's secret path is all it takes to call Minerva's tools.
+    final mcpConfig = await _writeMcpConfig(jsonEncode({
       'mcpServers': {
         displayServer: {'type': 'http', 'url': mcpUrl},
       },
-    });
+    }));
     final resume = sessionExists(sessionId);
     final args = [
       '-p',
@@ -153,6 +173,7 @@ class ClaudeSession implements BrainSession {
       }
     });
     unawaited(p.exitCode.then((code) {
+      _removeMcpConfig(mcpConfig);
       if (_proc != p) return;
       _proc = null;
       if (_compacting) {

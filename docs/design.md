@@ -285,8 +285,12 @@ Flutter cannot load arbitrary Dart at runtime, so the display is declarative.
 ### 3.4 Embedded MCP server
 
 [`mcp_dart`](https://pub.dev/packages/mcp_dart) 2.4.4 has a streamable-HTTP server. The app listens on
-`127.0.0.1:<random port>` with a per-session bearer token, and writes the `--mcp-config` JSON pointing
-at it. Tools (v0):
+`127.0.0.1:<random port>` under a secret path of 128 random bits (`/mcp/<32 hex>`), the only
+credential, compared by the server's router. The brain gets the URL through a private `--mcp-config`
+file (mkdtemp dir 0700, file 0600, removed when the process exits; never the command line, which `ps`
+shows to every local user) or over stdin (Antigravity, Codex), and the log masks it (`/mcp/…`). The
+server refuses Host headers other than localhost and 127.0.0.1 and foreign Origins (DNS rebinding,
+CSRF). Tools (v0):
 
 | Tool | Purpose |
 |---|---|
