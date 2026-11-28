@@ -32,16 +32,18 @@ import (
 )
 
 const (
-	maxRooms     = 200
-	readLimit    = 16 << 20 // a display snapshot (PNG, base64) can be a few MB
+	maxRooms     = 2000
+	readLimit    = 8 << 20 // a display snapshot (PNG, base64) can be a few MB
 	writeTimeout = 10 * time.Second
 	pingInterval = 25 * time.Second
 	minKeyLength = 32
 )
 
 type peer struct {
-	conn *websocket.Conn
-	done chan struct{}
+	conn  *websocket.Conn
+	done  chan struct{}
+	ip    string
+	since time.Time
 }
 
 type room struct {
@@ -53,11 +55,14 @@ type relay struct {
 	rooms map[string]*room
 	tap   bool // log what every forwarded frame looks like to the relay
 
+	sockets  *perIP // room sockets per source address
+	roomsCap int    // maxRooms (smaller in tests)
+
 	pass *passthrough // webhooks for the desktops (passthrough.go)
 }
 
 func newRelay(tunnelDomain string) *relay {
-	return &relay{rooms: map[string]*room{}, pass: newPassthrough(tunnelDomain)}
+	return &relay{rooms: map[string]*room{}, sockets: newPerIP(), roomsCap: maxRooms, pass: newPassthrough(tunnelDomain)}
 }
 
 func (r *relay) routes() http.Handler {
@@ -84,14 +89,20 @@ func (r *relay) serveWS(w http.ResponseWriter, req *http.Request) {
 	}
 	sum := sha256.Sum256([]byte(key))
 	id := hex.EncodeToString(sum[:])
+	ip := clientIP(req)
+	if !r.sockets.take(ip, maxSocketsPerIP) {
+		http.Error(w, "too many connections from this address", http.StatusTooManyRequests)
+		return
+	}
+	defer r.sockets.give(ip)
 
 	conn, err := websocket.Accept(w, req, nil)
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(readLimit)
-	p := &peer{conn: conn, done: make(chan struct{})}
-	other, old, ok := r.join(id, role, p)
+	p := &peer{conn: conn, done: make(chan struct{}), ip: ip, since: time.Now()}
+	other, old, evicted, ok := r.join(id, role, p)
 	if !ok {
 		conn.Close(websocket.StatusTryAgainLater, "relay full")
 		return
@@ -99,6 +110,9 @@ func (r *relay) serveWS(w http.ResponseWriter, req *http.Request) {
 	if old != nil {
 		// Close waits for the close handshake; do not hold up the new connection.
 		go old.conn.Close(4000, "replaced by a newer connection")
+	}
+	if evicted != nil {
+		go evicted.conn.Close(websocket.StatusTryAgainLater, "relay full")
 	}
 	log.Printf("room %s: %s joined", id[:8], role)
 	if other != nil {
@@ -137,14 +151,20 @@ func (r *relay) serveWS(w http.ResponseWriter, req *http.Request) {
 	log.Printf("room %s: %s left", id[:8], role)
 }
 
-// join places p in its room, replacing an older connection with the same role.
-func (r *relay) join(id, role string, p *peer) (other, old *peer, ok bool) {
+// join places p in its room, replacing an older connection with the same role. When the relay
+// is full, a new room takes the place of the oldest half-open room (one side only) of the address
+// that holds the most of them, so whoever fills the relay loses their own rooms first; evicted is
+// that room's peer, to be closed.
+func (r *relay) join(id, role string, p *peer) (other, old, evicted *peer, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rm := r.rooms[id]
 	if rm == nil {
-		if len(r.rooms) >= maxRooms {
-			return nil, nil, false
+		if len(r.rooms) >= r.roomsCap {
+			evicted = r.evictLocked()
+			if evicted == nil {
+				return nil, nil, nil, false
+			}
 		}
 		rm = &room{}
 		r.rooms[id] = rm
@@ -154,7 +174,46 @@ func (r *relay) join(id, role string, p *peer) (other, old *peer, ok bool) {
 	} else {
 		old, rm.remote, other = rm.remote, p, rm.host
 	}
-	return other, old, true
+	return other, old, evicted, true
+}
+
+// evictLocked removes the oldest half-open room of the address with the most half-open rooms,
+// and returns its peer (nil when every room is in use by both sides).
+func (r *relay) evictLocked() *peer {
+	count := map[string]int{}
+	for _, rm := range r.rooms {
+		if p := rm.alone(); p != nil {
+			count[p.ip]++
+		}
+	}
+	top := ""
+	for ip, n := range count {
+		if n > count[top] {
+			top = ip
+		}
+	}
+	var oldestID string
+	var oldest *peer
+	for id, rm := range r.rooms {
+		if p := rm.alone(); p != nil && p.ip == top && (oldest == nil || p.since.Before(oldest.since)) {
+			oldestID, oldest = id, p
+		}
+	}
+	if oldest != nil {
+		delete(r.rooms, oldestID)
+	}
+	return oldest
+}
+
+// alone is the room's only peer, or nil when it has both (or none).
+func (rm *room) alone() *peer {
+	switch {
+	case rm.host != nil && rm.remote == nil:
+		return rm.host
+	case rm.remote != nil && rm.host == nil:
+		return rm.remote
+	}
+	return nil
 }
 
 func (r *relay) other(id, role string, p *peer) *peer {

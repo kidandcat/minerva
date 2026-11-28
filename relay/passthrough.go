@@ -46,6 +46,7 @@ type passthrough struct {
 
 	mu      sync.Mutex
 	tunnels map[string]*tunnelPeer
+	perIP   *perIP // control connections per source address
 }
 
 type tunnelPeer struct {
@@ -61,7 +62,7 @@ type pendingConn struct {
 }
 
 func newPassthrough(domain string) *passthrough {
-	return &passthrough{domain: strings.ToLower(strings.Trim(domain, ".")), tunnels: map[string]*tunnelPeer{}}
+	return &passthrough{domain: strings.ToLower(strings.Trim(domain, ".")), tunnels: map[string]*tunnelPeer{}, perIP: newPerIP()}
 }
 
 func (p *passthrough) routes(mux *http.ServeMux) {
@@ -84,6 +85,12 @@ func (p *passthrough) serveControl(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "missing or short secret", http.StatusUnauthorized)
 		return
 	}
+	ip := clientIP(req)
+	if !p.perIP.take(ip, maxTunnelsPerIP) {
+		http.Error(w, "too many tunnels from this address", http.StatusTooManyRequests)
+		return
+	}
+	defer p.perIP.give(ip)
 	conn, err := websocket.Accept(w, req, nil)
 	if err != nil {
 		return
