@@ -118,6 +118,24 @@ class Store {
         PRAGMA user_version = 4;
       ''');
     }
+    if (version < 5) {
+      // Every routine run: due (its scheduled time; of missed ones, the latest), at (when it ran, was
+      // found missed, or was run late or skipped), status (ran, missed, skipped), missed (how many
+      // scheduled runs it stands for when they were missed, else 0) and the brain's note.
+      db.execute('''
+        CREATE TABLE routine_runs (
+          id INTEGER PRIMARY KEY,
+          routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+          due INTEGER NOT NULL,
+          at INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          missed INTEGER NOT NULL DEFAULT 0,
+          result TEXT
+        );
+        CREATE INDEX routine_runs_routine ON routine_runs(routine_id, id);
+        PRAGMA user_version = 5;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;

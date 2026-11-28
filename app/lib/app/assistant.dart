@@ -1536,7 +1536,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'read_skill' || 'save_skill' || 'delete_skill' => l.activityReadingSkill,
         'start_worker' || 'message_worker' => l.activityStartingWorker,
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
-        'create_routine' || 'list_routines' || 'update_routine' || 'delete_routine' => l.activityScheduling,
+        'create_routine' || 'list_routines' || 'update_routine' || 'delete_routine' || 'log_routine_run' =>
+          l.activityScheduling,
         'webhook_create' || 'webhook_list' || 'webhook_delete' => l.activityWebhooks,
         'telegram_send_file' => l.activitySendingFile,
         'camera' => l.activityTakingPhoto,
