@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../l10n/l10n.dart';
+import 'resend.dart';
 
 /// A registered webhook: one sender (a service, a device, an automation) with its own secret key,
 /// the first path segment of its URL.
@@ -54,9 +55,10 @@ class WebhookException implements Exception {
 ///
 /// This class runs the helper (restarting it if it dies), keeps its state for the UI, owns the
 /// registry (the helper only writes it once, when it is missing, to keep the old single key working
-/// as "default") and hands every request to [onWebhook].
+/// as "default") and hands every request to [onWebhook], after [enrich] (e.g. [ResendInbound]
+/// fetching an email's body), in the order they came.
 class Webhooks extends ChangeNotifier {
-  Webhooks({required this.relay, required this.dir, required this.onWebhook});
+  Webhooks({required this.relay, required this.dir, required this.onWebhook, this.enrich});
 
   /// The relay's URL (wss://minerva.kidandcat.com); webhook hosts are `<id>.<its host>`.
   final String relay;
@@ -66,6 +68,11 @@ class Webhooks extends ChangeNotifier {
   final String dir;
 
   final void Function(Map<String, dynamic> event) onWebhook;
+
+  /// Adds to a request what the sender left out before the brain gets it; its errors only lose
+  /// the extra.
+  final Future<void> Function(Map<String, dynamic> event)? enrich;
+  Future<void> _deliveries = Future.value();
 
   /// This Mac's webhook host (`https://<id>.<relay host>/`), once the helper said it. A webhook's
   /// URL is this plus its key, see [urlOf].
@@ -150,6 +157,10 @@ class Webhooks extends ChangeNotifier {
     }
   }
 
+  /// A line from the helper, as if it had written it.
+  @visibleForTesting
+  void receiveLine(String line) => _onLine(line);
+
   void _onLine(String line) {
     final Map<String, dynamic> ev;
     try {
@@ -176,9 +187,22 @@ class Webhooks extends ChangeNotifier {
         final h = this['${ev['webhook'] ?? ''}'];
         debugPrint('webhook ${ev['webhook']}: ${ev['method']} ${ev['path']} (${ev['size']} B)');
         if (h != null && h.description.isNotEmpty) ev['description'] = h.description;
-        onWebhook(ev);
+        _deliver(ev);
     }
     notifyListeners();
+  }
+
+  void _deliver(Map<String, dynamic> ev) {
+    final enrich = this.enrich;
+    if (enrich == null) return onWebhook(ev);
+    _deliveries = _deliveries.then((_) async {
+      try {
+        await enrich(ev);
+      } catch (e) {
+        debugPrint('webhook ${ev['webhook']}: enrich failed: $e');
+      }
+      onWebhook(ev);
+    });
   }
 
   /// Reads the registry. A broken file leaves no webhooks (the helper then rejects everything
@@ -212,6 +236,23 @@ class Webhooks extends ChangeNotifier {
       await _save();
     } catch (e) {
       _hooks.remove(name);
+      throw WebhookException('could not save the registry: $e');
+    }
+    notifyListeners();
+    return h;
+  }
+
+  /// Replaces the description of [name] (who sends to it and what to do with its requests), keeping
+  /// its key. Null if there is no such webhook.
+  Future<Webhook?> update(String name, {required String description}) async {
+    final old = _hooks[normalizeName(name)];
+    if (old == null) return null;
+    final h = Webhook(name: old.name, description: description.trim(), key: old.key, created: old.created);
+    _hooks[h.name] = h;
+    try {
+      await _save();
+    } catch (e) {
+      _hooks[h.name] = old;
       throw WebhookException('could not save the registry: $e');
     }
     notifyListeners();
@@ -267,12 +308,15 @@ class Webhooks extends ChangeNotifier {
     return 'Webhooks: services can call this Mac over the internet through webhooks. Each webhook is '
         'named and has its own secret URL. When the user wants to add or connect a webhook, create a '
         'new one for that sender with webhook_create and use the URL it returns; never hand out or '
-        'reuse another webhook\'s URL. webhook_list shows them, webhook_delete revokes one. A message '
-        'that starts with "[webhook <name>]" is a request to that webhook: handle it by what that '
-        'webhook is for.';
+        'reuse another webhook\'s URL. webhook_list shows them, webhook_update changes what one is for, '
+        'webhook_delete revokes one. A message that starts with "[webhook <name>]" is a request to that '
+        'webhook: handle it by what that webhook is for (its "Webhook for" line). Resend inbound emails come '
+        'with the full message already fetched; that needs a full access Resend API key in the vault as '
+        '${ResendInbound.vaultName}.${ResendInbound.vaultField}.';
   }
 
   /// The message the brain gets for a webhook: the request, cut short, and where the full one is.
+  /// For a Resend email fetched by [ResendInbound] the email replaces the request's headers and body.
   static String describe(Map<String, dynamic> ev, {int maxBody = 6000}) {
     final b = StringBuffer();
     final query = '${ev['query'] ?? ''}';
@@ -281,8 +325,16 @@ class Webhooks extends ChangeNotifier {
     if (remote.isNotEmpty) b.write(' from $remote');
     b.writeln();
     final about = '${ev['description'] ?? ''}';
-    if (about.isNotEmpty) b.writeln('Webhook for: ${_clip(about, 300)}');
-    final headers = ev['headers'];
+    if (about.isNotEmpty) b.writeln('Webhook for: ${_clip(about, 4000)}');
+    final email = ev['email'];
+    if (email is Map<String, dynamic>) {
+      b.write(ResendInbound.describe(email, file: ev['email_file'] as String?, maxText: maxBody));
+    }
+    final emailError = ev['email_error'];
+    if (emailError != null) {
+      b.writeln('The email\'s body could not be fetched: $emailError. Only the webhook\'s envelope is below.');
+    }
+    final headers = email == null ? ev['headers'] : null;
     if (headers is Map) {
       final skip = {'accept-encoding', 'connection', 'content-length'};
       final lines = [
@@ -291,7 +343,7 @@ class Webhooks extends ChangeNotifier {
       ]..sort();
       if (lines.isNotEmpty) b.writeln('Headers: ${lines.join('; ')}');
     }
-    final body = '${ev['body'] ?? ''}';
+    final body = email == null ? '${ev['body'] ?? ''}' : '';
     if (body.isNotEmpty) {
       b.writeln('Body (${ev['size']} B${ev['base64'] == true ? ', base64' : ''}):');
       b.writeln(_clip(body, maxBody));

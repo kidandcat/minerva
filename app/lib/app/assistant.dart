@@ -45,6 +45,7 @@ import '../voice/model_store.dart';
 import '../voice/speaker.dart';
 import '../voice/voice_profile.dart';
 import '../voice/wake_word.dart';
+import '../webhooks/resend.dart';
 import '../webhooks/webhook_tools.dart';
 import '../webhooks/webhooks.dart';
 import 'assistant_ui.dart';
@@ -415,7 +416,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _applyWorkerModel();
       routines = Routines(store: store, notify: notify);
       if (Platform.environment['MINERVA_NO_WEBHOOKS'] == null) {
-        webhooks = Webhooks(relay: _relay, dir: '${store.dir}/webhooks', onWebhook: (ev) => notify(Webhooks.describe(ev)))
+        final resend = ResendInbound(apiKey: () => vault.value(ResendInbound.vaultName, ResendInbound.vaultField));
+        webhooks = Webhooks(
+            relay: _relay,
+            dir: '${store.dir}/webhooks',
+            onWebhook: (ev) => notify(Webhooks.describe(ev)),
+            enrich: resend.enrich)
           ..addListener(notifyListeners);
       }
       if (Platform.environment['MINERVA_NO_TELEGRAM'] == null) {
@@ -1545,7 +1551,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
         'create_routine' || 'list_routines' || 'update_routine' || 'delete_routine' || 'log_routine_run' =>
           l.activityScheduling,
-        'webhook_create' || 'webhook_list' || 'webhook_delete' => l.activityWebhooks,
+        'webhook_create' || 'webhook_list' || 'webhook_update' || 'webhook_delete' => l.activityWebhooks,
         'telegram_send_file' => l.activitySendingFile,
         'camera' => l.activityTakingPhoto,
         'run_command' => l.activityRunningCommand,

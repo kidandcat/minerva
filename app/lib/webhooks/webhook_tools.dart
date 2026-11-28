@@ -2,15 +2,15 @@ import '../mcp/display_mcp_server.dart';
 import '../tools/tool_provider.dart';
 import 'webhooks.dart';
 
-/// The webhooks' brain tools: create one (a fresh secret URL for one sender), list and delete
-/// (revoke) them. The registry stays on this Mac (see [Webhooks]).
+/// The webhooks' brain tools: create one (a fresh secret URL for one sender), list them, change
+/// what one is for, and delete (revoke) them. The registry stays on this Mac (see [Webhooks]).
 class WebhookTools extends ToolProvider {
   WebhookTools(this.webhooks);
 
   final Webhooks webhooks;
 
   @override
-  final List<McpTool> tools = const [_createTool, _listTool, _deleteTool];
+  final List<McpTool> tools = const [_createTool, _listTool, _updateTool, _deleteTool];
 
   static const _createTool = McpTool(
     'webhook_create',
@@ -35,6 +35,21 @@ class WebhookTools extends ToolProvider {
     'type': 'object',
     'properties': {},
   });
+
+  static const _updateTool = McpTool(
+    'webhook_update',
+    'Change what a webhook is for: its description (who sends to it and how to handle its requests, '
+        'shown with each one). Its URL stays the same. Use it when the user changes how a webhook\'s '
+        'requests should be handled; pass the whole new text.',
+    {
+      'type': 'object',
+      'properties': {
+        'name': {'type': 'string'},
+        'description': {'type': 'string', 'description': 'The new description, replacing the old one.'},
+      },
+      'required': ['name', 'description'],
+    },
+  );
 
   static const _deleteTool = McpTool(
     'webhook_delete',
@@ -61,6 +76,11 @@ class WebhookTools extends ToolProvider {
           );
         case 'webhook_list':
           return ToolResult(describe(webhooks));
+        case 'webhook_update':
+          final h = await webhooks.update(n, description: '${args['description'] ?? ''}');
+          return h == null
+              ? ToolResult.error('error: no webhook "$n"')
+              : ToolResult('updated webhook ${h.name}; its URL is unchanged');
         case 'webhook_delete':
           return await webhooks.delete(n)
               ? ToolResult('deleted webhook ${Webhooks.normalizeName(n)}: its URL no longer works')

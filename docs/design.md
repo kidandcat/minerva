@@ -446,7 +446,8 @@ third parties (GitHub, Stripe, home automation…) call the desktop at
   seconds), so the path key is the secret.
 - Each webhook is one sender with its own random key (24 bytes, base64url). The registry
   (`<data>/webhooks/hooks.json`, 0600: name, description, key, created) lives only on the desktop: the app
-  writes it atomically when the brain calls `webhook_create` / `webhook_delete` (`webhook_list` shows them),
+  writes it atomically when the brain calls `webhook_create` / `webhook_update` (description only) /
+  `webhook_delete` (`webhook_list` shows them),
   and the helper rereads it whenever it changes, so a deleted webhook's URL stops working with the next
   request. After TLS, the helper maps the first path segment to a webhook (constant-time compare, keys
   shorter than 16 chars ignored); a key that matches none gets a 404 and is neither saved nor reported.
@@ -458,6 +459,17 @@ third parties (GitHub, Stripe, home automation…) call the desktop at
 - Each request is answered at once (`{"ok":true}`, or the `hub.challenge` echoed), saved to
   `<data>/webhooks/inbox/` (1 MB max, newest 200) and sent to the brain as `[webhook <name>] …` (with the
   webhook's description), marked as third-party content. `MINERVA_NO_WEBHOOKS` turns it off.
+- The description is also the handling rules for that sender (up to 4000 chars go with each request), so
+  per-user rules (which addresses to ignore, which project gets what) stay in the local registry, not in
+  the code.
+- Resend inbound email (`app/lib/webhooks/resend.dart`): Resend's `email.received` event only has the
+  envelope, so before the brain hears about one the app fetches the full message
+  (`GET https://api.resend.com/emails/receiving/{id}`) with the vault credential `resend.api_key` (a full
+  access key; a sending key cannot read received mail), saves it as `<request>.email.json` in the inbox
+  (pruned with it) and sends the brain from, to, cc, reply-to, subject, SPF/DKIM/DMARC, attachment names and
+  the text (the plain part, else the HTML as text, 6000 chars max) instead of the request's headers and JSON.
+  Without the key, or if Resend fails, the brain gets the envelope and the reason. Requests are delivered in
+  arrival order, each after its fetch. Any other request is passed on as it is.
 - A GET or HEAD without a body is crawler noise unless it carries a challenge-style query parameter
   (`hub.challenge`, `crc_token`, `validationToken`, `echostr`…): it is answered and logged, but neither
   saved nor sent to the brain.
