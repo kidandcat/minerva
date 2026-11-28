@@ -362,8 +362,9 @@ and the user not speaking.
 
 The same Flutter app runs on Android as a remote: the phone is the mic, the speaker and the display;
 speech recognition, the brain, the voice and all tools stay on the desktop. Same conversation, same memory.
-The phone has no tools of its own and the brain never acts on it: every action happens on the desktop.
-The one exception is its camera: the brain's `camera` tool (3.5) takes a photo with it while it is connected.
+Besides its camera (the brain's `camera` tool, 3.5), the brain can use the phone itself while it is connected:
+the `phone_*` tools below, with Minerva's Android accessibility service. By default it works on the desktop;
+it uses the phone when the user asks for something there.
 
 - **Relay** (`relay/`, Go, `wss://minerva.kidandcat.com/ws?role=host|remote`): both sides dial out, so neither
   needs a public address. `Authorization: Bearer <room token>` (≥ 32 chars); the room is `sha256(token)`. It
@@ -390,20 +391,17 @@ The one exception is its camera: the brain's `camera` tool (3.5) takes a photo w
 - **Protocol** (`app/lib/remote/protocol.dart`), inside the encrypted channel: audio frames are byte 0 =
   kind (1 mic, phone→desktop; 2 voice, desktop→phone) then PCM16LE. JSON messages:
   - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,wake}`, `stop`, `reset`,
-    `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo), `partial{name,json}`, `cancel_partial`,
+    `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo; `phone_*` act on the phone), `partial{name,json}`, `cancel_partial`,
     `settings{brain,workers,catalog,fast_unavailable,language,voice,wake_mode,wake_timeout,voice_id,voice_samples,vault,webhooks?}` (whenever they change;
     credential and field names only, never values);
-  - phone→desktop: `hello{w,h,platform}`, `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
+  - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
+    control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
     `mute{on}`, `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
     `set{brain?,workers?,language?,voice?,wake_mode?,wake_timeout?,voice_reset?}`, `vault_delete{name}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
   (conversation and worker models with effort and speed, voice, language, wake word, credentials, webhooks). They are
   the desktop's: the phone shows the last `settings` it got and sends changes with `set`, which the desktop
-  applies as if made there. The phone's screens follow the desktop's language setting. On top, the phone's own:
-  "display over other apps", for the orb below.
-- **Behind other apps** (`LinkService.kt`, `OrbOverlay.kt`): a microphone foreground service keeps the mic and
-  the link alive when the user leaves the app, and the orb floats over other apps (tap: back to Minerva). A
-  view the brain shows meanwhile brings the app back to the front.
+  applies as if made there. The phone's screens follow the desktop's language setting.
 - **While the phone is connected the desktop is quiet**: its mic is ignored, the phone's mic feeds the VAD
   and STT, the voice and the earcon go to the phone, and display tools run on the phone (10 s timeout, then
   locally). Brain messages get a `[phone WxH]` prefix so it designs for the phone screen. Mutating display
@@ -419,6 +417,19 @@ The one exception is its camera: the brain's `camera` tool (3.5) takes a photo w
   does not give the camera to apps in the background. One photo at a time: a request while the previous one still
   waits on the permission prompt gets an error. A phone app from before the camera answers "unknown
   display tool", which the desktop turns into "install the new version".
+- **Phone control** (`lib/remote/phone_tools.dart` on the desktop; `lib/remote/phone_control.dart`,
+  `PhoneControl.kt`, `PhoneControlService.kt` and `ScreenCapture.kt` on the phone): the brain's `phone_screen`,
+  `phone_ui_tree`, `phone_click`, `phone_type`, `phone_key`, `phone_scroll`, `phone_swipe`, `phone_open` and
+  `phone_apps` travel as `tool{id,name,args}` and run in the accessibility service (Android Settings >
+  Accessibility > Minerva; on Android 13+ a sideloaded APK first needs "Allow restricted settings" in its app
+  info). They are always listed and answer an error when no phone is connected, when its app is too old (no
+  `control` in its hello) or when the service is off. x,y and the tree's bounds are pixels of the last
+  `phone_screen` image (the screen scaled to ≤ 1280 px on its long side); `phone_type` fills vault
+  placeholders on the desktop and never sends back what it typed. Screenshots come from the service on
+  Android 11+, before that from a MediaProjection the phone asks for once per run. The phone's settings
+  screen has a "Phone control" page with each step's status. Nothing draws over other apps: while the brain
+  acts there Minerva's app is behind; a view it shows afterwards brings the app back (through the service,
+  which Android allows to start activities from the background), but not when the user left on their own.
 - `app/tool/remote_smoke.dart` is a headless remote for testing without a phone.
 
 **Webhooks** (`relay/cmd/minerva-webhooks`, `relay/tunnel`, `relay/passthrough.go`, `app/lib/webhooks/`):

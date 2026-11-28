@@ -19,7 +19,8 @@ import 'dart:typed_data';
 ///                     reset                           clear the display (before a replay)
 ///                     tool {id?, name, args}          run a display tool; reply when id is set
 ///                                                     (name camera, args {facing: back|front}:
-///                                                     take a photo with the phone's camera)
+///                                                     take a photo with the phone's camera;
+///                                                     phone_* tools act on the phone itself)
 ///                     partial {name, json}            streaming tool input (progressive show)
 ///                     cancel_partial
 ///                     settings {brain, workers, catalog, fast_unavailable, language, voice,
@@ -33,7 +34,11 @@ import 'dart:typed_data';
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
 ///                                                     when it changes (times: ms since epoch)
-///   remote → host:    hello {w, h, platform}          logical screen size of the remote display
+///   remote → host:    hello {w, h, platform, control?}
+///                                                     logical screen size of the remote display;
+///                                                     control: the phone control's setup
+///                                                     {accessibility, screenshots, sdk}
+///                     control {accessibility, ...}    that setup changed
 ///                     result {id, text, error?, png?, jpeg?}
 ///                                                     a display tool's result (png: base64); a
 ///                                                     camera photo as jpeg (base64, as the camera

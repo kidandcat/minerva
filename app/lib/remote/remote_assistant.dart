@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show GlobalKey, Size;
+import 'package:flutter/widgets.dart' show AppLifecycleState, GlobalKey, Size, WidgetsBinding;
 
 import '../app/assistant_ui.dart';
 import '../app/settings.dart';
@@ -16,6 +16,7 @@ import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage.dart';
+import 'phone_control.dart';
 import 'protocol.dart';
 import 'remote_link.dart';
 
@@ -23,8 +24,9 @@ import 'remote_link.dart';
 /// the processing (speech recognition, the brain, the voice). See [RemoteProtocol].
 ///
 /// Its settings are the desktop's: shown as the desktop last sent them, and changed by asking it.
-/// Every action runs on the desktop; the phone only listens, speaks and shows (and takes a photo
-/// when the desktop's brain asks for one: [capturePhoto]).
+/// Most actions run on the desktop; the phone listens, speaks and shows, takes a photo when the
+/// desktop's brain asks for one ([capturePhoto]), and lets the brain use the phone itself
+/// ([PhoneControl], tools phone_*).
 class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSettings {
   RemoteAssistant({required this.relay, required this.key});
 
@@ -40,6 +42,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   final GlobalKey screenKey = GlobalKey(debugLabel: 'minerva-remote-screen');
 
   late final RemoteLink link = RemoteLink(relay: relay, key: key, role: 'remote');
+
+  /// The brain's hands on this phone.
+  final phoneControl = PhoneControl();
+
+  /// The brain acted on the phone since Minerva was last in front, so the app may be behind the
+  /// apps it used: a view it shows brings it back.
+  bool _actedOnPhone = false;
 
   final _subs = <StreamSubscription<Object?>>[];
 
@@ -144,6 +153,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     link.addListener(notifyListeners);
     link.start();
     presence.mode = PresenceMode.idle;
+    unawaited(phoneControl.refresh());
   }
 
   /// The size of the display area changed (first layout, rotation).
@@ -158,6 +168,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         'w': _size.width.round(),
         'h': _size.height.round(),
         'platform': Platform.operatingSystem,
+        if (PhoneControl.supported) 'control': phoneControl.status,
       });
 
   void _onMessage(Map<String, dynamic> m) {
@@ -389,6 +400,24 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       if (id != null) link.send({'t': 'result', 'id': id, ...await photoResult(args)});
       return;
     }
+    if (name.startsWith('phone_')) {
+      if (id == null) return;
+      if (const {'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe', 'phone_open'}.contains(name)) {
+        _actedOnPhone = true;
+      }
+      final (text, error, png) = await phoneControl.run(name, args);
+      link.send({'t': 'result', 'id': id, 'text': text, 'error': error, if (png != null) 'png': base64Encode(png)});
+      return;
+    }
+    // A view the brain shows after it used other apps on the phone: bring Minerva back to show it
+    // (not when the user left the app on their own).
+    if (id != null &&
+        _actedOnPhone &&
+        const {'show', 'html', 'form', 'video'}.contains(name) &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _actedOnPhone = false;
+      await phoneControl.front();
+    }
     if (name == 'snapshot') {
       final shot = await DisplayRunner.capture(screenKey);
       if (id == null) return;
@@ -432,9 +461,17 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     notifyListeners();
   }
 
-  /// Back in the foreground: reconnect at once instead of waiting for the next retry.
+  /// Back in the foreground: reconnect at once instead of waiting for the next retry, and tell the
+  /// desktop when the phone control's setup changed (the user may come back from its settings).
   void resumed() {
     link.reconnectNow();
+    _actedOnPhone = false;
+    unawaited(refreshControl());
+  }
+
+  /// Reads the phone control's setup again, and sends it to the desktop when it changed.
+  Future<void> refreshControl() async {
+    if (await phoneControl.refresh() && _hostReady) link.send({'t': 'control', ...phoneControl.status});
   }
 
   /// Opened as the phone's assistant: unmute and reconnect at once, so the mic streams to the
@@ -456,6 +493,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     link.removeListener(notifyListeners);
     unawaited(link.close());
     unawaited(audio.stop());
+    phoneControl.dispose();
     presence.dispose();
     display.dispose();
     usage.dispose();
