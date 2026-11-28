@@ -245,7 +245,7 @@ i.e. we would have to ship espeak-ng (GPL-3.0) ourselves. Supertonic does not ne
 | TTS alt | Piper es_ES (miro-high, davefx) | 64 MB | per voice (miro: CC0) | short sentence ~75 ms, RTF ~0.04; **needs espeak-ng** |
 | TTS alt | Kokoro v1.0 fp32 (ef_dora, em_alex) | 333 MB | Apache-2.0 | RTF ~0.37 (int8 slower: ~0.6); **needs espeak-ng** |
 | Wake word | sherpa-onnx KWS | — | — | only English/Chinese models published (Minerva matches the transcript instead, see 5) |
-| Speaker ID | 3D-Speaker CAM++ VoxCeleb (192-dim embedding) | 28 MB | Apache-2.0 | ~80 ms per 5 s utterance (1 thread); downloaded only for the "by voice" wake word mode |
+| Speaker ID | 3D-Speaker CAM++ VoxCeleb (192-dim embedding) | 28 MB | Apache-2.0 | ~80 ms per 5 s utterance (1 thread); downloaded only for the "by voice" wake word mode or confirming the owner's voice |
 
 Notes:
 - STT tests used macOS `say` (voice Mónica) as input; Parakeet misheard "bisiesto" once in the e2e
@@ -713,6 +713,39 @@ barge-in.
   - Limits: the first utterance from someone else can still barge in before the mode turns on; with the
     phone connected, its mic is another channel and scores run lower; no model or a failed one leaves
     the mode off (the menu says why).
+- **Confirming the owner's voice** (optional: "Confirm it's me when unsure" in the ear button's menu
+  and the phone's settings; `kv.confirm_voice`, off by default; it loads the speaker model like the
+  "by voice" mode). When only one voice is around and the profile is not sure it is the owner's, an
+  order said by voice waits until the owner confirms it with a fingerprint or a PIN
+  (`lib/voice/voice_gate.dart`):
+  - *Several people*: the owner (≥ 0.55) **and** another voice (< 0.40) were both heard in the last
+    `kv.wake_timeout` minutes (default 5). Then nothing is asked and the wake word decides as before.
+    A stranger alone is not a conversation, so every order of theirs is asked; unsure voices don't
+    count as another person.
+  - *Alone*: owner → taken; unsure or another voice → confirmed first. Too short to judge (< 1 s, "sí",
+    "para") → taken when the owner was heard in the last 2 min, else confirmed.
+  - *Grace*: after a confirmation the owner is trusted for 10 min, so they are not asked on every
+    phrase, and the utterances confirmed count as theirs (they don't make a "conversation").
+  - *How*: with the phone connected, the phone's biometrics (BiometricPrompt, `minerva/auth`), with
+    "Use PIN" when a PIN is set and the PIN pad over its orb (the PIN goes over the E2E link and is
+    checked on the Mac). Otherwise Touch ID (LocalAuthentication, `macos/Runner/Biometrics.swift`),
+    with "Use PIN" as its fallback; no Touch ID (no sensor, lid closed) → the PIN pad on the Mac's
+    screen (`lib/app/pin_pad.dart`). No fingerprint and no PIN → the order is not taken (fail-closed),
+    and Minerva says why. 3 wrong PINs, a cancel or 60 s without an answer drop the order ("I couldn't
+    confirm it was you").
+  - What is said while it waits joins the held order. Once confirmed, the order runs and each
+    utterance of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`), so the
+    profile follows the voice where it drifted (a cold, another room, the phone's mic).
+  - *The PIN*: 4–12 digits, set in the same menu (changing or removing it needs the current one). Only
+    a PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) in `voice_pin.json` in the data
+    directory, mode 600; never in git, never sent anywhere. 5 wrong PINs lock it for 5 min.
+  - Off, or the profile not enrolled yet (or the model failed): everything is taken as before.
+- **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
+  orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner
+  (`VoiceProfile.confidence`: a third per verdict, so the first arc is another voice, the second
+  unsure, the third the owner), coloured by verdict: ice blue (owner), pale lilac (unsure), orange
+  (another voice). It stays 6 s and fades; on the compact orb it is drawn on the base circle under the
+  spectrum bars. The phone gets it in `state.voice {c, n}`.
 - Known STT issue: Parakeet v3 detects the language itself, and very short fragments ("for",
   "Yeah") are sometimes decoded as English. To try: re-run short segments with the Spanish-only
   FastConformer model, or bias with a language hint if sherpa-onnx exposes one.
@@ -752,13 +785,14 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
     flat and steep) and precess together, so they stay spread. No worker, no ring.
 - **Compact orb** (corner of a view, the always-on-top orb, the phone remote): the same core with
   fewer, larger dots and only the spectrum bars of the HUD, so it reads at 96 to 180 px.
-- **Uniforms** (154 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
+- **Uniforms** (159 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
   painted square), `uPx`, `uLevel` (smoothed RMS, 0-1), `uBandsLo`/`uBandsHi` (8 spectrum bands),
   `uState` (idle / listening / thinking / speaking weights), `uAccent`, `uAccent2`, `uSpin`
   (rotation phase that runs faster while busy), `uActivity`, `uCompact`, and the orientation of
   every moving part, computed once per frame in Dart (`PresenceFrame.advance`): the shell's rotation
-  matrix and the inverse screen projection of each orbit and of the HUD plane; and per worker ring
-  (`vec4` uniform arrays of eight) its projection, its satellite, how lit it is and its flare.
+  matrix and the inverse screen projection of each orbit and of the HUD plane; per worker ring
+  (`vec4` uniform arrays of eight) its projection, its satellite, how lit it is and its flare; and
+  `uVoice` (the voice gauge's fill and visibility) with `uVoiceColor`.
 - **Audio sources**:
   - *Speaking*: level and FFT of the TTS samples, computed in Dart from the PCM we hand to the native
     audio engine and aligned with the engine's playback position, so the animation follows the voice

@@ -195,6 +195,18 @@ class PhoneHost extends ChangeNotifier {
     if (active) link.send({'t': 'cancel_partial'});
   }
 
+  // ---------------------------------------------------------------- confirming the owner
+
+  /// Gives up on the `confirm` call in progress (its fingerprint prompt or PIN pad closes).
+  void cancelConfirm() {
+    if (active) link.send({'t': 'confirm_cancel'});
+  }
+
+  /// Whether the PIN change the phone asked for (`set` with `voice_pin`) was made.
+  void pinResult(bool ok) {
+    if (active) link.send({'t': 'pin_result', 'ok': ok});
+  }
+
   // ---------------------------------------------------------------- state
 
   /// Sends the assistant's state to the phone when it changed.

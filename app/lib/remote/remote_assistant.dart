@@ -16,6 +16,7 @@ import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage.dart';
+import '../voice/biometrics.dart';
 import 'phone_control.dart';
 import 'protocol.dart';
 import 'remote_link.dart';
@@ -115,6 +116,25 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   VoiceIdState voiceId = VoiceIdState.off;
   @override
   int voiceSamples = 0;
+  @override
+  bool confirmVoice = false;
+  @override
+  bool hasVoicePin = false;
+
+  /// The PIN pad over the orb, while the desktop asks to confirm with the PIN (`confirm` tool).
+  @override
+  PinPrompt? pinPrompt;
+  Completer<String?>? _pinEntry;
+  int _pinSeq = 0;
+
+  /// Bumped by every `confirm` and `confirm_cancel`: a fingerprint answer for an older one is old.
+  int _confirmSeq = 0;
+
+  /// The desktop's answer to the PIN change in progress ([setVoicePin]).
+  Completer<bool>? _pinChange;
+
+  /// The voice gauge's last sequence number from the desktop (null: none yet since it joined).
+  int? _voiceN;
 
   /// The desktop's saved credentials: names, descriptions and field names (never values).
   List<({String name, String description, List<String> fields})> credentials = const [];
@@ -178,6 +198,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _hello();
         } else {
           _hostReady = false;
+          _voiceN = null;
+          _cancelConfirm();
           unawaited(audio.stop());
           display.cancelPartial();
           presence
@@ -204,6 +226,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.muted = muted;
         wakeActive = m['wake'] == true;
         presence.wake = wakeActive;
+        // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
+        // when the phone joined).
+        if (m['voice'] case {'c': final num c, 'n': final num n}) {
+          if (_voiceN != null && n.toInt() != _voiceN) presence.showVoice(c.toDouble());
+          _voiceN = n.toInt();
+        }
         if (_unmuteOnState) {
           _unmuteOnState = false;
           if (muted) return toggleMute();
@@ -223,6 +251,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         _applySettings(m);
       case 'usage':
         usage.apply(m['providers']);
+      case 'confirm_cancel':
+        _cancelConfirm();
+      case 'pin_result':
+        final c = _pinChange;
+        _pinChange = null;
+        if (c != null && !c.isCompleted) c.complete(m['ok'] == true);
     }
   }
 
@@ -267,6 +301,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     wakeTimeout = (m['wake_timeout'] as num?)?.toInt() ?? wakeTimeout;
     voiceId = VoiceIdState.values.where((v) => v.name == m['voice_id']).firstOrNull ?? voiceId;
     voiceSamples = (m['voice_samples'] as num?)?.toInt() ?? voiceSamples;
+    confirmVoice = m['confirm_voice'] == true;
+    hasVoicePin = m['voice_pin'] == true;
     final vault = m['vault'] is Map ? m['vault'] as Map : const {};
     vaultError = vault['error'] as String?;
     credentials = [
@@ -352,6 +388,82 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   void resetVoiceProfile() => _set({'voice_reset': true});
 
+  @override
+  void setConfirmVoice(bool on) {
+    confirmVoice = on;
+    _set({'confirm_voice': on});
+  }
+
+  /// The desktop checks the current PIN and keeps the new one's hash (over the encrypted link;
+  /// the phone keeps nothing).
+  @override
+  Future<bool> setVoicePin({String? current, String? pin}) async {
+    if (!_hostReady) return false;
+    final c = _pinChange = Completer<bool>();
+    link.send({
+      't': 'set',
+      'voice_pin': {'current': ?current, 'pin': ?pin},
+    });
+    return c.future.timeout(const Duration(seconds: 15), onTimeout: () => false);
+  }
+
+  /// Asks for the phone's fingerprint (replaced in tests).
+  @visibleForTesting
+  Future<AuthResult> Function({required String title, required String reason, String? fallback, required String cancel})
+      authenticate = Biometrics.authenticate;
+
+  /// The result of the `confirm` tool: the desktop was not sure an order was the owner's voice.
+  /// The phone's fingerprint first (unless a PIN typed here was wrong), else the PIN pad when the
+  /// desktop has a PIN (it checks it).
+  @visibleForTesting
+  Future<Map<String, Object?>> confirmResult(Map<String, dynamic> args) async {
+    final seq = ++_confirmSeq;
+    final hasPin = args['pin'] == true;
+    final wrong = args['wrong'] == true;
+    if (!wrong) {
+      final l = strings;
+      final r = await authenticate(
+        title: l.confirmIdentityTitle,
+        reason: l.confirmIdentityReason,
+        fallback: hasPin ? l.confirmUsePin : null,
+        cancel: l.cancel,
+      );
+      if (seq != _confirmSeq) return {'text': 'cancel'};
+      if (r == AuthResult.ok) return {'text': 'ok'};
+      if (r == AuthResult.cancel || r == AuthResult.failed) return {'text': 'cancel'};
+    }
+    if (!hasPin) return {'text': 'none'};
+    _endPinEntry(null);
+    final entry = _pinEntry = Completer<String?>();
+    pinPrompt = PinPrompt(seq: ++_pinSeq, wrong: wrong);
+    notifyListeners();
+    final pin = await entry.future;
+    return pin == null || seq != _confirmSeq ? {'text': 'cancel'} : {'text': 'pin', 'pin': pin};
+  }
+
+  @override
+  void submitPin(String pin) => _endPinEntry(pin);
+
+  @override
+  void cancelPin() => _endPinEntry(null);
+
+  void _endPinEntry(String? pin) {
+    final e = _pinEntry;
+    _pinEntry = null;
+    if (pinPrompt != null) {
+      pinPrompt = null;
+      notifyListeners();
+    }
+    if (e != null && !e.isCompleted) e.complete(pin);
+  }
+
+  /// The desktop gave up on the confirmation (timed out) or left.
+  void _cancelConfirm() {
+    _confirmSeq++;
+    unawaited(Biometrics.cancel());
+    _endPinEntry(null);
+  }
+
   /// Deletes one of the desktop's credentials.
   void deleteCredential(String name) {
     credentials = [for (final c in credentials) if (c.name != name) c];
@@ -395,6 +507,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     final id = m['id'];
     final name = '${m['name']}';
     final args = (m['args'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    if (name == 'confirm') {
+      if (id != null) link.send({'t': 'result', 'id': id, ...await confirmResult(args)});
+      return;
+    }
     if (name == 'camera') {
       // Never replayed: a photo is taken only when asked for.
       if (id != null) link.send({'t': 'result', 'id': id, ...await photoResult(args)});

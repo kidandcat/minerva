@@ -155,4 +155,20 @@ void main() {
     s.tick();
     expect(s.activity, lessThan(0.01));
   });
+
+  test('showVoice keeps the last confidence, clamped, and counts the utterances', () {
+    final s = PresenceSignal();
+    var calls = 0;
+    s.addListener(() => calls++);
+    expect(s.voiceSeq, 0);
+    s.showVoice(0.8);
+    expect([s.voiceConfidence, s.voiceSeq, calls], [0.8, 1, 1]);
+    s.showVoice(0.8);
+    expect(s.voiceSeq, 2);
+    s.showVoice(1.7);
+    expect(s.voiceConfidence, 1.0);
+    s.showVoice(-1);
+    expect(s.voiceConfidence, 0.0);
+    s.dispose();
+  });
 }

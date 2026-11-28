@@ -102,6 +102,25 @@ class PresenceSignal extends ChangeNotifier {
     notifyListeners();
   }
 
+  double _voiceConfidence = 0;
+  int _voiceSeq = 0;
+
+  /// How sure Minerva is that the last utterance it judged was the owner's voice, 0..1: under a
+  /// third another voice, under two thirds unsure, above that the owner's (see
+  /// [VoiceProfile.confidence]). The view fills the HUD's three bracket arcs with it for a few
+  /// seconds after each one.
+  double get voiceConfidence => _voiceConfidence;
+
+  /// How many utterances have been judged; a view shows the gauge again when it grows.
+  int get voiceSeq => _voiceSeq;
+
+  /// The voice of an utterance was judged ([voiceConfidence]).
+  void showVoice(double confidence) {
+    _voiceConfidence = confidence.clamp(0.0, 1.0);
+    _voiceSeq++;
+    notifyListeners();
+  }
+
   /// Most background workers the gyroscope shows, one ring each. Past it the
   /// orb is full: newer workers wait, unseen, for a ring to free up.
   static const int maxWorkers = 8;

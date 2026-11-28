@@ -745,4 +745,81 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceIdReset => 'Learn my voice again';
+
+  @override
+  String get confirmIdentityActivity => 'Confirm it\'s you…';
+
+  @override
+  String get confirmIdentityTitle => 'Is it you?';
+
+  @override
+  String get confirmIdentityReason =>
+      'confirm it\'s you before acting on what you said';
+
+  @override
+  String get confirmIdentityPrompt => 'Minerva isn\'t sure it was your voice.';
+
+  @override
+  String get confirmUsePin => 'Use PIN';
+
+  @override
+  String get identityNotConfirmed =>
+      'I couldn\'t confirm it was you, so I\'m leaving it.';
+
+  @override
+  String get identityNoMethod =>
+      'I can\'t confirm it\'s you: there\'s no fingerprint here and no PIN is set.';
+
+  @override
+  String get pinEnter => 'Type your PIN';
+
+  @override
+  String get pinWrong => 'Wrong PIN, try again';
+
+  @override
+  String get confirmVoice => 'Confirm it\'s me when unsure';
+
+  @override
+  String get confirmVoiceNote =>
+      'With Touch ID, the phone\'s fingerprint or the PIN, only when one voice is around';
+
+  @override
+  String get voicePinSet => 'Set PIN…';
+
+  @override
+  String get voicePinChange => 'Change PIN…';
+
+  @override
+  String get voicePinTitle => 'Confirmation PIN';
+
+  @override
+  String get voicePinIntro =>
+      'For confirming it\'s you where there is no fingerprint. Only a salted hash of it is kept on this computer.';
+
+  @override
+  String get voicePinCurrent => 'Current PIN';
+
+  @override
+  String get voicePinNew => 'New PIN (4–12 digits)';
+
+  @override
+  String get voicePinRepeat => 'Repeat the new PIN';
+
+  @override
+  String get voicePinRemove => 'Remove PIN';
+
+  @override
+  String get voicePinMismatch => 'They don\'t match';
+
+  @override
+  String get voicePinInvalid => '4 to 12 digits';
+
+  @override
+  String get voicePinRefused => 'The current PIN is wrong';
+
+  @override
+  String get voicePinNone => 'No PIN: only a fingerprint can confirm';
+
+  @override
+  String get save => 'Save';
 }

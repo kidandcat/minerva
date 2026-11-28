@@ -13,19 +13,32 @@ import 'dart:typed_data';
 /// JSON messages have a "t" field:
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
-///                     state {mode, activity, heard, jobs, workers, muted, wake}
-///                                                     (wake: wake word mode is on now)
+///                     state {mode, activity, heard, jobs, workers, muted, wake, voice?}
+///                                                     (wake: wake word mode is on now; voice
+///                                                     {c, n}: how sure the last judged utterance
+///                                                     was the owner's, 0..1, n its sequence)
 ///                     stop                            drop the queued voice (barge-in)
 ///                     reset                           clear the display (before a replay)
 ///                     tool {id?, name, args}          run a display tool; reply when id is set
 ///                                                     (name camera, args {facing: back|front}:
 ///                                                     take a photo with the phone's camera;
-///                                                     phone_* tools act on the phone itself)
+///                                                     phone_* tools act on the phone itself;
+///                                                     name confirm, args {pin, wrong}: confirm
+///                                                     an order is the owner's with the phone's
+///                                                     fingerprint, or the PIN when pin is true
+///                                                     (wrong: the PIN typed before was wrong,
+///                                                     ask it again); result text ok | cancel |
+///                                                     none (no way to confirm) | pin, with
+///                                                     pin {pin} the PIN typed, checked on the
+///                                                     host)
+///                     confirm_cancel                  give up on the confirm in progress
+///                     pin_result {ok}                 whether set {voice_pin} changed the PIN
 ///                     partial {name, json}            streaming tool input (progressive show)
 ///                     cancel_partial
 ///                     settings {brain, workers, catalog, fast_unavailable, language, voice,
 ///                               wake_mode (off|on|auto), wake_timeout (minutes),
 ///                               voice_id (off|loading|enrolling|ready|failed), voice_samples,
+///                               confirm_voice, voice_pin (a PIN is set),
 ///                               vault: {error, credentials: [{name, description, fields}]},
 ///                               webhooks?: {on, status, hooks: [{name, description, url}]}}
 ///                                                     the desktop's settings, when they change
@@ -51,11 +64,13 @@ import 'dart:typed_data';
 ///                                                     host saves it in its vault, never in the
 ///                                                     brain's conversation
 ///                     set {brain?, workers?, language?, voice?, wake_mode?, wake_timeout?,
-///                          voice_reset?}
+///                          voice_reset?, confirm_voice?, voice_pin?: {current?, pin?}}
 ///                                                     the user changed settings on the phone
 ///                                                     (brain/workers: {model, effort, fast};
 ///                                                     language null: follow the OS;
-///                                                     voice_reset true: learn the voice again)
+///                                                     voice_reset true: learn the voice again;
+///                                                     voice_pin: set the PIN, or remove it with
+///                                                     no pin, answered with pin_result)
 ///                     vault_delete {name}             the user deleted a credential
 class RemoteProtocol {
   static const kindMic = 1;

@@ -752,4 +752,82 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get voiceIdReset => 'Volver a aprender mi voz';
+
+  @override
+  String get confirmIdentityActivity => 'Confirma que eres tú…';
+
+  @override
+  String get confirmIdentityTitle => '¿Eres tú?';
+
+  @override
+  String get confirmIdentityReason =>
+      'confirmar que eres tú antes de hacer lo que has dicho';
+
+  @override
+  String get confirmIdentityPrompt =>
+      'Minerva no está segura de que fuera tu voz.';
+
+  @override
+  String get confirmUsePin => 'Usar PIN';
+
+  @override
+  String get identityNotConfirmed =>
+      'No he podido confirmar que eras tú, así que no lo hago.';
+
+  @override
+  String get identityNoMethod =>
+      'No puedo confirmar que eres tú: aquí no hay huella y no hay PIN configurado.';
+
+  @override
+  String get pinEnter => 'Escribe tu PIN';
+
+  @override
+  String get pinWrong => 'PIN incorrecto, prueba otra vez';
+
+  @override
+  String get confirmVoice => 'Confirmar que soy yo si duda';
+
+  @override
+  String get confirmVoiceNote =>
+      'Con Touch ID, la huella del móvil o el PIN, solo cuando se oye una sola voz';
+
+  @override
+  String get voicePinSet => 'Poner PIN…';
+
+  @override
+  String get voicePinChange => 'Cambiar PIN…';
+
+  @override
+  String get voicePinTitle => 'PIN de confirmación';
+
+  @override
+  String get voicePinIntro =>
+      'Para confirmar que eres tú donde no hay huella. En este ordenador solo se guarda un hash con sal.';
+
+  @override
+  String get voicePinCurrent => 'PIN actual';
+
+  @override
+  String get voicePinNew => 'PIN nuevo (4–12 cifras)';
+
+  @override
+  String get voicePinRepeat => 'Repite el PIN nuevo';
+
+  @override
+  String get voicePinRemove => 'Quitar PIN';
+
+  @override
+  String get voicePinMismatch => 'No coinciden';
+
+  @override
+  String get voicePinInvalid => 'De 4 a 12 cifras';
+
+  @override
+  String get voicePinRefused => 'El PIN actual no es correcto';
+
+  @override
+  String get voicePinNone => 'Sin PIN: solo la huella puede confirmar';
+
+  @override
+  String get save => 'Guardar';
 }

@@ -45,6 +45,58 @@ void main() {
     expect(p.hear(voiceLike(other, r), 0.8), VoiceMatch.unsure);
   });
 
+  test('keeps the last score, and learns from an utterance the owner confirmed', () {
+    final p = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
+    // Not judged while enrolling.
+    p.hear(voiceLike(owner, r), 2);
+    expect(p.lastScore, isNull);
+    for (var i = 1; i < VoiceProfile.enrollSamples; i++) {
+      p.hear(voiceLike(owner, r), 2);
+    }
+    expect(p.ready, isTrue);
+    p.hear(voiceLike(owner, r), 2);
+    expect(p.lastScore, greaterThanOrEqualTo(VoiceProfile.learnScore));
+    p.hear(voiceLike(other, r), 2);
+    expect(p.lastScore, lessThan(VoiceProfile.foreignScore));
+    // Too short to judge.
+    p.hear(voiceLike(owner, r), 0.5);
+    expect(p.lastScore, isNull);
+
+    final learned = p.samples;
+    // Confirmed but too short, or already learned by hear: nothing more.
+    p.confirmed(voiceLike(other, r), 1.2);
+    p.confirmed(voiceLike(owner, r), 2);
+    expect(p.samples, learned);
+    // The owner confirmed a voice the profile did not take as theirs: it learns it.
+    p.confirmed(voiceLike(other, r), 2);
+    expect(p.samples, learned + 1);
+    // Wrong size (another model's embedding): ignored.
+    p.confirmed(Float32List(10), 2);
+    expect(p.samples, learned + 1);
+  });
+
+  test('confirmed does nothing while enrolling', () {
+    final p = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
+    p.confirmed(voiceLike(owner, r), 2);
+    expect(p.samples, 0);
+  });
+
+  test('confidence: a third per verdict, for the orb gauge', () {
+    expect(VoiceProfile.confidence(-0.2), 0);
+    expect(VoiceProfile.confidence(VoiceProfile.hopelessScore), 0);
+    expect(VoiceProfile.confidence(VoiceProfile.foreignScore), closeTo(1 / 3, 1e-9));
+    expect(VoiceProfile.confidence(VoiceProfile.learnScore), closeTo(2 / 3, 1e-9));
+    expect(VoiceProfile.confidence(VoiceProfile.confidentScore), closeTo(1, 1e-9));
+    expect(VoiceProfile.confidence(1), 1);
+    // Monotonic.
+    var last = -1.0;
+    for (var s = -1.0; s <= 1.0; s += 0.01) {
+      final c = VoiceProfile.confidence(s);
+      expect(c, greaterThanOrEqualTo(last));
+      last = c;
+    }
+  });
+
   test('a voice unlike the first ones does not enroll', () {
     final p = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
     p.hear(voiceLike(owner, r), 2);

@@ -5,6 +5,7 @@ import '../display/display.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import 'assistant_ui.dart';
+import 'pin_pad.dart';
 
 const kBackground = Color(0xFF07050A);
 const kAccent = Color(0xFFA87CFF);
@@ -147,6 +148,12 @@ class MainView extends StatelessWidget {
                 // Floating at the orb's sides, over the presence, which stays in the middle.
                 if (sides && left != null) Positioned(left: 0, top: 0, bottom: 0, child: aside(left!)),
                 if (sides && right != null) Positioned(right: 0, top: 0, bottom: 0, child: aside(right!)),
+                // The PIN that confirms an order is the owner's, over everything.
+                if (a.pinPrompt case final prompt?)
+                  ColoredBox(
+                    color: const Color(0xA6000000),
+                    child: Center(child: PinPad(prompt: prompt, onSubmit: a.submitPin, onCancel: a.cancelPin)),
+                  ),
               ],
             ),
           ),

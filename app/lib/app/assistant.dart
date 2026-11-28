@@ -43,7 +43,10 @@ import '../workers/workers.dart';
 import '../voice/audio_file.dart';
 import '../voice/listener.dart';
 import '../voice/model_store.dart';
+import '../voice/biometrics.dart';
 import '../voice/speaker.dart';
+import '../voice/voice_gate.dart';
+import '../voice/voice_pin.dart';
 import '../voice/voice_profile.dart';
 import '../voice/wake_word.dart';
 import '../webhooks/resend.dart';
@@ -132,13 +135,39 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   final _wake = WakeWord();
 
-  /// The owner's voice, which tells others' apart in automatic wake word mode.
+  /// The owner's voice, which tells others' apart in automatic wake word mode and when
+  /// confirming the owner's voice.
   late final VoiceProfile _profile;
 
   /// A voice that is not the owner's was heard less than [wakeTimeout] minutes ago.
   bool _foreign = false;
   Timer? _foreignTimer;
   int _voiceIdRun = 0;
+
+  /// Confirm an order is the owner's when the voice profile is not sure (see
+  /// [AssistantSettings.confirmVoice]), saved in the store.
+  @override
+  bool confirmVoice = false;
+
+  /// The PIN that confirms where there is no fingerprint: a salted hash in the data dir.
+  late final VoicePin _pin;
+
+  /// Which orders are confirmed first, from the voices heard lately.
+  final _gate = VoiceGate();
+
+  /// What was said and waits for the owner to confirm it is theirs, or null.
+  _Held? _held;
+
+  /// How long the owner has to confirm; then the order is dropped.
+  static const confirmTimeout = Duration(seconds: 60);
+
+  /// Wrong PINs in one confirmation before the order is dropped.
+  static const _pinTries = 3;
+
+  @override
+  PinPrompt? pinPrompt;
+  Completer<String?>? _pinEntry;
+  int _pinSeq = 0;
 
   @override
   bool get wakeActive => wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && _foreign);
@@ -389,6 +418,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       wakeTimeout = int.tryParse(store.get('wake_timeout') ?? '') ?? defaultWakeTimeout;
       _profile = VoiceProfile('${store.dir}/voice_profile.json', model: speakerFile);
       await _profile.load();
+      confirmVoice = store.get('confirm_voice') == 'on';
+      _gate.conversation = Duration(minutes: wakeTimeout);
+      _pin = VoicePin('${store.dir}/voice_pin.json');
+      await _pin.load();
       vault = await Vault.open('${store.dir}/vault');
       vault.addListener(_pushSettings);
       projects = Projects('${store.dir}/projects');
@@ -593,6 +626,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void setWakeTimeout(int minutes) {
     if (minutes < 1) return;
     wakeTimeout = minutes;
+    _gate.conversation = Duration(minutes: minutes);
     store.set('wake_timeout', minutes == defaultWakeTimeout ? null : '$minutes');
     if (_foreign) _setForeign(true);
     notifyListeners();
@@ -601,18 +635,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   void resetVoiceProfile() {
     _setForeign(false);
+    _gate.reset();
     unawaited(_profile.reset().then((_) {
       if (voiceId == VoiceIdState.ready) voiceId = VoiceIdState.enrolling;
       notifyListeners();
     }));
   }
 
-  /// Speaker identification runs only in automatic mode: the model is downloaded the first time
-  /// and loaded into the listener. If it fails, automatic mode does nothing (as off).
+  /// Speaker identification runs only in automatic mode or while confirming the owner's voice: the
+  /// model is downloaded the first time and loaded into the listener. If it fails, both do nothing
+  /// (as off).
   Future<void> _syncVoiceId() async {
     final run = ++_voiceIdRun;
-    final on = wakeMode == WakeMode.auto;
-    if (!on) _setForeign(false);
+    final on = wakeMode == WakeMode.auto || confirmVoice;
+    if (wakeMode != WakeMode.auto) _setForeign(false);
     if (on == (voiceId != VoiceIdState.off && voiceId != VoiceIdState.failed)) return;
     voiceId = on ? VoiceIdState.loading : VoiceIdState.off;
     notifyListeners();
@@ -628,18 +664,201 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
-  /// Compares the utterance's voice with the owner's, learning it meanwhile; another voice turns
-  /// wake word mode on for [wakeTimeout] minutes.
-  void _hearVoice(Utterance e) {
+  /// Compares the utterance's voice with the owner's, learning it meanwhile: the orb shows how
+  /// sure it is, and in automatic mode another voice turns wake word mode on for [wakeTimeout]
+  /// minutes. The sighting the [VoiceGate] keeps, or null when it could not judge the voice (not
+  /// enrolled yet, too short).
+  VoiceSighting? _hearVoice(Utterance e) {
     final v = e.voice;
-    if (wakeMode != WakeMode.auto || v == null) return;
-    if (voiceId != VoiceIdState.enrolling && voiceId != VoiceIdState.ready) return;
+    if (v == null || (voiceId != VoiceIdState.enrolling && voiceId != VoiceIdState.ready)) return null;
     final learned = _profile.samples;
     final match = _profile.hear(v, e.seconds);
-    debugPrint('voice: ${match.name} (${e.seconds.toStringAsFixed(1)}s, profile of ${_profile.samples})');
-    if (match == VoiceMatch.foreign) _setForeign(true);
+    final score = _profile.lastScore;
+    debugPrint('voice: ${match.name}${score == null ? '' : ' ${score.toStringAsFixed(2)}'} '
+        '(${e.seconds.toStringAsFixed(1)}s, profile of ${_profile.samples})');
     if (_profile.ready) voiceId = VoiceIdState.ready;
     if (_profile.samples != learned) notifyListeners();
+    if (score == null) return null;
+    presence.showVoice(VoiceProfile.confidence(score));
+    if (match == VoiceMatch.foreign && wakeMode == WakeMode.auto) _setForeign(true);
+    return _gate.heard(match, DateTime.now());
+  }
+
+  @override
+  void setConfirmVoice(bool on) {
+    if (on == confirmVoice) return;
+    confirmVoice = on;
+    store.set('confirm_voice', on ? 'on' : null);
+    if (!on) _dropHeld();
+    unawaited(_syncVoiceId());
+    notifyListeners();
+  }
+
+  @override
+  bool get hasVoicePin => ready && _pin.isSet;
+
+  @override
+  Future<bool> setVoicePin({String? current, String? pin}) async {
+    if (!ready || (pin != null && !VoicePin.valid(pin))) return false;
+    if (_pin.isSet && (current == null || !await _pin.verify(current))) return false;
+    if (pin == null) {
+      await _pin.clear();
+    } else {
+      await _pin.set(pin);
+    }
+    debugPrint('voice pin: ${pin == null ? 'removed' : 'set'}');
+    notifyListeners();
+    return true;
+  }
+
+  /// What was just said waits for the owner to confirm it is theirs ([VoiceGate]): only with
+  /// [confirmVoice] on and the profile enrolled; otherwise everything is taken as before.
+  bool _mustConfirm(VoiceSighting? seen) {
+    if (!confirmVoice || voiceId != VoiceIdState.ready || !_profile.ready) return false;
+    return _gate.check(seen?.match, DateTime.now()) == GateVerdict.confirm;
+  }
+
+  /// Holds [text] until the owner confirms it; what is said meanwhile joins it.
+  void _confirmFirst(String text, Utterance e, VoiceSighting? seen) {
+    final held = _held ??= _Held();
+    held.texts.add(text);
+    final v = e.voice;
+    if (seen != null) {
+      held.sightings.add(seen);
+      if (v != null) held.voices.add((v, e.seconds));
+    }
+    if (held.texts.length > 1) {
+      debugPrint('voice: "$text" joins the order waiting to be confirmed');
+      return _heardNothing();
+    }
+    debugPrint('voice: not sure it is the owner, confirming first');
+    _heardNothing();
+    _setActivity(strings.confirmIdentityActivity);
+    unawaited(_confirm(held));
+  }
+
+  Future<void> _confirm(_Held held) async {
+    final r = await _checkOwner().timeout(confirmTimeout, onTimeout: () {
+      _abandonCheck();
+      return AuthResult.cancel;
+    });
+    if (_held != held) return;
+    _held = null;
+    if (activity == strings.confirmIdentityActivity) _setActivity('');
+    if (r != AuthResult.ok) {
+      debugPrint('voice: not confirmed (${r.name}), the order is dropped');
+      _say(r == AuthResult.unavailable ? strings.identityNoMethod : strings.identityNotConfirmed,
+          lang: appLocale.languageCode);
+      return _heardNothing();
+    }
+    debugPrint('voice: confirmed, the owner\'s');
+    final now = DateTime.now();
+    _gate.confirmed(held.sightings, now);
+    final learned = _profile.samples;
+    for (final (v, seconds) in held.voices) {
+      _profile.confirmed(v, seconds);
+    }
+    if (_profile.samples != learned) debugPrint('voice: learned from the confirmed utterance');
+    if (wakeMode == WakeMode.auto && _foreign && !_gate.foreignAround(now)) _setForeign(false);
+    if (busy) {
+      _stopTurn();
+      _carry = '';
+    }
+    _turnSpeechEnd = null;
+    _ask(held.texts.join(' '));
+  }
+
+  /// Asks the owner to confirm: on the phone while it is connected (its fingerprint, or its PIN
+  /// pad), else Touch ID with the PIN pad as its fallback. ok when they did; unavailable when there
+  /// is no way to ask (no fingerprint and no PIN: the order is never taken unconfirmed).
+  Future<AuthResult> _checkOwner() async {
+    final hasPin = _pin.isSet && !_pin.locked(DateTime.now());
+    if (onPhone) return _checkOnPhone(hasPin);
+    final l = strings;
+    final r = await Biometrics.authenticate(
+      title: l.confirmIdentityTitle,
+      reason: l.confirmIdentityReason,
+      fallback: hasPin ? l.confirmUsePin : null,
+      cancel: l.cancel,
+    );
+    if (r == AuthResult.ok || r == AuthResult.cancel || r == AuthResult.failed) return r;
+    if (!hasPin) return AuthResult.unavailable;
+    // The PIN pad is in the full view.
+    if (_usingMac) await _useMac(false);
+    if (window.overlay) await window.show();
+    return _askPin();
+  }
+
+  Future<AuthResult> _checkOnPhone(bool hasPin) async {
+    var wrong = false;
+    for (var i = 0; i < _pinTries; i++) {
+      final r = await phone?.call('confirm', {'pin': hasPin, 'wrong': wrong}, timeout: confirmTimeout);
+      switch (r?['text']) {
+        case 'ok':
+          return AuthResult.ok;
+        case 'none':
+          return AuthResult.unavailable;
+        case 'pin':
+          final pin = r?['pin'];
+          if (hasPin && pin is String && await _pin.verify(pin)) return AuthResult.ok;
+          if (_pin.locked(DateTime.now())) return AuthResult.failed;
+          wrong = true;
+        default:
+          return AuthResult.cancel;
+      }
+    }
+    return AuthResult.failed;
+  }
+
+  /// The PIN on the Mac's screen ([pinPrompt]), up to [_pinTries] times.
+  Future<AuthResult> _askPin() async {
+    var wrong = false;
+    var r = AuthResult.cancel;
+    for (var i = 0; i < _pinTries; i++) {
+      final entry = _pinEntry = Completer<String?>();
+      pinPrompt = PinPrompt(seq: ++_pinSeq, wrong: wrong);
+      notifyListeners();
+      final pin = await entry.future;
+      if (pin == null) break;
+      if (await _pin.verify(pin)) {
+        r = AuthResult.ok;
+        break;
+      }
+      r = AuthResult.failed;
+      if (_pin.locked(DateTime.now())) break;
+      wrong = true;
+    }
+    _pinEntry = null;
+    pinPrompt = null;
+    notifyListeners();
+    return r;
+  }
+
+  @override
+  void submitPin(String pin) => _endPinEntry(pin);
+
+  @override
+  void cancelPin() => _endPinEntry(null);
+
+  void _endPinEntry(String? pin) {
+    final e = _pinEntry;
+    _pinEntry = null;
+    if (e != null && !e.isCompleted) e.complete(pin);
+  }
+
+  /// Gives up on the confirmation in progress: the fingerprint prompt and the PIN pad close.
+  void _abandonCheck() {
+    unawaited(Biometrics.cancel());
+    phone?.cancelConfirm();
+    cancelPin();
+  }
+
+  /// Drops the order waiting to be confirmed (confirming was turned off).
+  void _dropHeld() {
+    if (_held == null) return;
+    _held = null;
+    _abandonCheck();
+    if (activity == strings.confirmIdentityActivity) _setActivity('');
   }
 
   void _setForeign(bool on) {
@@ -903,6 +1122,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'workers': ready ? workers.runningIds.toList() : const <int>[],
       'muted': _muted,
       'wake': wakeActive,
+      // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
+      'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });
   }
 
@@ -932,6 +1153,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'wake_timeout': wakeTimeout,
       'voice_id': voiceId.name,
       'voice_samples': voiceSamples,
+      'confirm_voice': confirmVoice,
+      'voice_pin': hasVoicePin,
       // Names and field names only: credential values never leave the vault.
       'vault': {
         'error': vault.loadError,
@@ -980,6 +1203,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final timeout = m['wake_timeout'];
     if (timeout is num && timeout.toInt() != wakeTimeout) setWakeTimeout(timeout.toInt());
     if (m['voice_reset'] == true) resetVoiceProfile();
+    final confirm = m['confirm_voice'];
+    if (confirm is bool && confirm != confirmVoice) setConfirmVoice(confirm);
+    final pin = m['voice_pin'];
+    if (pin is Map) {
+      final current = pin['current'], to = pin['pin'];
+      unawaited(setVoicePin(current: current is String ? current : null, pin: to is String ? to : null)
+          .then((ok) => phone?.pinResult(ok)));
+    }
   }
 
   /// The user deleted a credential on the phone.
@@ -1057,7 +1288,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         final wasBargeIn = _barged;
         _barged = false;
         // Not what is heard over Minerva's own voice (it may carry its echo).
-        if (!busy || wasBargeIn) _hearVoice(e);
+        final seen = !busy || wasBargeIn ? _hearVoice(e) : null;
         var said = e.text;
         if (wakeActive) {
           // Only what begins with "Minerva" (or follows "Minerva" alone) is for her, also after it
@@ -1101,6 +1332,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         debugPrint('heard: "$text" (${e.seconds.toStringAsFixed(1)}s, '
             'stt done ${e.sttDone.difference(e.speechEnd).inMilliseconds}ms after speech end)');
         _earconTick();
+        // Alone with Minerva and a voice the profile is not sure of: the owner confirms first.
+        if (_held != null || _mustConfirm(seen)) return _confirmFirst(text, e, seen);
         _turnSpeechEnd = e.speechEnd;
         _ask(text);
     }
@@ -1343,7 +1576,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _drainNotices() {
-    if (!ready || busy || _userSpeaking) return;
+    if (!ready || busy || _userSpeaking || _held != null) return;
     if (_telegramInbox.isNotEmpty) {
       _turnSpeechEnd = null;
       _ask(_telegramInbox.removeAt(0), telegram: true);
@@ -1686,6 +1919,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _statusTimer?.cancel();
+    _endPinEntry(null);
     _typingTimer?.cancel();
     telegram?.dispose();
     window.removeListener(_syncAudio);
@@ -1710,4 +1944,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     display.dispose();
     super.dispose();
   }
+}
+
+/// What was said and waits for the owner to confirm it is theirs: its texts, and the voices to
+/// learn from and the sightings to count as the owner's once they do.
+class _Held {
+  final texts = <String>[];
+  final voices = <(Float32List, double)>[];
+  final sightings = <VoiceSighting>[];
 }

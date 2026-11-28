@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- The fingerprint that confirms an order when Minerva is not sure of the owner's voice. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <!-- The mic and the link kept alive behind other apps, and the phone's screenshots before
          Android 11 (MediaProjection). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>

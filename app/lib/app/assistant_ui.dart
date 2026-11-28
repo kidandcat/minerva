@@ -30,4 +30,23 @@ abstract interface class AssistantUi implements Listenable {
   String get linkNote;
 
   void toggleMute();
+
+  /// The PIN asked for on screen to confirm an order is the owner's (no fingerprint to ask for, or
+  /// the user chose the PIN), or null.
+  PinPrompt? get pinPrompt;
+
+  /// The PIN typed for [pinPrompt], or giving up on it.
+  void submitPin(String pin);
+  void cancelPin();
+}
+
+/// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry
+/// after a wrong PIN too).
+class PinPrompt {
+  const PinPrompt({required this.seq, this.wrong = false});
+
+  final int seq;
+
+  /// The PIN typed before was wrong.
+  final bool wrong;
 }

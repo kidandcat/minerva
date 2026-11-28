@@ -7,8 +7,8 @@ import 'presence_view.dart';
 /// Canvas-only version of the presence (used when the fragment shader cannot
 /// be loaded). Same layout and inputs as the shader, far fewer details: the
 /// glowing nucleus, the shell's outline, the three gyroscope orbits with their
-/// comets, a ring and a satellite per running worker, and the ring of spectrum
-/// bars.
+/// comets, a ring and a satellite per running worker, the ring of spectrum bars
+/// and the voice gauge.
 class PresenceFallbackPainter extends CustomPainter {
   PresenceFallbackPainter({
     required this.frame,
@@ -155,6 +155,25 @@ class PresenceFallbackPainter extends CustomPainter {
       final a = turn * 2 * math.pi;
       final dir = Offset(math.cos(a), math.sin(a));
       canvas.drawLine(c + dir * r0, c + dir * (r0 + len), stroke);
+    }
+
+    // The voice gauge after an utterance: three arcs filled one after another
+    // (the full orb's bracket arcs, the small orb's circle under its bars).
+    if (frame.voiceShow > 0.002) {
+      final gr = compact ? r0 - unit * 0.03 : unit * 2.34;
+      final duty = compact ? 0.3 : 0.24;
+      final rect = Rect.fromCircle(center: c, radius: gr);
+      stroke.strokeWidth = math.max(unit * (compact ? 0.024 : 0.044), 1.5);
+      for (var k = 0; k < 3; k++) {
+        final start = (k / 3) * 2 * math.pi;
+        final sweep = duty * 2 * math.pi / 3;
+        stroke.color = frame.voiceColor.withValues(alpha: 0.2 * frame.voiceShow);
+        canvas.drawArc(rect, start, sweep, false, stroke);
+        final f = (frame.voice * 3 - k).clamp(0.0, 1.0);
+        if (f <= 0) continue;
+        stroke.color = frame.voiceColor.withValues(alpha: 0.85 * frame.voiceShow);
+        canvas.drawArc(rect, start, sweep * f, false, stroke);
+      }
     }
 
     // Speaking: a ring that swells with the voice.

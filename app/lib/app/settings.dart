@@ -64,12 +64,26 @@ abstract interface class AssistantSettings implements Listenable {
 
   /// Forgets the owner's voice: the next utterances enroll it again.
   void resetVoiceProfile();
+
+  /// Confirms with a fingerprint (Touch ID on the Mac, the phone's while it is connected) or the
+  /// PIN before acting on what was said, when only one voice is around and the voice profile is
+  /// not sure it is the owner's (see [VoiceGate]). It learns the owner's voice too.
+  bool get confirmVoice;
+  void setConfirmVoice(bool on);
+
+  /// A PIN is set, for confirming where there is no fingerprint.
+  bool get hasVoicePin;
+
+  /// Sets the PIN to [pin], or removes it (null); with one set already, [current] must be it.
+  /// False when it was not (or the PIN is locked after too many wrong ones).
+  Future<bool> setVoicePin({String? current, String? pin});
 }
 
 enum WakeMode { off, on, auto }
 
-/// The owner's voice profile: not in use (wake word mode isn't automatic), loading the model,
-/// enrolling, ready, or unavailable (the model failed: automatic mode then does nothing).
+/// The owner's voice profile: not in use (neither automatic wake word mode nor confirming the
+/// owner's voice is on), loading the model, enrolling, ready, or unavailable (the model failed:
+/// automatic mode and confirming then do nothing).
 enum VoiceIdState { off, loading, enrolling, ready, failed }
 
 /// Minutes automatic wake word mode stays on after the last voice that is not the owner's.

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../app/main_view.dart';
 import '../app/model_picker.dart';
+import '../app/pin_pad.dart';
 import '../app/settings.dart';
 import '../brain/models.dart';
 import '../l10n/l10n.dart';
@@ -137,7 +138,8 @@ class RemoteSettingsPage extends StatelessWidget {
         ),
       );
 
-  /// Wake word mode, and in automatic mode how long it stays on and the voice profile.
+  /// Wake word mode, and in automatic mode how long it stays on and the voice profile; confirming
+  /// the owner's voice, and its PIN.
   List<Widget> _wake(BuildContext context, bool enabled) {
     final a = assistant;
     final l = AppLocalizations.of(context);
@@ -152,7 +154,7 @@ class RemoteSettingsPage extends StatelessWidget {
         items: {for (final m in WakeMode.values) m: wakeModeName(l, m)},
         onChanged: a.setWakeMode,
       ),
-      if (a.wakeMode == WakeMode.auto) ...[
+      if (a.wakeMode == WakeMode.auto)
         _menuTile<int>(
           context,
           icon: Icons.timer_outlined,
@@ -162,6 +164,22 @@ class RemoteSettingsPage extends StatelessWidget {
           items: {for (final n in wakeTimeouts) n: l.minutes(n)},
           onChanged: a.setWakeTimeout,
         ),
+      SwitchListTile(
+        secondary: const Icon(Icons.fingerprint),
+        title: Text(l.confirmVoice),
+        subtitle: Text(l.confirmVoiceNote),
+        value: a.confirmVoice,
+        onChanged: enabled ? a.setConfirmVoice : null,
+      ),
+      if (a.confirmVoice)
+        ListTile(
+          enabled: enabled,
+          leading: const Icon(Icons.pin_outlined),
+          title: Text(a.hasVoicePin ? l.voicePinChange : l.voicePinSet),
+          subtitle: a.hasVoicePin ? null : Text(l.voicePinNone),
+          onTap: () => showVoicePinDialog(context, a),
+        ),
+      if (a.wakeMode == WakeMode.auto || a.confirmVoice) ...[
         ListTile(
           enabled: enabled,
           leading: const Icon(Icons.record_voice_over),

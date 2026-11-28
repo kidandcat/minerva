@@ -29,6 +29,8 @@ Future<void> _exercise(WidgetTester tester, PresenceSignal signal) async {
   for (final mode in PresenceMode.values) {
     signal.mode = mode;
     if (mode == PresenceMode.thinking) signal.bumpActivity();
+    // The voice gauge of an utterance, over every mode.
+    signal.showVoice(mode.index / PresenceMode.values.length);
     for (var i = 0; i < 6; i++) {
       signal.addAudio(_tone(512), 16000);
       await tester.pump(const Duration(milliseconds: 16));
@@ -254,6 +256,14 @@ void main() {
       // Satellites go both ways.
       expect({for (var k = 0; k < PresenceFrame.workerRings; k++) PresenceFrame.workerDirection(k)}, {1.0, -1.0});
       frame.dispose();
+    });
+
+    test('the voice gauge is coloured by verdict: owner, unsure, another voice', () {
+      expect(PresenceFrame.voiceColorFor(1), kPresenceVoiceOwner);
+      expect(PresenceFrame.voiceColorFor(2 / 3), kPresenceVoiceOwner);
+      expect(PresenceFrame.voiceColorFor(0.5), kPresenceVoiceUnsure);
+      expect(PresenceFrame.voiceColorFor(1 / 3), kPresenceVoiceUnsure);
+      expect(PresenceFrame.voiceColorFor(0.2), kPresenceVoiceForeign);
     });
 
     test('the full orb is painted in a centered square, the compact one fills', () {

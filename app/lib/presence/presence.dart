@@ -13,5 +13,8 @@ export 'presence_view.dart'
         kPresenceAccent,
         kPresenceAccent2,
         kPresenceWakeAccent,
+        kPresenceVoiceOwner,
+        kPresenceVoiceUnsure,
+        kPresenceVoiceForeign,
         kPresenceWorkerAccent,
         kPresenceBackground;

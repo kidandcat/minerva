@@ -925,5 +925,101 @@
   "voiceIdReset": "Learn my voice again",
   "@voiceIdReset": {
     "description": "Action: forget the owner's voice profile and enroll it again."
+  },
+  "confirmIdentityActivity": "Confirm it's you…",
+  "@confirmIdentityActivity": {
+    "description": "Status while Minerva waits for the owner's fingerprint or PIN (also spoken)."
+  },
+  "confirmIdentityTitle": "Is it you?",
+  "@confirmIdentityTitle": {
+    "description": "Title of the fingerprint prompt and the PIN pad."
+  },
+  "confirmIdentityReason": "confirm it's you before acting on what you said",
+  "@confirmIdentityReason": {
+    "description": "Touch ID dialog on the Mac, read after \"Minerva is trying to\"."
+  },
+  "confirmIdentityPrompt": "Minerva isn't sure it was your voice.",
+  "@confirmIdentityPrompt": {
+    "description": "Subtitle of the phone's fingerprint prompt and of the PIN pad."
+  },
+  "confirmUsePin": "Use PIN",
+  "@confirmUsePin": {
+    "description": "Button of the fingerprint prompt that types the PIN instead."
+  },
+  "identityNotConfirmed": "I couldn't confirm it was you, so I'm leaving it.",
+  "@identityNotConfirmed": {
+    "description": "Spoken: the order was dropped because the owner did not confirm."
+  },
+  "identityNoMethod": "I can't confirm it's you: there's no fingerprint here and no PIN is set.",
+  "@identityNoMethod": {
+    "description": "Spoken: no way to confirm, the order was dropped."
+  },
+  "pinEnter": "Type your PIN",
+  "@pinEnter": {
+    "description": "PIN pad: what to do."
+  },
+  "pinWrong": "Wrong PIN, try again",
+  "@pinWrong": {
+    "description": "PIN pad: the PIN typed before was wrong."
+  },
+  "confirmVoice": "Confirm it's me when unsure",
+  "@confirmVoice": {
+    "description": "Setting: ask for a fingerprint or the PIN when Minerva is not sure the voice is the owner's."
+  },
+  "confirmVoiceNote": "With Touch ID, the phone's fingerprint or the PIN, only when one voice is around",
+  "@confirmVoiceNote": {
+    "description": "Explains the confirm setting."
+  },
+  "voicePinSet": "Set PIN…",
+  "@voicePinSet": {
+    "description": "Action: set the confirmation PIN."
+  },
+  "voicePinChange": "Change PIN…",
+  "@voicePinChange": {
+    "description": "Action: change or remove the confirmation PIN."
+  },
+  "voicePinTitle": "Confirmation PIN",
+  "@voicePinTitle": {
+    "description": "Title of the PIN settings dialog."
+  },
+  "voicePinIntro": "For confirming it's you where there is no fingerprint. Only a salted hash of it is kept on this computer.",
+  "@voicePinIntro": {
+    "description": "PIN settings dialog: what the PIN is for."
+  },
+  "voicePinCurrent": "Current PIN",
+  "@voicePinCurrent": {
+    "description": "Field: the PIN set now."
+  },
+  "voicePinNew": "New PIN (4–12 digits)",
+  "@voicePinNew": {
+    "description": "Field: the new PIN."
+  },
+  "voicePinRepeat": "Repeat the new PIN",
+  "@voicePinRepeat": {
+    "description": "Field: the new PIN again."
+  },
+  "voicePinRemove": "Remove PIN",
+  "@voicePinRemove": {
+    "description": "Action: remove the confirmation PIN."
+  },
+  "voicePinMismatch": "They don't match",
+  "@voicePinMismatch": {
+    "description": "Error: the new PIN and its repetition differ."
+  },
+  "voicePinInvalid": "4 to 12 digits",
+  "@voicePinInvalid": {
+    "description": "Error: not a valid PIN."
+  },
+  "voicePinRefused": "The current PIN is wrong",
+  "@voicePinRefused": {
+    "description": "Error: the current PIN typed is not the one set."
+  },
+  "voicePinNone": "No PIN: only a fingerprint can confirm",
+  "@voicePinNone": {
+    "description": "Note: no confirmation PIN is set."
+  },
+  "save": "Save",
+  "@save": {
+    "description": "Button: save."
   }
 }

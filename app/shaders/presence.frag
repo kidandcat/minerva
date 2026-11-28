@@ -25,6 +25,11 @@
 //              three orbits and tilted its own way: it grows out of the shell, and a bright amber
 //              satellite (kPresenceWorkerAccent) travels along it with an amber wake, the only amber
 //              in the orb; when the worker ends, the ring flares amber, widens and fades
+//   voice      for a few seconds after each utterance the three bracket arcs fill, one after
+//              another, with how sure Minerva is that it was the owner's voice (a third per arc:
+//              less than one arc another voice, up to two unsure, more the owner's), in the second
+//              accent for the owner, pale lilac when unsure and orange for another voice; the
+//              small orb shows it on the circle at the foot of its spectrum bars
 //
 // Uniform layout (float indices for FragmentShader.setFloat):
 //   0      uTime        seconds, wrapped by the app at 2000*pi
@@ -49,6 +54,8 @@
 //   122..153  uWorkS[8] per worker ring: how much its worker is there 0..1 (eased; 0 = no ring), the
 //                       flare of a worker that just ended (1 fading to 0), radius in shell radii, and
 //                       which way the satellite goes (1 or -1)
+//   154..155  uVoice      the voice gauge: how far its arcs are filled (0..1) and how visible it is
+//   156..158  uVoiceColor its color (RGB 0..1)
 //
 // uTime and uSpin wrap so they keep float precision for days. A wrap is seamless as long as every
 // multiplier applied to them inside a sin/cos (or to uSpin / TAU inside a fract, times an integer)
@@ -97,6 +104,8 @@ uniform vec4 uHud;
 uniform vec4 uWorkM[8];
 uniform vec4 uWorkP[8];
 uniform vec4 uWorkS[8];
+uniform vec2 uVoice;
+uniform vec3 uVoiceColor;
 
 out vec4 fragColor;
 
@@ -136,6 +145,16 @@ float segs(float turn, float n, float duty, float aaT) {
   float f = fract(turn * n);
   float e = clamp(aaT * n, 1e-4, 0.5 * duty);
   return smoothstep(0.0, e, f) * (1.0 - smoothstep(duty - e, duty, f));
+}
+
+// The voice gauge on three arcs of `duty` turns each (a third of a turn apart, the first starting
+// at turn 0): lit up to `fill` of the three, one arc after another.
+float gauge(float turn, float duty, float fill, float aaT) {
+  float k = floor(fract(turn) * 3.0);
+  float u = fract(turn * 3.0) / duty; // 0..1 along arc k
+  float f = clamp(fill * 3.0 - k, 0.0, 1.0);
+  float e = aaT * 3.0 / duty;
+  return segs(turn, 3.0, duty, aaT) * step(1e-3, f) * (1.0 - smoothstep(f - e, f, u));
 }
 
 // Smooth, texture-free 3D field in [-1, 1], domain-warped so it swirls.
@@ -372,7 +391,13 @@ void main() {
     float bar = segs(th, nb, 0.5, aaT) * smoothstep(-aa, 0.0, dr) * (1.0 - smoothstep(len, len + aa, dr));
     vec3 barC = mix(mix(A, B, 0.15 + 0.85 * wListen), hot, clamp(amp * 0.6, 0.0, 1.0));
     col += barC * bar * (0.2 + 0.1 * shimmer + 0.25 * react + 1.1 * amp);
-    col += mix(A, B, wListen) * line(dr + 0.03, 0.0, aa) * 0.22;
+    float vShow = uVoice.y;
+    col += mix(A, B, wListen) * line(dr + 0.03, 0.0, aa) * 0.22 * (1.0 - 0.7 * vShow * compact);
+    if (compact > 0.5 && vShow > 0.002) {
+      // The small orb's voice gauge, on the circle at the foot of the bars.
+      float vg = gauge(th + sturn * 0.03, 0.3, uVoice.x, aaT);
+      col += uVoiceColor * line(dr + 0.03, 0.012, aa) * vg * vShow * 0.9;
+    }
 
     if (compact < 0.5) {
       // Thinking: three chasers between the gyroscope and the bars.
@@ -410,7 +435,13 @@ void main() {
       float tbk = th + sturn * 0.03;
       float arcs = segs(tbk, 3.0, 0.24, aaT);
       float ad = rh - 2.34;
-      col += A * (line(ad, 0.022, aa) * 0.13 + line(abs(ad) - 0.022, 0.003, aa) * 0.8) * arcs;
+      col += A * (line(ad, 0.022, aa) * 0.13 + line(abs(ad) - 0.022, 0.003, aa) * 0.8) * arcs * (1.0 - 0.75 * vShow);
+      if (vShow > 0.002) {
+        // The voice gauge fills the arcs.
+        float vg = gauge(tbk, 0.24, uVoice.x, aaT);
+        col += uVoiceColor * (line(ad, 0.022, aa) * 0.55 + line(abs(ad) - 0.022, 0.003, aa) * 0.9) * vg * vShow;
+        col += uVoiceColor * (arcs - vg) * line(abs(ad) - 0.022, 0.003, aa) * 0.25 * vShow;
+      }
       col += A * line(ad, 0.0015, aa) * (1.0 - arcs) * 0.2;
       // Cardinal marks.
       col += hot * segs(th + 0.004, 4.0, 0.008, aaT) * line(rh - 2.43, 0.022, aa) * 0.6;

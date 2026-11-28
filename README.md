@@ -75,6 +75,10 @@ See [Build and run](#build-and-run) for development, the login service and the r
   ignores the rest; the orb turns blue meanwhile. Always, or **by voice**: it learns your voice on the
   Mac (a local speaker-ID model, profile never leaves the Mac) and turns the mode on while someone
   else is talking, off again after a few quiet minutes.
+- **Confirm it's you** (optional): when you're alone with Minerva and it isn't sure the voice is
+  yours, it asks for Touch ID, the phone's fingerprint or a PIN before acting (the PIN is kept only as
+  a salted hash on the Mac), and learns your voice from it. The orb's three outer arcs show, for a few
+  seconds after each phrase, how sure it is that it was you.
 - **AI-controlled display**: the brain shows cards, tables, stats, forms, video, or HTML pages it writes
   itself (games, simulations, custom charts), rendered from a fixed themed catalog
   ([A2UI](https://a2ui.org) via Flutter GenUI). Every item gets a number, so "the second one" works by

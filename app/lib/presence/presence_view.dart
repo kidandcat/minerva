@@ -29,6 +29,13 @@ const Color kPresenceWakeAccent = Color(0xFF3D7BFF);
 /// What the second accent fades to while wake word mode is on.
 const Color kPresenceWakeAccent2 = Color(0xFF6FA8FF);
 
+/// The voice gauge (the HUD's bracket arcs after an utterance): the owner's voice in the second
+/// accent, the user's side of the palette; unsure in a pale lilac; another voice in the muted
+/// orange, apart from the red of the muted mic.
+const Color kPresenceVoiceOwner = kPresenceAccent2;
+const Color kPresenceVoiceUnsure = Color(0xFFE2D6FF);
+const Color kPresenceVoiceForeign = kPresenceMutedAccent2;
+
 /// Colour of the running background workers: amber, apart from both accents
 /// and the muted reds, so a worker never reads as one of the idle comets.
 /// shaders/presence.frag has it as WORK.
@@ -110,6 +117,19 @@ class PresenceFrame extends ChangeNotifier {
   /// Per worker ring, the same two vectors as [ringBasis], turned so the
   /// worker's satellite sits at `-u`.
   final Float64List workerBasis = Float64List(workerRings * 6);
+
+  /// The voice gauge: how far the bracket arcs are filled (0..1, a third per arc, rising from 0
+  /// after each utterance), how visible it is (0..1, eased) and its colour.
+  double voice = 0;
+  double voiceShow = 0;
+  Color voiceColor = kPresenceVoiceUnsure;
+
+  /// The gauge's colour for [confidence] (see [PresenceSignal.voiceConfidence]).
+  static Color voiceColorFor(double confidence) => confidence >= 2 / 3
+      ? kPresenceVoiceOwner
+      : confidence >= 1 / 3
+          ? kPresenceVoiceUnsure
+          : kPresenceVoiceForeign;
 
   /// Per worker ring, the inverse projection, as [ringInverse].
   final Float64List workerInverse = Float64List(workerRings * 4);
@@ -333,6 +353,13 @@ class _PresenceViewState extends State<PresenceView> {
   // shell); one that ended widens by this fraction as it fades.
   static const double _workBirthScale = 0.72;
   static const double _workEndSpread = 0.12;
+  // The voice gauge stays this long after an utterance, its arcs filling in
+  // _voiceFillTau and the whole of it coming and going in _voiceInTau and
+  // _voiceOutTau.
+  static const double _voiceHold = 6.0;
+  static const double _voiceFillTau = 0.35;
+  static const double _voiceInTau = 0.12;
+  static const double _voiceOutTau = 0.6;
 
   // The timer that asks for the next frame fires this long before the frame
   // is due, so the request lands before that display refresh, not after it.
@@ -354,6 +381,11 @@ class _PresenceViewState extends State<PresenceView> {
   // The signal's per-ring count of ended workers, as last seen.
   final List<int> _workerEnds = List.filled(PresenceFrame.workerRings, 0);
 
+  // The signal's count of judged utterances, as last seen, and how long ago
+  // the last one was (seconds; past the hold, nothing is shown).
+  int _voiceSeq = 0;
+  double _voiceAge = double.infinity;
+
   @override
   void initState() {
     super.initState();
@@ -366,6 +398,7 @@ class _PresenceViewState extends State<PresenceView> {
       _frame.work[i] = widget.signal.workerOn(i) ? 1 : 0;
       _workerEnds[i] = widget.signal.workerEnds(i);
     }
+    _voiceSeq = widget.signal.voiceSeq;
     _frame.advance(0, 0);
     _load();
   }
@@ -512,6 +545,30 @@ class _PresenceViewState extends State<PresenceView> {
       settling = settling || _frame.work[i] != on || _frame.done[i] > 0;
     }
 
+    // The voice gauge: shown again after each utterance, filling from empty.
+    if (signal.voiceSeq != _voiceSeq) {
+      _voiceSeq = signal.voiceSeq;
+      _voiceAge = 0;
+      _frame
+        ..voice = 0
+        ..voiceColor = PresenceFrame.voiceColorFor(signal.voiceConfidence);
+    } else {
+      _voiceAge += dt;
+    }
+    final showing = _voiceAge < _voiceHold;
+    final showTarget = showing ? 1.0 : 0.0;
+    _frame.voiceShow += (showTarget - _frame.voiceShow) *
+        (1 - math.exp(-dt / (showing ? _voiceInTau : _voiceOutTau)));
+    if ((_frame.voiceShow - showTarget).abs() < 1e-3) _frame.voiceShow = showTarget;
+    if (showing) {
+      final fill = signal.voiceConfidence;
+      _frame.voice += (fill - _frame.voice) * (1 - math.exp(-dt / _voiceFillTau));
+      if ((_frame.voice - fill).abs() < 1e-3) _frame.voice = fill;
+      settling = settling || _frame.voice != fill || _frame.voiceShow != 1;
+    } else {
+      settling = settling || _frame.voiceShow > 0;
+    }
+
     // Calm = settled in idle or listening, in silence. Anything else moves
     // fast enough to deserve the higher frame rate.
     _busy =
@@ -572,7 +629,7 @@ class _ShaderPainter extends CustomPainter {
   }) : super(repaint: frame);
 
   /// Number of float uniforms in shaders/presence.frag.
-  static const int floatCount = 154;
+  static const int floatCount = 159;
 
   final PresenceFrame frame;
   final ui.FragmentShader shader;
@@ -653,6 +710,12 @@ class _ShaderPainter extends CustomPainter {
       put(PresenceFrame.workerRadius(r, compact: compact) * frame.workerScale[r]);
       put(PresenceFrame.workerDirection(r));
     }
+    put(frame.voice);
+    put(frame.voiceShow);
+    final vc = frame.voiceColor;
+    put(vc.r);
+    put(vc.g);
+    put(vc.b);
     assert(i == floatCount);
     canvas.drawRect(rect, _paint..shader = shader);
   }

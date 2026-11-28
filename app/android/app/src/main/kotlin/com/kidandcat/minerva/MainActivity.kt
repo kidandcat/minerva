@@ -15,9 +15,10 @@ import io.flutter.plugin.common.MethodChannel
  * gives Flutter the phone's echo-cancelled mic and its speaker ([VoiceAudio], channel
  * minerva/audio, the same contract as the macOS engine) and the pairing links it is opened
  * with (channel minerva/link), tells it when it was opened as the phone's assistant
- * (channel minerva/assist, see [AssistService]), and runs the brain's phone tools (channel
- * minerva/phone, see [PhoneControl]). Minerva shows only in its own app: nothing draws over
- * other apps. While the audio runs, [LinkService] keeps it going behind other apps.
+ * (channel minerva/assist, see [AssistService]), runs the brain's phone tools (channel
+ * minerva/phone, see [PhoneControl]) and checks the owner's fingerprint ([Biometrics], channel
+ * minerva/auth). Minerva shows only in its own app: nothing draws over other apps. While the
+ * audio runs, [LinkService] keeps it going behind other apps.
  */
 class MainActivity : FlutterActivity() {
     private var audio: VoiceAudio? = null
@@ -64,6 +65,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         MethodChannel(messenger, "minerva/phone").setMethodCallHandler(PhoneControl(this))
+        MethodChannel(messenger, "minerva/auth").setMethodCallHandler(Biometrics(this))
         MethodChannel(messenger, "minerva/webview").setMethodCallHandler { call, result ->
             if (call.method == "snapshot") {
                 PageSnapshots.capture(this) { pages -> result.success(pages) }

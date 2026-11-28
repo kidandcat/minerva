@@ -42,6 +42,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var audio: VoiceAudio?
   private var computer: ComputerControl?
   private var camera: CameraCapture?
+  private var biometrics: Biometrics?
   private var channel: FlutterMethodChannel?
   private let muteKey = MuteKey()
   private let output = OutputVolume()
@@ -83,6 +84,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     audio = VoiceAudio(messenger: engine.binaryMessenger)
     computer = ComputerControl(messenger: engine.binaryMessenger)
     camera = CameraCapture(messenger: engine.binaryMessenger)
+    biometrics = Biometrics(messenger: engine.binaryMessenger)
     let pages = FlutterMethodChannel(name: "minerva/webview", binaryMessenger: engine.binaryMessenger)
     pages.setMethodCallHandler { [weak flutterViewController] call, result in
       guard let controller = flutterViewController else {

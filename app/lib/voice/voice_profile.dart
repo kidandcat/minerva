@@ -42,6 +42,10 @@ class VoiceProfile {
   /// Utterances learned from so far.
   int get samples => _count;
 
+  /// The score of the last utterance [hear] judged, or null when it could not judge it (not
+  /// [ready], too short, no embedding).
+  double? lastScore;
+
   /// Enrolled: it can tell the owner from others.
   bool get ready => _count >= enrollSamples && _mean != null;
 
@@ -74,6 +78,7 @@ class VoiceProfile {
   /// Judges an utterance ([embedding] of [seconds] of speech) and learns from it while enrolling
   /// or when it clearly is the owner. Unsure while not [ready].
   VoiceMatch hear(Float32List embedding, double seconds) {
+    lastScore = null;
     if (seconds < minSeconds || embedding.isEmpty) return VoiceMatch.unsure;
     final e = _unit(embedding);
     final mean = _mean;
@@ -82,12 +87,38 @@ class VoiceProfile {
       if (seconds >= learnSeconds && (mean == null || score(mean, e) >= enrollScore)) _learn(e);
       return VoiceMatch.unsure;
     }
-    final s = score(mean!, e);
+    final s = lastScore = score(mean!, e);
     if (s < foreignScore) return VoiceMatch.foreign;
     if (s < learnScore) return VoiceMatch.unsure;
     if (seconds >= learnSeconds) _learn(e);
     return VoiceMatch.owner;
   }
+
+  /// Learns from an utterance [hear] did not take as the owner's (unsure or foreign) but the owner
+  /// confirmed was theirs (Touch ID, the phone's fingerprint or the PIN), so the profile follows
+  /// their voice where it drifted (a cold, another room, the phone's mic). Only once [ready]: while
+  /// enrolling, [hear] already learns from every long utterance.
+  void confirmed(Float32List embedding, double seconds) {
+    final mean = _mean;
+    if (!ready || seconds < learnSeconds || embedding.isEmpty || mean!.length != embedding.length) return;
+    final e = _unit(embedding);
+    if (score(mean, e) >= learnScore) return; // [hear] learned it already
+    _learn(e);
+  }
+
+  /// [score] as how sure Minerva is that the voice is the owner's, 0..1, for the orb's gauge: a
+  /// third per verdict, so [foreignScore] is 1/3 and [learnScore] 2/3 (from [confidentScore] on,
+  /// all of it; from [hopelessScore] down, none).
+  static double confidence(double score) {
+    if (score < foreignScore) {
+      return ((score - hopelessScore) / (foreignScore - hopelessScore)).clamp(0.0, 1.0) / 3;
+    }
+    if (score < learnScore) return (1 + (score - foreignScore) / (learnScore - foreignScore)) / 3;
+    return (2 + ((score - learnScore) / (confidentScore - learnScore)).clamp(0.0, 1.0)) / 3;
+  }
+
+  static const hopelessScore = 0.10;
+  static const confidentScore = 0.80;
 
   /// Cosine similarity of two unit vectors.
   static double score(Float32List a, Float32List b) {
