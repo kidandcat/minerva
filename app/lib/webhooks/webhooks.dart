@@ -8,17 +8,19 @@ import 'package:flutter/foundation.dart';
 import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import 'resend.dart';
+import 'signing.dart';
 
 /// A registered webhook: one sender (a service, a device, an automation) with its own secret key,
 /// the first path segment of its URL.
 class Webhook {
-  const Webhook({required this.name, this.description = '', required this.key, this.created});
+  const Webhook({required this.name, this.description = '', required this.key, this.created, this.signing});
 
   factory Webhook.fromJson(Map<String, dynamic> j) => Webhook(
         name: '${j['name'] ?? ''}',
         description: '${j['description'] ?? ''}',
         key: '${j['key'] ?? ''}',
         created: DateTime.tryParse('${j['created'] ?? ''}'),
+        signing: WebhookSigning.fromJson(j['signing']),
       );
 
   final String name;
@@ -26,11 +28,23 @@ class Webhook {
   final String key;
   final DateTime? created;
 
+  /// How its sender signs requests; unsigned ones are then dropped. Null: the key is the check.
+  final WebhookSigning? signing;
+
+  Webhook copyWith({String? description, String? key, WebhookSigning? signing, bool unsigned = false}) => Webhook(
+        name: name,
+        description: description ?? this.description,
+        key: key ?? this.key,
+        created: created,
+        signing: unsigned ? null : signing ?? this.signing,
+      );
+
   Map<String, dynamic> toJson() => {
         'name': name,
         if (description.isNotEmpty) 'description': description,
         'key': key,
         if (created != null) 'created': created!.toUtc().toIso8601String(),
+        if (signing != null) 'signing': signing!.toJson(),
       };
 }
 
@@ -59,7 +73,16 @@ class WebhookException implements Exception {
 /// as "default") and hands every request to [onWebhook], after [enrich] (e.g. [ResendInbound]
 /// fetching an email's body), in the order they came.
 class Webhooks extends ChangeNotifier {
-  Webhooks({required this.relay, required this.dir, required this.onWebhook, this.enrich});
+  Webhooks({
+    required this.relay,
+    required this.dir,
+    required this.onWebhook,
+    this.enrich,
+    this.secretOf,
+    SignatureCheck? signatures,
+    WebhookRateLimit? limit,
+  })  : signatures = signatures ?? SignatureCheck(),
+        limit = limit ?? WebhookRateLimit();
 
   /// The relay's URL (wss://minerva.kidandcat.com); webhook hosts are `<id>.<its host>`.
   final String relay;
@@ -74,6 +97,23 @@ class Webhooks extends ChangeNotifier {
   /// the extra.
   final Future<void> Function(Map<String, dynamic> event)? enrich;
   Future<void> _deliveries = Future.value();
+
+  /// A vault value by reference (`name.field`), for signing secrets; null when missing.
+  final String? Function(String ref)? secretOf;
+
+  final SignatureCheck signatures;
+  final WebhookRateLimit limit;
+
+  /// Webhooks are paused until then: requests stay in the inbox, counted ([pause]).
+  DateTime? pausedUntil;
+
+  /// Requests not handed to the brain, per webhook, until the next summary: held (rate limit,
+  /// pause) and rejected (signature), with the last reason.
+  final _held = <String, ({int held, int rejected, String? why})>{};
+  Timer? _summary;
+
+  /// How long requests that were held or rejected wait before the brain gets one line about them.
+  static const summaryDelay = Duration(minutes: 2);
 
   /// This Mac's webhook host (`https://<id>.<relay host>/`), once the helper said it. A webhook's
   /// URL is this plus its key, see [urlOf].
@@ -93,6 +133,9 @@ class Webhooks extends ChangeNotifier {
 
   /// The URL of [h], or null while the helper has not said this Mac's host.
   String? urlOf(Webhook h) => url == null ? null : '$url${h.key}/';
+
+  /// [urlOf] with most of the key hidden, for lists.
+  String? maskedUrlOf(Webhook h) => url == null ? null : '$url${h.key.substring(0, h.key.length.clamp(0, 4))}…/';
 
   /// The tunnel to the relay is up.
   bool online = false;
@@ -158,6 +201,10 @@ class Webhooks extends ChangeNotifier {
     }
   }
 
+  /// Done when the requests received so far were delivered or dropped.
+  @visibleForTesting
+  Future<void> get settled => _deliveries;
+
   /// A line from the helper, as if it had written it.
   @visibleForTesting
   void receiveLine(String line) => _onLine(line);
@@ -188,22 +235,85 @@ class Webhooks extends ChangeNotifier {
         final h = this['${ev['webhook'] ?? ''}'];
         debugPrint('webhook ${ev['webhook']}: ${ev['method']} ${ev['path']} (${ev['size']} B)');
         if (h != null && h.description.isNotEmpty) ev['description'] = h.description;
-        _deliver(ev);
+        _deliver(ev, h);
     }
     notifyListeners();
   }
 
-  void _deliver(Map<String, dynamic> ev) {
-    final enrich = this.enrich;
-    if (enrich == null) return onWebhook(ev);
+  /// How [h]'s requests are signed: its own setting, else Resend's (Svix) once the vault has
+  /// `resend.signing_secret`.
+  WebhookSigning? signingOf(Webhook h) {
+    if (h.signing != null) return h.signing;
+    const resend = '${ResendInbound.vaultName}.signing_secret';
+    if (h.name == ResendInbound.vaultName && secretOf?.call(resend) != null) {
+      return const WebhookSigning(scheme: 'svix', secret: resend);
+    }
+    return null;
+  }
+
+  /// Why [ev] must be dropped (its signature), or null.
+  Future<String?> _reject(Map<String, dynamic> ev, Webhook? h) async {
+    if (h == null) return null;
+    final signing = signingOf(h);
+    if (signing == null) return null;
+    final secret = secretOf?.call(signing.secret);
+    if (secret == null) return 'the vault has no ${signing.secret} (its signing secret)';
+    return signatures.verify(ev, signing, secret);
+  }
+
+  void _deliver(Map<String, dynamic> ev, Webhook? h) {
+    final name = '${ev['webhook'] ?? '?'}';
     _deliveries = _deliveries.then((_) async {
+      final why = await _reject(ev, h);
+      if (why != null) {
+        debugPrint('webhook $name: rejected: $why');
+        return _count(name, rejected: why);
+      }
+      final until = pausedUntil;
+      if (until != null && DateTime.now().isBefore(until)) return _count(name, held: true);
+      if (!limit.take(name)) {
+        debugPrint('webhook $name: over the rate limit, kept in the inbox');
+        return _count(name, held: true);
+      }
       try {
-        await enrich(ev);
+        await enrich?.call(ev);
       } catch (e) {
-        debugPrint('webhook ${ev['webhook']}: enrich failed: $e');
+        debugPrint('webhook $name: enrich failed: $e');
       }
       onWebhook(ev);
     });
+  }
+
+  void _count(String name, {bool held = false, String? rejected}) {
+    final c = _held[name] ?? (held: 0, rejected: 0, why: null);
+    _held[name] = (held: c.held + (held ? 1 : 0), rejected: c.rejected + (rejected == null ? 0 : 1), why: rejected ?? c.why);
+    _summary ??= Timer(summaryDelay, flushHeld);
+  }
+
+  /// Tells the brain, one line per webhook, about the requests it did not get.
+  @visibleForTesting
+  void flushHeld() {
+    _summary?.cancel();
+    _summary = null;
+    final until = pausedUntil;
+    if (until != null && DateTime.now().isBefore(until)) {
+      // Still paused: told when it ends.
+      _summary = Timer(until.difference(DateTime.now()), flushHeld);
+      return;
+    }
+    final all = Map.of(_held);
+    _held.clear();
+    for (final e in all.entries) {
+      onWebhook({'t': 'webhook', 'webhook': e.key, 'held': e.value.held, 'rejected': e.value.rejected, 'why': e.value.why});
+    }
+  }
+
+  /// Pauses webhooks for [d] (zero resumes them): their requests stay in the inbox, and the brain
+  /// gets one line about them when the pause ends.
+  void pause(Duration d) {
+    pausedUntil = d > Duration.zero ? DateTime.now().add(d) : null;
+    if (pausedUntil == null && _held.isNotEmpty) flushHeld();
+    notifyListeners();
   }
 
   /// Reads the registry. A broken file leaves no webhooks (the helper then rejects everything
@@ -225,13 +335,13 @@ class Webhooks extends ChangeNotifier {
   }
 
   /// Registers a new webhook named [name] with a fresh random key.
-  Future<Webhook> create(String name, {String description = ''}) async {
+  Future<Webhook> create(String name, {String description = '', WebhookSigning? signing}) async {
     name = normalizeName(name);
     if (!validName(name)) throw WebhookException('invalid name "$name" (use a slug like github, up to 40 chars)');
     // Before the helper is ready the registry may still be waiting for its migration.
     if (url == null) throw WebhookException('webhooks are not running: $status');
     if (_hooks.containsKey(name)) throw WebhookException('a webhook named "$name" already exists');
-    final h = Webhook(name: name, description: description.trim(), key: newKey(), created: DateTime.now());
+    final h = Webhook(name: name, description: description.trim(), key: newKey(), created: DateTime.now(), signing: signing);
     _hooks[name] = h;
     try {
       await _save();
@@ -245,10 +355,21 @@ class Webhooks extends ChangeNotifier {
 
   /// Replaces the description of [name] (who sends to it and what to do with its requests), keeping
   /// its key. Null if there is no such webhook.
-  Future<Webhook?> update(String name, {required String description}) async {
+  Future<Webhook?> update(String name, {String? description, WebhookSigning? signing, bool unsigned = false}) async {
     final old = _hooks[normalizeName(name)];
     if (old == null) return null;
-    final h = Webhook(name: old.name, description: description.trim(), key: old.key, created: old.created);
+    final h = old.copyWith(description: description?.trim(), signing: signing, unsigned: unsigned);
+    return _replace(old, h);
+  }
+
+  /// Gives [name] a new key: its old URL stops working at once. Null if there is no such webhook.
+  Future<Webhook?> rotate(String name) async {
+    final old = _hooks[normalizeName(name)];
+    if (old == null) return null;
+    return _replace(old, old.copyWith(key: newKey()));
+  }
+
+  Future<Webhook> _replace(Webhook old, Webhook h) async {
     _hooks[h.name] = h;
     try {
       await _save();
@@ -309,17 +430,29 @@ class Webhooks extends ChangeNotifier {
     return 'Webhooks: services can call this Mac over the internet through webhooks. Each webhook is '
         'named and has its own secret URL. When the user wants to add or connect a webhook, create a '
         'new one for that sender with webhook_create and use the URL it returns; never hand out or '
-        'reuse another webhook\'s URL. webhook_list shows them, webhook_update changes what one is for, '
-        'webhook_delete revokes one. A message that starts with "[webhook <name>]" is a request to that '
+        'reuse another webhook\'s URL. webhook_list shows them, webhook_update changes what one is for or '
+        'how its sender signs (set it whenever the sender signs: then forged and replayed requests are '
+        'dropped), webhook_rotate gives one a new URL, webhook_pause holds them for a while, '
+        'webhook_delete revokes one. Requests over a rate limit wait in the inbox and are summed up in one line. A message that starts with "[webhook <name>]" is a request to that '
         'webhook: handle it by what that webhook is for (its "Webhook for" line). Resend inbound emails come '
         'with the full message already fetched; that needs a full access Resend API key in the vault as '
-        '${ResendInbound.vaultName}.${ResendInbound.vaultField}.';
+        '${ResendInbound.vaultName}.${ResendInbound.vaultField}, and with its signing secret (whsec_…) as '
+        '${ResendInbound.vaultName}.signing_secret the Resend webhook only takes requests Resend signed.';
   }
 
   /// The message the brain gets for a webhook: the request, cut short, and where the full one is.
   /// For a Resend email fetched by [ResendInbound] the email replaces the request's headers and body.
   static String describe(Map<String, dynamic> ev, {int maxBody = 6000}) {
     final b = StringBuffer();
+    if (ev.containsKey('held')) {
+      // A summary of what was not handed over ([flushHeld]): no third-party text in it.
+      final held = ev['held'] as int? ?? 0, rejected = ev['rejected'] as int? ?? 0;
+      b.write('[webhook ${ev['webhook'] ?? '?'}]');
+      if (held > 0) b.write(' $held more request${held == 1 ? ' was' : 's were'} kept in the inbox, not shown (rate limit or pause).');
+      if (rejected > 0) b.write(' $rejected request${rejected == 1 ? ' was' : 's were'} rejected: ${ev['why']}.');
+      b.write(' Tell the user briefly; nothing else to do unless they ask (the inbox has them).');
+      return b.toString();
+    }
     final remote = '${ev['remote'] ?? ''}';
     b.writeln('[webhook ${ev['webhook'] ?? '?'}] a request from the internet${remote.isEmpty ? '' : ' (from $remote)'}');
     final about = '${ev['description'] ?? ''}';

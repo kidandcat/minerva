@@ -486,7 +486,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
             relay: _relay,
             dir: '${store.dir}/webhooks',
             onWebhook: (ev) => notify(Webhooks.describe(ev)),
-            enrich: resend.enrich)
+            enrich: resend.enrich,
+            secretOf: (ref) {
+              final dot = ref.indexOf('.');
+              return dot < 0 ? null : vault.value(ref.substring(0, dot), ref.substring(dot + 1));
+            })
           ..addListener(notifyListeners);
       }
       if (Platform.environment['MINERVA_NO_TELEGRAM'] == null) {
@@ -1708,7 +1712,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
         'create_routine' || 'list_routines' || 'update_routine' || 'delete_routine' || 'log_routine_run' =>
           l.activityScheduling,
-        'webhook_create' || 'webhook_list' || 'webhook_update' || 'webhook_delete' => l.activityWebhooks,
+        'webhook_create' || 'webhook_list' || 'webhook_update' || 'webhook_rotate' || 'webhook_pause' || 'webhook_delete' => l.activityWebhooks,
         'telegram_send_file' => l.activitySendingFile,
         'camera' => l.activityTakingPhoto,
         'run_command' => l.activityRunningCommand,
