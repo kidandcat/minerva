@@ -290,6 +290,13 @@ Tools in this session:
     _notify('session/cancel', {'sessionId': sessionId});
   }
 
+  /// Antigravity says neither how full the context is nor has a way to compact it on request.
+  @override
+  ContextUse? get contextUse => null;
+
+  @override
+  bool compact() => false;
+
   @override
   void dispose() {
     final p = _proc;

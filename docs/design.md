@@ -101,6 +101,16 @@ Checked locally with Claude Code **2.1.302**.
   conversation survives restarts. `--autocompact 100k` keeps the context small (faster first voice); the
   full history stays searchable in Minerva's own store (§3.6). Each user message is prefixed with the
   local date and time.
+- **Compaction in the quiet times.** Claude Code's own compaction waits for the context to fill and runs
+  inside a turn, while the user waits. So after 5 minutes with no activity (no user message, no turn
+  running or voice playing, no worker report, routine, webhook or Telegram message waiting) and the
+  context over 50% of its window (the model's `contextWindow`, capped at the `--autocompact` size: 100k for
+  the conversation), Minerva sends Claude Code `/compact` (`IdleCompaction`, `lib/brain/idle_compaction.dart`).
+  The context is the latest main model call's tokens (input, cache reads and writes, output). It is not
+  tried again until there is new activity; a message sent meanwhile cancels it (interrupt) and goes right
+  after it, so it never delays a turn. Logged in `~/Library/Logs/Minerva.log` (`brain: compacting…`,
+  `brain: conversation compacted (a → b tokens)` or why not). Store keys `idle_compact_percent` (0: off) and
+  `idle_compact_minutes` change it. Claude only: Antigravity and Codex keep compacting on their own.
 
 ### 3.1.1 Brain: Google Antigravity
 

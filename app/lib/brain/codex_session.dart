@@ -367,6 +367,13 @@ Tools in this session:
     );
   }
 
+  /// Not used for Codex yet (it compacts on its own as the context fills).
+  @override
+  ContextUse? get contextUse => null;
+
+  @override
+  bool compact() => false;
+
   @override
   void dispose() {
     final p = _proc;

@@ -10,7 +10,8 @@ import 'models.dart';
 /// A long-lived headless Claude Code process (stream-json in/out), kept warm between turns.
 ///
 /// The conversation is saved by Claude Code under [sessionId] and resumed on the next start, so
-/// it survives restarts; Claude Code compacts it on its own when it reaches [autocompact] tokens.
+/// it survives restarts; Claude Code compacts it on its own when it reaches [autocompact] tokens,
+/// and on request between turns ([compact]).
 class ClaudeSession implements BrainSession {
   ClaudeSession({
     required this.model,
@@ -80,6 +81,24 @@ class ClaudeSession implements BrainSession {
   final _toolJson = <int, StringBuffer>{};
   final _log = StringBuffer();
 
+  /// A compaction asked for with [compact] is running; [_held]: messages sent meanwhile, written
+  /// once it has been canceled. What it said so far: why it failed and the tokens before and after.
+  bool _compacting = false;
+  final _held = <String>[];
+  String? _compactError;
+  int? _compactBefore;
+  int? _compactAfter;
+
+  /// The context at the latest model call (tokens and model) and the window from a turn's result.
+  int? _contextTokens;
+  String? _contextModel;
+  int? _contextWindow;
+
+  /// Tests only: takes what would go to Claude Code's stdin, as if its process were running.
+  void Function(Map<String, Object?> msg)? debugWrite;
+
+  bool get _attached => _proc != null || debugWrite != null;
+
   @override
   String get stderrTail => _log.toString();
 
@@ -123,7 +142,7 @@ class ClaudeSession implements BrainSession {
     final p = await Process.start(claude, args, workingDirectory: workDir, environment: env,
         includeParentEnvironment: false);
     _proc = p;
-    p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
+    p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(onLine);
     p.stderr.transform(utf8.decoder).listen((s) {
       _log.write(s);
       if (_log.length > 4000) {
@@ -136,6 +155,13 @@ class ClaudeSession implements BrainSession {
     unawaited(p.exitCode.then((code) {
       if (_proc != p) return;
       _proc = null;
+      if (_compacting) {
+        // Held messages: the one in flight is sent again below.
+        _held.clear();
+        _restartPending = false; // the next start takes the new settings anyway
+        _compactError = 'claude exited ($code)';
+        _compactionEnded();
+      }
       if (!busy) return;
       final pending = _inFlight;
       if (pending != null && !_retried && !_discard) {
@@ -172,7 +198,7 @@ class ClaudeSession implements BrainSession {
     this.effort = effort;
     this.fast = fast;
     if (_proc == null && _starting == null) return;
-    if (busy) {
+    if (busy || _compacting) {
       _restartPending = true;
     } else {
       _restart();
@@ -193,7 +219,7 @@ class ClaudeSession implements BrainSession {
   @override
   Future<void> send(String text) async {
     if (_starting != null) await _starting;
-    if (_proc == null) await start();
+    if (!_attached) await start();
     // An interrupted turn closes within a few ms; wait for it so turns don't overlap.
     for (var i = 0; i < 100 && busy; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -201,26 +227,82 @@ class ClaudeSession implements BrainSession {
     busy = true;
     _discard = false;
     _inFlight = text;
-    _write({
-      'type': 'user',
-      'message': {
-        'role': 'user',
-        'content': [
-          {'type': 'text', 'text': text},
-        ],
-      },
-    });
+    if (_compacting) {
+      // A turn does not wait for a compaction: it is canceled (back in a moment) and the
+      // message goes right after it.
+      if (_held.isEmpty) _interrupt();
+      _held.add(text);
+      return;
+    }
+    _writeUser(text);
   }
+
+  void _writeUser(String text) => _write({
+    'type': 'user',
+    'message': {
+      'role': 'user',
+      'content': [
+        {'type': 'text', 'text': text},
+      ],
+    },
+  });
 
   @override
   void interrupt() {
-    if (!busy || _proc == null) return;
+    if (!busy || !_attached) return;
+    if (_held.isNotEmpty) {
+      // Not sent yet (the canceled compaction is still ending): it is dropped.
+      _held.clear();
+      busy = false;
+      _inFlight = null;
+      _retried = false;
+      _events.add(TurnDone(interrupted: true));
+      return;
+    }
     _discard = true;
-    _write({
-      'type': 'control_request',
-      'request_id': 'int-${DateTime.now().microsecondsSinceEpoch}',
-      'request': {'subtype': 'interrupt'},
-    });
+    _interrupt();
+  }
+
+  void _interrupt() => _write({
+    'type': 'control_request',
+    'request_id': 'int-${DateTime.now().microsecondsSinceEpoch}',
+    'request': {'subtype': 'interrupt'},
+  });
+
+  @override
+  ContextUse? get contextUse {
+    final tokens = _contextTokens;
+    final window = _contextWindow;
+    if (tokens == null || window == null) return null;
+    // Claude Code compacts on its own at [autocompact]: that is the window it really has.
+    final limit = autocompactTokens(autocompact);
+    return ContextUse(tokens, limit == null ? window : min(window, limit));
+  }
+
+  /// Sends Claude Code's `/compact` (it answers it itself, with a `result` of its own).
+  @override
+  bool compact() {
+    if (busy || _compacting || _starting != null || !_attached) return false;
+    _compacting = true;
+    _compactError = null;
+    _compactBefore = null;
+    _compactAfter = null;
+    _writeUser('/compact');
+    return true;
+  }
+
+  void _compactionEnded() {
+    _compacting = false;
+    final ok = _compactError == null && _compactAfter != null;
+    _events.add(Compacted(
+        ok: ok, before: _compactBefore, after: _compactAfter, error: ok ? null : _compactError ?? 'not compacted'));
+    if (_held.isNotEmpty) {
+      final held = [..._held];
+      _held.clear();
+      held.forEach(_writeUser);
+    } else if (_restartPending) {
+      _restart();
+    }
   }
 
   @override
@@ -229,9 +311,14 @@ class ClaudeSession implements BrainSession {
     _proc = null;
   }
 
-  void _write(Map<String, Object?> msg) => _proc?.stdin.writeln(jsonEncode(msg));
+  void _write(Map<String, Object?> msg) {
+    final w = debugWrite;
+    if (w != null) return w(msg);
+    _proc?.stdin.writeln(jsonEncode(msg));
+  }
 
-  void _onLine(String line) {
+  /// A line of Claude Code's stream-json output (public for tests: a turn's lines without a process).
+  void onLine(String line) {
     Map<String, dynamic> ev;
     try {
       ev = jsonDecode(line) as Map<String, dynamic>;
@@ -241,6 +328,25 @@ class ClaudeSession implements BrainSession {
     switch (ev['type']) {
       case 'system' when ev['subtype'] == 'status':
         _events.add(Compacting(ev['status'] == 'compacting'));
+        if (_compacting && ev['compact_result'] != null) {
+          _compactError = ev['compact_result'] == 'success' ? null : '${ev['compact_error'] ?? ev['compact_result']}';
+        }
+      case 'system' when ev['subtype'] == 'compact_boundary':
+        final meta = ev['compact_metadata'];
+        if (_compacting && meta is Map) {
+          _compactBefore = (meta['pre_tokens'] as num?)?.toInt();
+          _compactAfter = (meta['post_tokens'] as num?)?.toInt();
+        }
+        // Known again at the next model call.
+        _contextTokens = null;
+      case 'assistant' when ev['parent_tool_use_id'] == null:
+        final message = ev['message'];
+        if (message is! Map || message['model'] == '<synthetic>' || message['usage'] is! Map) return;
+        final tokens = contextTokens(message['usage'] as Map);
+        if (tokens > 0) {
+          _contextTokens = tokens;
+          _contextModel = message['model'] as String?;
+        }
       case 'user' when replayUserMessages && _hasText(ev):
         _events.add(MessageTaken());
       case 'stream_event':
@@ -273,7 +379,11 @@ class ClaudeSession implements BrainSession {
         _limitResets = info['status'] == 'rejected'
             ? (resets is num ? DateTime.fromMillisecondsSinceEpoch(resets.toInt() * 1000) : DateTime(0))
             : null;
+      case 'result' when _compacting && ev['local_command'] == 'compact':
+        _compactionEnded();
       case 'result':
+        final window = contextWindowOf(ev['modelUsage'], _contextModel);
+        if (window != null) _contextWindow = window;
         busy = false;
         _inFlight = null;
         _retried = false;
@@ -304,6 +414,36 @@ class ClaudeSession implements BrainSession {
           _events.add(Described(info, catalog: ModelCatalog.fromInfo(info)));
         }
     }
+  }
+
+  /// The context a model call had: its input (new, cached and written to the cache) and output.
+  static int contextTokens(Map usage) => [
+    'input_tokens',
+    'cache_creation_input_tokens',
+    'cache_read_input_tokens',
+    'output_tokens',
+  ].fold(0, (sum, k) => sum + ((usage[k] as num?)?.toInt() ?? 0));
+
+  /// The context window of [model] in a result's `modelUsage` (else the largest there), or null.
+  static int? contextWindowOf(Object? modelUsage, String? model) {
+    if (modelUsage is! Map) return null;
+    int? windowOf(Object? u) => u is Map && u['contextWindow'] is num ? (u['contextWindow'] as num).toInt() : null;
+    final own = windowOf(modelUsage[model]);
+    if (own != null) return own;
+    final all = modelUsage.values.map(windowOf).whereType<int>();
+    return all.isEmpty ? null : all.reduce(max);
+  }
+
+  /// `100k` → 100000, `1M` → 1000000; null for `auto` (the model's own window).
+  static int? autocompactTokens(String s) {
+    final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*$').firstMatch(s);
+    if (m == null) return null;
+    final unit = switch (m[2]!.toLowerCase()) {
+      'k' => 1000,
+      'm' => 1000000,
+      _ => 1,
+    };
+    return (double.parse(m[1]!) * unit).round();
   }
 
   /// Whether Claude Code has a saved transcript for [id] (any project directory).

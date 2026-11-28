@@ -37,6 +37,30 @@ class Compacting extends BrainEvent {
   final bool active;
 }
 
+/// A compaction asked for with [BrainSession.compact] ended: [ok] when the conversation was
+/// summarized ([before] and [after]: its tokens, when the agent says), else [error] says why
+/// (canceled for a message, nothing to compact, the API failed…).
+class Compacted extends BrainEvent {
+  Compacted({required this.ok, this.before, this.after, this.error});
+  final bool ok;
+  final int? before;
+  final int? after;
+  final String? error;
+}
+
+/// How full the conversation's context is: [tokens] at the latest model call, of [window] (the
+/// model's window, or less when the agent compacts on its own before it fills).
+class ContextUse {
+  const ContextUse(this.tokens, this.window);
+  final int tokens;
+  final int window;
+
+  double get fraction => window <= 0 ? 0 : tokens / window;
+
+  @override
+  String toString() => '${(fraction * 100).round()}% (${tokens ~/ 1000}k of ${window ~/ 1000}k tokens)';
+}
+
 /// The brain took a message sent with [BrainSession.send] into the conversation, either as a new
 /// turn or attached to the turn in progress (only with `replayUserMessages`).
 class MessageTaken extends BrainEvent {}
@@ -159,6 +183,15 @@ abstract interface class BrainSession {
 
   /// Stops the turn in progress (its [TurnDone] comes with `interrupted`).
   void interrupt();
+
+  /// How full the context was at the latest turn, or null when not known (no turn since the
+  /// start or the last compaction, or the agent does not say).
+  ContextUse? get contextUse;
+
+  /// Starts compacting the conversation between turns: false when it can't (a turn or another
+  /// compaction is running, or the agent has no way). It ends with [Compacted]; a message sent
+  /// meanwhile cancels it and goes right after, so it never delays a turn for long.
+  bool compact();
 
   /// Switches the model, effort or fast mode, keeping the conversation.
   void reconfigure({required String model, required String? effort, required bool fast});

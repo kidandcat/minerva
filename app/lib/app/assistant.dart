@@ -13,6 +13,7 @@ import '../brain/antigravity_session.dart';
 import '../brain/brain_session.dart';
 import '../brain/codex_session.dart';
 import '../brain/fallback.dart';
+import '../brain/idle_compaction.dart';
 import '../brain/models.dart';
 import '../brain/system_prompt.dart';
 import '../camera/camera_tools.dart';
@@ -212,6 +213,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   final _telegramText = StringBuffer();
   Timer? _typingTimer;
   Timer? _noticeTimer;
+
+  /// Compacts the conversation after a while with nothing going on, before its context fills.
+  IdleCompaction? _idleCompaction;
   bool _userSpeaking = false;
 
   /// What the brain has said in the current turn (saved to the history when it ends).
@@ -514,6 +518,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       routines.start();
       telegram?.start();
       _noticeTimer = Timer.periodic(const Duration(seconds: 2), (_) => _drainNotices());
+      _idleCompaction = IdleCompaction(
+        settings: () => IdleCompactionSettings.from(
+            percent: store.get(IdleCompactionSettings.percentKey), minutes: store.get(IdleCompactionSettings.minutesKey)),
+        contextUse: () => _brain.contextUse,
+        quiet: () => !busy && !_userSpeaking && _notices.isEmpty && _telegramInbox.isEmpty,
+        compact: () => _brain.compact(),
+        log: debugPrint,
+      );
     } catch (e, st) {
       error = '$e';
       debugPrint('assistant start failed: $e\n$st');
@@ -1159,6 +1171,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final event = text.startsWith('[display]') || text.startsWith('[worker') || text.startsWith('[routine') ||
         text.startsWith('[webhook') || text.startsWith('[unmuted]');
     store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : text);
+    _idleCompaction?.activity();
     if (!notice) _lastOnTelegram = telegram;
     final p = phone;
     final where = Telegram.turnTag(
@@ -1278,9 +1291,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           notifyListeners();
         }
       case Compacting():
-        // Takes a few seconds once the context is full; say why the answer is late.
-        _setActivity(e.active ? strings.activityCompacting : strings.activityThinking);
+        // Takes a few seconds once the context is full; say why the answer is late. Not for a
+        // compaction between turns (see [IdleCompaction]): nobody is waiting for it.
+        if (_brain.busy) _setActivity(e.active ? strings.activityCompacting : strings.activityThinking);
+      case Compacted():
+        debugPrint(e.ok
+            ? 'brain: conversation compacted${e.before == null ? '' : ' (${e.before} → ${e.after} tokens)'}'
+            : 'brain: conversation not compacted: ${e.error}');
       case TurnDone():
+        _idleCompaction?.activity();
         if (_fallBack(e)) return;
         _logReply(interrupted: e.interrupted);
         // An interrupted Telegram turn was ended by _stopTurn (a new turn may have started since).
@@ -1319,6 +1338,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// when the user is away from the Mac ([Telegram.answersNotice]).
   void notify(String text) {
     _notices.add(text);
+    _idleCompaction?.activity();
     _drainNotices();
   }
 
@@ -1663,6 +1683,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       s.cancel();
     }
     _noticeTimer?.cancel();
+    _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _statusTimer?.cancel();
     _typingTimer?.cancel();

@@ -58,7 +58,7 @@ Future<void> main(List<String> args) async {
           print('[$ms ms] tool input ${e.name} ${e.partialJson}');
         case Described():
           print('[$ms ms] models: ${e.catalog?.version} ${[for (final m in e.catalog?.all ?? []) m.value]}');
-        case Compacting() || MessageTaken() || FastModeState():
+        case Compacting() || Compacted() || MessageTaken() || FastModeState():
           break;
         case TurnDone():
           print('\n[$ms ms] done interrupted=${e.interrupted} error=${e.error} result=${e.result.length} chars');
