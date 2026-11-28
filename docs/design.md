@@ -745,14 +745,20 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
     voice contour blooms around the shell; the bars turn violet.
   - *Muted*: both colors fade to red.
   - *Wake word mode active*: both colors fade to blue (muted wins over it).
+  - *Background workers*: each running worker gets an amber ring of its own around the shell, on top
+    of the three orbits, with a satellite travelling along it (up to eight; past that newer workers
+    wait for a ring). A new ring grows out of the shell; when its worker ends it flares, widens and
+    fades. The rings are spread (headings by the golden section of a half turn, tilts alternating
+    flat and steep) and precess together, so they stay spread. No worker, no ring.
 - **Compact orb** (corner of a view, the always-on-top orb, the phone remote): the same core with
   fewer, larger dots and only the spectrum bars of the HUD, so it reads at 96 to 180 px.
-- **Uniforms** (58 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
+- **Uniforms** (154 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
   painted square), `uPx`, `uLevel` (smoothed RMS, 0-1), `uBandsLo`/`uBandsHi` (8 spectrum bands),
   `uState` (idle / listening / thinking / speaking weights), `uAccent`, `uAccent2`, `uSpin`
   (rotation phase that runs faster while busy), `uActivity`, `uCompact`, and the orientation of
   every moving part, computed once per frame in Dart (`PresenceFrame.advance`): the shell's rotation
-  matrix and the inverse screen projection of each orbit and of the HUD plane.
+  matrix and the inverse screen projection of each orbit and of the HUD plane; and per worker ring
+  (`vec4` uniform arrays of eight) its projection, its satellite, how lit it is and its flare.
 - **Audio sources**:
   - *Speaking*: level and FFT of the TTS samples, computed in Dart from the PCM we hand to the native
     audio engine and aligned with the engine's playback position, so the animation follows the voice
