@@ -34,8 +34,12 @@ class McpTools extends ToolProvider {
         'streamable HTTP server). Secrets go as {{vault:name.field}} placeholders in env, headers, args or url '
         '(check vault_list; ask with vault_request when missing): Minerva fills them in when it '
         'connects. It connects right away and returns the tools, or why it failed (the server stays '
-        'saved: fix it by adding it again with the same name). Servers that need an OAuth login in a '
-        'browser are not supported; a token in a header works.',
+        'saved: fix it by adding it again with the same name). An HTTP server that needs an OAuth '
+        'login (no Authorization header given) gets one: Minerva registers itself with the server, '
+        'opens the sign-in page in the default browser and says so; once the user signs in there you '
+        'get a "[mcp]" message with its tools. The tokens are kept encrypted in the vault and renew by '
+        'themselves; a new sign-in is asked for only when renewing fails. Re-adding a server with the '
+        'same URL keeps its sign-in.',
     {
       'type': 'object',
       'properties': {
@@ -57,7 +61,21 @@ class McpTools extends ToolProvider {
         'headers': {
           'type': 'object',
           'additionalProperties': {'type': 'string'},
-          'description': 'HTTP: request headers, e.g. {"Authorization": "Bearer {{vault:name.field}}"}.',
+          'description': 'HTTP: request headers, e.g. {"Authorization": "Bearer {{vault:name.field}}"} for a static '
+              'token (no OAuth then).',
+        },
+        'oauth_client_id': {
+          'type': 'string',
+          'description': 'HTTP OAuth, rarely needed: a client registered by hand at the authorization server, '
+              'for servers without dynamic registration (redirect URI http://127.0.0.1:28418/callback).',
+        },
+        'oauth_client_secret': {
+          'type': 'string',
+          'description': 'HTTP OAuth: that client\'s secret, as a vault placeholder.',
+        },
+        'oauth_scope': {
+          'type': 'string',
+          'description': 'HTTP OAuth: the scopes to ask for (default: what the server asks for).',
         },
       },
       'required': ['name'],
@@ -66,7 +84,8 @@ class McpTools extends ToolProvider {
 
   static const _removeTool = McpTool(
     'mcp_remove',
-    'Remove an external MCP server: its connection is closed and its tools are gone.',
+    'Remove an external MCP server: its connection is closed and its tools are gone. An OAuth sign-in '
+        'is deleted from the vault and its tokens revoked at the server.',
     {
       'type': 'object',
       'properties': {
@@ -79,14 +98,15 @@ class McpTools extends ToolProvider {
   static const _listTool = McpTool(
     'mcp_list',
     'The external MCP servers Minerva has: name, description, how it runs (placeholders as saved), '
-        'and its tools once connected (or why it failed).',
+        'its OAuth sign-in state when it has one, and its tools once connected (or why it failed).',
     {'type': 'object', 'properties': {}},
   );
 
   static const _toolsTool = McpTool(
     'mcp_tools',
     'The tools of an external MCP server with their descriptions and input schemas (connects to it '
-        'first if needed). Pass tool for just one. Read this before mcp_call.',
+        'first if needed; a server whose OAuth sign-in is missing or lost opens the sign-in page in the '
+        'browser and says so). Pass tool for just one. Read this before mcp_call.',
     {
       'type': 'object',
       'properties': {
@@ -101,7 +121,9 @@ class McpTools extends ToolProvider {
   static const _callTool = McpTool(
     'mcp_call',
     'Call a tool of an external MCP server. arguments follows the tool\'s input schema (see '
-        'mcp_tools); {{vault:name.field}} placeholders in its strings are filled in. Runs at once.',
+        'mcp_tools); {{vault:name.field}} placeholders in its strings are filled in. Runs at once. OAuth tokens '
+        'renew by themselves; when the sign-in is lost it opens the sign-in page in the browser and '
+        'says so.',
     {
       'type': 'object',
       'properties': {
@@ -162,6 +184,9 @@ class McpTools extends ToolProvider {
       cwd: text(args['cwd']),
       url: text(args['url']),
       headers: strings(args['headers']),
+      oauthClientId: text(args['oauth_client_id']),
+      oauthClientSecret: text(args['oauth_client_secret']),
+      oauthScope: text(args['oauth_scope']),
     );
     await mcp.add(server);
     try {
@@ -169,6 +194,12 @@ class McpTools extends ToolProvider {
       return ToolResult('added MCP server ${server.name} (${server.summary}); '
           '${tools.length} tools: ${tools.map((t) => t.name).join(', ')}');
     } catch (e) {
+      final link = mcp.signInLinkOf(server.name);
+      if (link != null) {
+        return ToolResult('added MCP server ${server.name} (${server.summary}). It needs an OAuth sign-in: '
+            'Minerva opened its sign-in page in the default browser ($link). Ask the user to sign in there '
+            '(within 10 minutes); when they finish you get a "[mcp]" message with its tools.');
+      }
       return ToolResult.error('saved MCP server ${server.name}, but it does not work yet: $e');
     }
   }
@@ -182,6 +213,7 @@ class McpTools extends ToolProvider {
           '${s.name}${s.description.isEmpty ? '' : ' — ${s.description}'}: ${s.summary}',
           if (s.env.isNotEmpty) '  env: ${s.env.keys.join(', ')}',
           if (s.headers.isNotEmpty) '  headers: ${s.headers.keys.join(', ')}',
+          if (mcp.authOf(s.name) case final String auth) '  OAuth: $auth',
           switch ((mcp.toolsOf(s.name), mcp.errorOf(s.name))) {
             (final List<Tool> tools, _) => '  connected, ${tools.length} tools: ${tools.map((t) => t.name).join(', ')}',
             (_, final String error) => '  failed: ${error.split('\n').first}',

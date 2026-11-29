@@ -6,10 +6,12 @@ import 'package:flutter/foundation.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 
 import '../brain/brain_session.dart';
+import 'mcp_oauth.dart';
 
 /// An MCP server of a third party that Minerva uses through its own MCP server: a local command
 /// (stdio) or a URL (streamable HTTP). Its config may hold `{{vault:name.field}}` placeholders, filled in only
-/// when Minerva connects to it.
+/// when Minerva connects to it. An HTTP server without an Authorization header that asks for one
+/// gets an OAuth sign-in ([McpOAuth]).
 class ExternalMcpServer {
   const ExternalMcpServer({
     required this.name,
@@ -20,6 +22,9 @@ class ExternalMcpServer {
     this.cwd,
     this.url,
     this.headers = const {},
+    this.oauthClientId,
+    this.oauthClientSecret,
+    this.oauthScope,
   });
 
   final String name;
@@ -36,7 +41,16 @@ class ExternalMcpServer {
   final String? url;
   final Map<String, String> headers;
 
+  /// HTTP with OAuth: a client registered by hand, for authorization servers without dynamic
+  /// registration (the secret as a placeholder), and the scope to ask for instead of the server's.
+  final String? oauthClientId;
+  final String? oauthClientSecret;
+  final String? oauthScope;
+
   bool get isHttp => url != null;
+
+  /// HTTP without its own Authorization header: a 401 from it starts an OAuth sign-in.
+  bool get canSignIn => isHttp && !headers.keys.any((k) => k.toLowerCase() == 'authorization');
 
   static final validName = RegExp(r'^[A-Za-z0-9_-]{1,40}$');
 
@@ -46,6 +60,12 @@ class ExternalMcpServer {
           'type': 'http',
           'url': url,
           if (headers.isNotEmpty) 'headers': headers,
+          if (oauthClientId != null || oauthClientSecret != null || oauthScope != null)
+            'oauth': {
+              if (oauthClientId != null) 'clientId': oauthClientId,
+              if (oauthClientSecret != null) 'clientSecret': oauthClientSecret,
+              if (oauthScope != null) 'scope': oauthScope,
+            },
         } else ...{
           'type': 'stdio',
           'command': command,
@@ -60,6 +80,7 @@ class ExternalMcpServer {
     Map<String, String> strings(Object? o) =>
         o is Map ? {for (final e in o.entries) '${e.key}': '${e.value}'} : const {};
     final url = m['url'] as String?;
+    final oauth = m['oauth'] is Map ? (m['oauth'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
     return ExternalMcpServer(
       name: name,
       description: m['description'] as String? ?? '',
@@ -69,6 +90,9 @@ class ExternalMcpServer {
       cwd: m['cwd'] as String?,
       url: url,
       headers: strings(m['headers']),
+      oauthClientId: oauth['clientId'] as String?,
+      oauthClientSecret: oauth['clientSecret'] as String?,
+      oauthScope: oauth['scope'] as String?,
     );
   }
 
@@ -84,12 +108,20 @@ class ExternalMcpServer {
 /// or removed works at once without restarting the conversation, and the vault's secrets are
 /// filled in here, never written to an agent's config or command line.
 class ExternalMcp extends ChangeNotifier {
-  ExternalMcp(this.path, {required this.fill});
+  ExternalMcp(this.path, {required this.fill, this.oauth, this.onSignIn}) {
+    oauth?.onLoginDone = _loginDone;
+  }
 
   final String path;
 
   /// Replaces `{{vault:name.field}}` placeholders by their values; throws on unknown ones.
   final String Function(String text) fill;
+
+  /// OAuth sign-ins of HTTP servers (none: such servers just fail with their 401).
+  final McpOAuth? oauth;
+
+  /// Told (for the brain) when a sign-in started by a 401 ends, worked or not.
+  final void Function(String text)? onSignIn;
 
   static const connectTimeout = Duration(seconds: 90);
   static const callTimeout = Duration(minutes: 5);
@@ -107,6 +139,15 @@ class ExternalMcp extends ChangeNotifier {
 
   /// Why the last connection to [name] failed, or null.
   String? errorOf(String name) => _errors[name];
+
+  /// [name]'s OAuth sign-in in one line, or null when it has none.
+  String? authOf(String name) {
+    final s = _servers[name];
+    return s == null || !s.canSignIn ? null : oauth?.status(name, s.url!);
+  }
+
+  /// The link of [name]'s sign-in waiting in the browser, or null.
+  Uri? signInLinkOf(String name) => oauth?.loginOf(name)?.link;
 
   /// The servers for the brain's prompt (empty when there are none).
   String promptSection() {
@@ -152,7 +193,12 @@ class ExternalMcp extends ChangeNotifier {
       throw ArgumentError('the name must be 1-40 letters, digits, _ or -');
     }
     if ((server.command == null) == (server.url == null)) throw ArgumentError('give either command or url');
+    final twin = _servers.keys.where((n) => n != server.name && n.toLowerCase() == server.name.toLowerCase());
+    if (twin.isNotEmpty) throw ArgumentError('there is already a server named "${twin.first}"');
+    final old = _servers[server.name];
     await _disconnect(server.name);
+    // A sign-in belongs to its URL: another URL (or a server that no longer signs in) drops it.
+    if (old != null && (old.url != server.url || !server.canSignIn)) await oauth?.forget(server.name);
     _servers[server.name] = server;
     await _save();
     notifyListeners();
@@ -162,6 +208,7 @@ class ExternalMcp extends ChangeNotifier {
   Future<bool> remove(String name) async {
     if (_servers.remove(name) == null) return false;
     await _disconnect(name);
+    await oauth?.forget(name);
     await _save();
     notifyListeners();
     return true;
@@ -176,10 +223,20 @@ class ExternalMcp extends ChangeNotifier {
 
   /// Calls [tool] of [name] with [arguments] (their placeholders filled in).
   Future<CallToolResult> call(String name, String tool, Map<String, dynamic> arguments) async {
-    final c = await _connection(name);
+    var c = await _connection(name);
     final args = (_fillAll(arguments) as Map).cast<String, dynamic>();
-    return c.client.callTool(CallToolRequest(name: tool, arguments: args),
+    Future<CallToolResult> run() => c.client.callTool(CallToolRequest(name: tool, arguments: args),
         options: const RequestOptions(timeout: callTimeout, resetTimeoutOnProgress: true));
+    try {
+      return await run();
+    } catch (e) {
+      // The token stopped working mid-session (revoked, or expired early): connected again,
+      // which renews it or asks for a new sign-in.
+      if (!_isUnauthorized(e) || _servers[name]?.canSignIn != true || oauth == null) rethrow;
+      await _disconnect(name);
+      c = await _connection(name);
+      return run();
+    }
   }
 
   Object? _fillAll(Object? v) => switch (v) {
@@ -195,20 +252,97 @@ class ExternalMcp extends ChangeNotifier {
     final server = _servers[name];
     if (server == null) throw ArgumentError('no MCP server named "$name" (mcp_list shows them)');
     // A block, not an arrow: whenComplete would wait for the removed future, that is, itself.
-    return _connecting[name] ??= _connect(server).whenComplete(() {
+    return _connecting[name] ??= _open(server).whenComplete(() {
       _connecting.remove(name);
     });
+  }
+
+  static bool _isUnauthorized(Object e) => e is UnauthorizedError || e is _Unauthorized || '$e'.contains('Unauthorized');
+
+  /// Connects to [s]; a server that wants a sign-in gets its token renewed once, and then a new
+  /// sign-in in the browser (the error says so, with its link).
+  Future<_Connection> _open(ExternalMcpServer s) async {
+    final auth = oauth;
+    if (auth == null || !s.canSignIn) return _connect(s);
+    try {
+      return await _connect(s);
+    } on _Unauthorized {
+      final record = auth.recordOf(s.name, s.url!);
+      if (record?.refreshToken != null) {
+        try {
+          if (await auth.refresh(s.name, s.url!) != null) return await _connect(s);
+        } on _Unauthorized {
+          // Refused even with a fresh token: sign in again.
+        } on OAuthException catch (e) {
+          _errors[s.name] = 'its sign-in could not be renewed now: $e';
+          notifyListeners();
+          throw StateError('could not connect to MCP server "${s.name}": ${_errors[s.name]}');
+        }
+      }
+      throw await _needsSignIn(s);
+    }
+  }
+
+  Future<StateError> _needsSignIn(ExternalMcpServer s) async {
+    String why;
+    try {
+      final link = await oauth!.startLogin(OAuthTarget(
+        s.name,
+        id: s.url!,
+        url: fill(s.url!),
+        clientId: s.oauthClientId == null ? null : fill(s.oauthClientId!),
+        clientSecret: s.oauthClientSecret == null ? null : fill(s.oauthClientSecret!),
+        scope: s.oauthScope,
+      ));
+      why = 'needs an OAuth sign-in: Minerva opened its sign-in page in the default browser ($link). Ask the '
+          'user to sign in there; it connects by itself when they finish (a "[mcp]" message says so, and '
+          'mcp_list shows the state)';
+    } catch (e) {
+      why = 'needs an OAuth sign-in, but it could not start: $e';
+    }
+    _errors[s.name] = why;
+    notifyListeners();
+    return StateError('MCP server "${s.name}" $why');
+  }
+
+  void _loginDone(String name, String? error) {
+    final s = _servers[name];
+    if (s == null) return;
+    if (error != null) {
+      _errors[name] = 'its OAuth sign-in failed: $error';
+      notifyListeners();
+      onSignIn?.call('[mcp] The OAuth sign-in to the MCP server $name failed: $error. Another mcp_tools or '
+          'mcp_call opens the sign-in page again.');
+      return;
+    }
+    _errors.remove(name);
+    notifyListeners();
+    unawaited(() async {
+      try {
+        await _disconnect(name);
+        final tools = await this.tools(name);
+        onSignIn?.call('[mcp] Signed in to the MCP server $name; its ${tools.length} tools are ready: '
+            '${tools.map((t) => t.name).join(', ')}.');
+      } catch (e) {
+        onSignIn?.call('[mcp] Signed in to the MCP server $name, but connecting to it failed: $e');
+      }
+    }());
   }
 
   Future<_Connection> _connect(ExternalMcpServer s) async {
     final client = McpClient(const Implementation(name: 'minerva', version: '0.1.0'));
     final Transport transport;
     if (s.isHttp) {
+      final auth = oauth;
       transport = StreamableHttpClientTransport(
         Uri.parse(fill(s.url!)),
-        opts: StreamableHttpClientTransportOptions(requestInit: {
-          'headers': {for (final e in s.headers.entries) e.key: fill(e.value)},
-        }),
+        opts: StreamableHttpClientTransportOptions(
+          requestInit: {
+            'headers': {for (final e in s.headers.entries) e.key: fill(e.value)},
+          },
+          // Asked before every request, so a token about to expire is renewed in time.
+          authProvider: auth != null && s.canSignIn ? _TokenProvider(() => auth.accessToken(s.name, s.url!)) : null,
+        ),
       );
     } else {
       final env = await loginEnvironment();
@@ -261,6 +395,7 @@ class ExternalMcp extends ChangeNotifier {
       unawaited(client.close().catchError((_) {}));
       var tail = stderr.toString().trim();
       if (tail.length > 1500) tail = tail.substring(tail.length - 1500);
+      if (_isUnauthorized(e) && oauth != null && s.canSignIn) throw const _Unauthorized();
       final why = '${e is TimeoutException ? 'no answer in ${connectTimeout.inSeconds} s' : e}'
           '${tail.isEmpty ? '' : '\nstderr: $tail'}';
       _errors[s.name] = why;
@@ -291,10 +426,38 @@ class ExternalMcp extends ChangeNotifier {
   }
 
   Future<void> closeAll() async {
+    oauth?.cancelAll();
     for (final name in [..._connections.keys]) {
       await _disconnect(name);
     }
   }
+}
+
+/// The server answered 401 (or 403 insufficient_scope).
+class _Unauthorized implements Exception {
+  const _Unauthorized();
+}
+
+/// Hands the transport the server's current access token (none: the request goes without, and
+/// the server's 401 starts a sign-in).
+class _TokenProvider implements OAuthClientProvider {
+  _TokenProvider(this.token);
+
+  final Future<String?> Function() token;
+
+  @override
+  Future<OAuthTokens?> tokens() async {
+    try {
+      final t = await token();
+      return t == null ? null : OAuthTokens(accessToken: t);
+    } catch (e) {
+      debugPrint('mcp oauth: no token: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<void> redirectToAuthorization() async {}
 }
 
 class _Connection {

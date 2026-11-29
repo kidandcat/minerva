@@ -24,6 +24,7 @@ import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
 import '../mcp/external_mcp.dart';
+import '../mcp/mcp_oauth.dart';
 import '../mcp/mcp_tools.dart';
 import '../presence/presence.dart';
 import '../projects/projects.dart';
@@ -470,7 +471,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       // Tokens and keys exported by the login shell reach every command: scrubbed like the vault's.
       vault.scrubEnvironment(await loginEnvironment());
 
-      externalMcp = ExternalMcp('${store.dir}/mcp_servers.json', fill: vault.substitute);
+      // OAuth sign-ins of HTTP MCP servers live in the vault, encrypted and scrubbed like its secrets.
+      externalMcp = ExternalMcp('${store.dir}/mcp_servers.json',
+          fill: vault.substitute, oauth: McpOAuth(VaultOAuthStore(vault)), onSignIn: notify);
       await externalMcp.load();
       projects = Projects('${store.dir}/projects');
       workers = Workers(
@@ -1332,7 +1335,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// is muted it is answered on Telegram too, when the chat can be written to.
   void _ask(String text, {bool telegram = false, bool notice = false}) {
     final event = text.startsWith('[display]') || text.startsWith('[page]') || text.startsWith('[worker') ||
-        text.startsWith('[routine') || text.startsWith('[webhook') || text.startsWith('[unmuted]');
+        text.startsWith('[routine') || text.startsWith('[webhook') || text.startsWith('[unmuted]') ||
+        text.startsWith('[mcp]');
     // A webhook or an email starts this turn: until the next one, only some tools work.
     _thirdPartyTurn = text.startsWith('[webhook');
     store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : text);
