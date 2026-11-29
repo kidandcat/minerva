@@ -156,9 +156,35 @@ class Routines extends ToolProvider {
 
   void dispose() => _timer?.cancel();
 
+  /// The level of a routine run's turn, from its "[routine" message: the level of who asked for
+  /// it, when it was below 3 ([levelKey] in the tool's arguments, set by the assistant); else 3.
+  static int levelOf(String message) {
+    final m = _levelMark.firstMatch(message.split('\n').first);
+    return m == null ? 3 : int.parse(m.group(1)!);
+  }
+
+  static final _levelMark = RegExp(r'^\[routine\b.*; level ([0-2]): ');
+
+  /// The argument the assistant adds to create_routine, update_routine and delete_routine: the
+  /// level of the turn's speaker. Not in the schemas: the brain does not set it.
+  static const levelKey = '_speaker_level';
+
+  /// The tools that get [levelKey].
+  static const levelTools = {'create_routine', 'update_routine', 'delete_routine'};
+
+  static String _levelNote(int? level) =>
+      level == null || level >= 3 ? '' : '; level $level: asked for by a level $level speaker, so this run is level $level too';
+
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {
     final id = (args['id'] as num?)?.toInt();
+    final caller = (args[levelKey] as num?)?.toInt() ?? 3;
+    if (id != null && caller < 3 && (name == 'update_routine' || name == 'delete_routine')) {
+      final r = store.db.select('SELECT level FROM routines WHERE id = ?', [id]).firstOrNull;
+      if (r != null && ((r['level'] as int?) ?? 3) > caller) {
+        return ToolResult.error('error: routine $id is not theirs to change (a level $caller speaker asked)');
+      }
+    }
     switch (name) {
       case 'create_routine':
         final routineName = (args['name'] as String? ?? '').trim();
@@ -170,11 +196,14 @@ class Routines extends ToolProvider {
         if (schedule is String) return ToolResult.error('error: $schedule');
         final (project, bad) = _project(args['project']);
         if (bad != null) return ToolResult.error('error: $bad');
+        if (project != null && caller < 3) {
+          return const ToolResult.error('error: a routine with a project starts a worker: only the owner can ask for one');
+        }
         final next = nextRun(schedule as Map<String, dynamic>, _clock());
         if (next == null) return const ToolResult.error('error: that time is already past');
         store.db.execute(
-          'INSERT INTO routines(name, prompt, schedule, next_run, created, project) VALUES (?, ?, ?, ?, ?, ?)',
-          [routineName, prompt, jsonEncode(schedule), next.millisecondsSinceEpoch, Store.now(), project],
+          'INSERT INTO routines(name, prompt, schedule, next_run, created, project, level) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [routineName, prompt, jsonEncode(schedule), next.millisecondsSinceEpoch, Store.now(), project, caller < 3 ? caller : null],
         );
         return ToolResult('created routine ${store.db.lastInsertRowId}; next run ${formatStamp(next)}'
             '${project == null ? '' : ', as a worker in project $project'}');
@@ -209,6 +238,9 @@ class Routines extends ToolProvider {
     if (args['project'] != null) {
       final (p, bad) = _project(args['project']);
       if (bad != null) return ToolResult.error('error: $bad');
+      if (p != null && ((args[levelKey] as num?)?.toInt() ?? 3) < 3) {
+        return const ToolResult.error('error: a routine with a project starts a worker: only the owner can ask for one');
+      }
       project = p;
     }
     final enabled = (args['enabled'] as bool?) ?? r['enabled'] == 1;
@@ -263,7 +295,8 @@ class Routines extends ToolProvider {
       note = 'started worker $wid in project ${r['project']}';
     } catch (e) {
       note = 'its worker in project ${r['project']} did not start: $e';
-      notify('[routine ${r['id']} «${r['name']}», due $due, run $run; $note, so it comes to you]\n${r['prompt']}');
+      notify('[routine ${r['id']} «${r['name']}», due $due, run $run; $note, so it comes to you'
+          '${_levelNote(r['level'] as int?)}]\n${r['prompt']}');
     }
     store.db.execute('UPDATE routine_runs SET result = ? WHERE id = ?', [note, run]);
     return note;
@@ -351,6 +384,7 @@ class Routines extends ToolProvider {
       [now.millisecondsSinceEpoch],
     );
     final missed = <String>[];
+    var missedLevel = 3;
     for (final r in due) {
       final id = r['id'] as int;
       final schedule = jsonDecode(r['schedule'] as String) as Map<String, dynamic>;
@@ -380,17 +414,20 @@ class Routines extends ToolProvider {
                 : '\n  runs as a worker in project $project: log_routine_run with status ran starts it';
         missed.add('- run $run: routine $id «${r['name']}», ${describe(schedule)}, '
             '${count > 1 ? 'missed $count runs, the latest due' : 'due'} ${formatStamp(dueAt)} '
-            '(${_span(now.difference(dueAt))} ago)$where\n  prompt: ${r['prompt']}');
+            '(${_span(now.difference(dueAt))} ago)$where${_levelNote(r['level'] as int?)}\n  prompt: ${r['prompt']}');
+        final level = r['level'] as int?;
+        if (level != null && level < missedLevel) missedLevel = level;
       } else if (cwd != null) {
         unawaited(_work(r, run, cwd, due: formatStamp(dueAt)));
       } else {
         notify('[routine $id «${r['name']}», due ${formatStamp(dueAt)}, run $run'
-            '${project == null ? '' : '; its project $project is gone, so it comes to you'}]\n${r['prompt']}');
+            '${project == null ? '' : '; its project $project is gone, so it comes to you'}'
+            '${_levelNote(r['level'] as int?)}]\n${r['prompt']}');
       }
     }
     if (missed.isEmpty) return;
     notify('[routine missed: Minerva was closed or the Mac was asleep when ${missed.length == 1 ? 'this was' : 'these were'} '
-        'due; it is now ${formatStamp(now)}]\n'
+        'due; it is now ${formatStamp(now)}${_levelNote(missedLevel)}]\n'
         'For each one, decide whether it still makes sense now, given its prompt, its time and how late it is '
         '(a morning reminder still does at 10:00, not at 18:00; something tied to a moment that has passed does not). '
         'If it does, do what its prompt says now; if not, skip it. Then call log_routine_run with its run and '

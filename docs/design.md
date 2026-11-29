@@ -770,8 +770,15 @@ barge-in.
   matches the transcript: while the mode is active, an utterance from the mic (the Mac's or the phone's)
   reaches the brain only when it starts with "Minerva", loosely (case, punctuation, "oye/hey/ok"
   before it, and Parakeet's spellings: "mi nerva", "minerba", "menerva"…); the name is stripped. Anything
-  else is dropped silently: no reply, no barge-in, nothing sent. "Minerva" alone plays the earcon and
-  lets the next utterance within 8 s through. An addressed utterance interrupts Minerva once it is
+  else is dropped silently: no reply, no barge-in, nothing sent. "Minerva" alone lets the next
+  utterance within 8 s through. Whenever "Minerva" is heard (alone or before an order, in any mode) the
+  *wake cue* replaces the earcon: the orb flashes (`PresenceSignal.cue`, sent to the phone as
+  `state.cue`, a counter) and a discreet 110 ms two-note beep (880 → 1320 Hz, quieter than the voice)
+  plays. It plays once the utterance ended and its audio is cut, so it is never in what is transcribed;
+  the echo canceller keeps it out of what comes next. No haptics. Parakeet often writes a "Minerva"
+  said alone as English ("Me never.", "Mine of."): such a whole utterance of one or two words counts as
+  the name (`WakeWord._misheardAlone`). The name is still only detected after the end of the utterance
+  (0.4 s of silence plus the transcription, ~0.6–0.8 s). An addressed utterance interrupts Minerva once it is
   transcribed (no barge-in at speech start while the mode is active). Telegram, webhooks and display
   taps are not affected. While it is active the orb turns blue (`PresenceSignal.wake`, Mac and phone).
   Modes: off, always, and **by voice**: speaker identification turns the mode on while someone else is
@@ -791,32 +798,66 @@ barge-in.
   - Limits: the first utterance from someone else can still barge in before the mode turns on; with the
     phone connected, its mic is another channel and scores run lower; no model or a failed one leaves
     the mode off (the reason is logged).
-- **Confirming the owner's voice** (always on once the voice profile is enrolled; it has no
-  setting). Speaker identification always runs. When the profile is not sure an order said by voice
-  is the owner's, it waits until the owner confirms it with a fingerprint or a PIN
-  (`lib/voice/voice_gate.dart`):
-  - *Another voice* (< 0.40) → always confirmed first, whoever else is around: a guest speaking right
-    after the owner is still a guest (audit S9).
-  - *Unsure* → taken while several people are around (the owner, ≥ 0.55, **and** another voice were
-    both heard in the last `kv.wake_timeout` minutes, default 1: likelier the owner across the room),
-    else confirmed. Unsure voices don't count as another person.
-  - *Owner* → taken. Too short to judge (< 1 s, "sí", "para") → taken when the owner was heard in the
-    last 2 min or the owner is trusted, else confirmed.
-  - *Grace*: after a confirmation the owner is trusted for 10 min for unsure and too-short utterances
-    (never for another voice), so they are not asked on every phrase, and the utterances confirmed
-    count as theirs (they don't make a "conversation").
-  - *Not covered*: what does not come by voice (Telegram, the phone's display and its events) and a
-    recording of the owner's voice (speaker verification has no liveness check).
-  - *How*: with the phone connected, the phone's biometrics (BiometricPrompt, `minerva/auth`), with
-    "Use PIN" when a PIN is set and the PIN pad over its orb (the PIN goes over the E2E link and is
-    checked on the Mac). Otherwise Touch ID (LocalAuthentication, `macos/Runner/Biometrics.swift`),
-    with "Use PIN" as its fallback; no Touch ID (no sensor, lid closed) → the PIN pad on the Mac's
-    screen (`lib/app/pin_pad.dart`). No fingerprint and no PIN → the order is not taken (fail-closed),
-    and Minerva says why. 3 wrong PINs, a cancel or 60 s without an answer drop the order ("I couldn't
-    confirm it was you").
-  - What is said while it waits joins the held order. Once confirmed, the order runs and each
-    utterance of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`), so the
-    profile follows the voice where it drifted (a cold, another room, the phone's mic).
+- **Who is speaking: voice levels** (always on once the owner's voice profile is enrolled; no
+  setting). Every utterance said by voice, not only the wake word, is checked against the owner's
+  profile and the profiles of other voices, and what it may make Minerva do depends on the speaker's
+  *level* (`lib/voice/voice_levels.dart`):
+  - **0**: ignored without a word (no reply, no earcon, no cue). The default for unknown voices.
+  - **1**: conversation and web search (the brain's own web tools); nothing private, no actions. Its
+    own list of Minerva's tools is empty out of the box.
+  - **2**: level 1 plus its own list, out of the box the display, video and reminders.
+  - **3**: everything. The owner; also Telegram (the owner's private chat), the phone app's screen
+    and events, the display taps, worker reports and webhooks (those keep their own limits).
+  Levels add up. The owner changes the lists of 1 and 2 with `voice_level_tools` (kv
+  `voice_level_tools`); the `voice_*` tools are level 3 only whatever the lists say.
+  - *Other voices* (`lib/voice/voice_speakers.dart`): each clear utterance of someone else (≥ 1.5 s,
+    owner score < 0.40) joins the profile it matches (≥ 0.55) or starts a new anonymous one ("voice 3",
+    level 0). Running means like the owner's, in `voice_speakers.json` in the data directory (mode
+    600, never in git, never sent anywhere), up to 40 (past it the anonymous level-0 one heard longest
+    ago goes). Tools (level 3): `voice_list` (number, name, level, samples, last heard),
+    `voice_name`, `voice_level`, `voice_merge`, `voice_delete`, `voice_level_tools`; a profile is
+    named by number, name or `last` (the voice heard last), so "esa voz es Olga, nivel 2" is
+    `voice_name last Olga` + `voice_level Olga 2`.
+  - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance, windows of
+    1.5 s (hop 0.75 s, at most 10, spread evenly) are judged. A window counts as someone else only
+    when it matches another profile or scores < 0.30 against the owner (unsure windows don't count).
+    A mixed utterance ("Minerva," by the owner, then a guest's order) gets the least-trusted speaker's
+    level, says `mixed with …`, and teaches no profile. The embeddings run in their own isolate while
+    Parakeet transcribes (`Listener.identifySpeakers`, `_InOrder` puts transcripts and voices back in
+    order, 3 s timeout), so they add ~0 ms after the transcript (measured 0–6 ms; before ~60 ms plus
+    90–180 ms for the windows).
+  - *Decisions* (`lib/voice/voice_gate.dart`):
+    - owner (≥ 0.55) → level 3, never asked for a fingerprint;
+    - another voice → its profile's level (unknown: 0 → ignored);
+    - *unsure* (0.40–0.55) → confirmed first with the fingerprint or the PIN, then level 3. After a
+      confirmation the owner is trusted 10 min for unsure voices, but only while no other voice was
+      heard in the last `kv.wake_timeout` minutes (with others around every unsure order is
+      confirmed). Unsure is confirmed rather than ignored because it is mostly the owner far away,
+      with a cold or on the phone's mic: ignoring would silently drop their orders, and each
+      confirmation teaches the profile that voice;
+    - too short to judge (< 1 s, "sí", "para") → with other voices heard in the last
+      `kv.wake_timeout` minutes, the lowest level among them (0 → ignored); alone, level 3 when the
+      owner was heard in the last 2 min or is trusted, else confirmed.
+    While an order waits for confirmation, what other voices (or ignored ones) say does not join it.
+    Utterances heard while Minerva speaks are not judged (echo) unless they cut her off.
+  - *The brain is told* every voice turn's speaker after the timestamp:
+    `[speaker: Olga, level 1, 0.78]`, `[speaker: owner, level 3, 0.91]`,
+    `[speaker: voice 2, level 0, 0.24, mixed with owner]`, `… too short to judge`, `owner?, level 3,
+    unverified (voice profile not ready)`; its system prompt explains levels.
+  - *Enforced in code*: `Assistant._handleTool` checks `VoiceLevels.allows(turnLevel, tool)`. A tool
+    beyond the turn's level asks for the owner's fingerprint (Touch ID / the phone's biometrics / the
+    PIN, as below; once per turn, 60 s). Confirmed → the rest of the turn is level 3 and the tool's
+    result says so; else the brain gets an error and says it can't do it. Not asked while another
+    confirmation is on screen. A routine stores its creator's level (`routines.level`, DB v7) and
+    its runs are tagged `; level N:` and run at it.
+  - *How the owner confirms*: with the phone connected, the phone's biometrics (BiometricPrompt,
+    `minerva/auth`), with "Use PIN" when a PIN is set and the PIN pad over its orb (the PIN goes over
+    the E2E link and is checked on the Mac). Otherwise Touch ID (LocalAuthentication,
+    `macos/Runner/Biometrics.swift`), with "Use PIN" as its fallback; no Touch ID (no sensor, lid
+    closed) → the PIN pad on the Mac's screen (`lib/app/pin_pad.dart`). No fingerprint and no PIN → not
+    taken (fail-closed), and Minerva says why. 3 wrong PINs, a cancel or 60 s without an answer drop
+    the order ("I couldn't confirm it was you"). Once a held order is confirmed, each of its utterances
+    of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`).
   - *The PIN*: 6–12 digits for a new one (4-digit PINs set before still work). It is part of Minerva's configuration, read at launch: only a
     PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) is kept, in `voice_pin.json` in the
     data directory, mode 600, never in git and never sent anywhere. It has no UI. To set or change
@@ -824,7 +865,11 @@ barge-in.
     a PIN; `MINERVA_DATA_DIR` picks another data directory), then restart Minerva. 5 wrong PINs lock
     it for 5 min, twice as long each time it locks again (up to 24 h) until the right PIN is typed;
     the count and the lockout are kept in `voice_pin.json`, so a restart doesn't reset them.
-  - If the profile is not enrolled yet (or the model failed), everything is taken as before.
+  - *Limits*: no liveness check (a recording of the owner passes); barge-in at speech start happens
+    before identification, so a level-0 voice can still cut Minerva off (its words are then
+    ignored); the phone's mic is judged like the Mac's (scores run lower there); the window
+    threshold was calibrated on macOS voices, not the owner's. If the profile is not enrolled yet
+    (or the model failed), everything is taken at level 3 as before.
 - **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
   orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner
   (`VoiceProfile.confidence`: a third per verdict, so the first arc is another voice, the second

@@ -8,7 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/voice/audio_file.dart';
 import 'package:minerva/voice/listener.dart';
 import 'package:minerva/voice/model_store.dart';
+import 'package:minerva/voice/speaker_id.dart';
 import 'package:minerva/voice/voice_profile.dart';
+import 'package:minerva/voice/voice_speakers.dart';
 
 /// A voice: [base] plus a little noise, as embeddings of one speaker vary.
 Float32List voiceLike(List<double> base, Random r, {double noise = 0.3}) =>
@@ -184,6 +186,49 @@ void main() {
       expect(p.hear(me.voice!, me.seconds), isNot(VoiceMatch.foreign));
       final other = await say('Grandpa (Spanish (Spain))', 'Apunta que el viernes tengo cena con mis amigos.');
       expect(p.hear(other.voice!, other.seconds), VoiceMatch.foreign);
+
+      // The owner says "Minerva" and someone else the request, in one breath: not the owner's.
+      Future<(Utterance, Duration)> sayMixed(List<(String, String)> parts) async {
+        final all = <double>[];
+        for (final (voice, text) in parts) {
+          final aiff = '${tmp.path}/part.aiff';
+          expect((await Process.run('say', ['-v', voice, '-o', aiff, text])).exitCode, 0);
+          all.addAll(await AudioFile.decode(aiff));
+        }
+        final samples = Float32List.fromList(all);
+        for (var i = 0; i < samples.length; i += 1600) {
+          listener.add(Float32List.sublistView(samples, i, min(i + 1600, samples.length)));
+        }
+        listener.add(Float32List(16000));
+        expect(await utterances.moveNext(), isTrue);
+        final u = utterances.current;
+        // From the end of the transcription to the utterance here: the voice and its stretches.
+        return (u, DateTime.now().difference(u.sttDone));
+      }
+
+      final others = VoiceSpeakers('${tmp.path}/voice_speakers.json', model: speakerFile);
+      final (mixed, mixedTook) = await sayMixed([
+        ('Mónica', 'Minerva,'),
+        ('Grandpa (Spanish (Spain))', 'lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.'),
+      ]);
+      expect(mixed.windows, isNotEmpty);
+      final who = SpeakerId.identify(
+          owner: p, others: others, voice: mixed.voice!, windows: mixed.windows, seconds: mixed.seconds, now: DateTime.now())!;
+      expect(who.isOwner, isFalse, reason: '$who');
+      expect(who.level, 0);
+      final (mine, mineTook) = await sayMixed([
+        ('Mónica', 'Minerva, lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.'),
+      ]);
+      final me2 = SpeakerId.identify(
+          owner: p, others: others, voice: mine.voice!, windows: mine.windows, seconds: mine.seconds, now: DateTime.now())!;
+      expect(me2.kind, isNot(anyOf(SpeakerKind.known, SpeakerKind.unknown)), reason: '$me2');
+      expect(me2.mixedWith, isNull, reason: '$me2');
+      // ignore: avoid_print
+      print('voice + ${mine.windows.length} stretches of ${mine.seconds.toStringAsFixed(1)}s: ${mineTook.inMilliseconds} ms; '
+          'mixed (${mixed.seconds.toStringAsFixed(1)}s, ${mixed.windows.length} stretches): ${mixedTook.inMilliseconds} ms; '
+          'owner alone: $me2; mixed: $who');
+      await others.saved;
+      await p.saved;
       // Off again: no voice.
       await listener.identifySpeakers(null);
       expect((await say('Mónica', 'Ponme la lista de la compra, por favor.')).voice, isNull);

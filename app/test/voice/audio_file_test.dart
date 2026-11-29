@@ -35,6 +35,23 @@ Uint8List wav(List<List<double>> channels, int rate, {int format = 1, bool unsiz
 }
 
 void main() {
+  test('an utterance is judged in stretches spread over all of it, none when it is short', () {
+    const w = 24000; // 1.5 s
+    expect(Listener.windowStarts(w), isEmpty);
+    expect(Listener.windowStarts(w + w ~/ 2 - 1), isEmpty);
+    expect(Listener.windowStarts(w + w ~/ 2), [0, w ~/ 2]);
+    final three = Listener.windowStarts(16000 * 3);
+    expect(three.first, 0);
+    expect(three.last, 16000 * 3 - w);
+    expect(three, hasLength(3));
+    final long = Listener.windowStarts(16000 * 30);
+    expect(long, hasLength(Listener.maxWindows));
+    expect(long.last, 16000 * 30 - w);
+    for (var i = 1; i < long.length; i++) {
+      expect(long[i], greaterThan(long[i - 1]));
+    }
+  });
+
   group('parseWav', () {
     test('mono 16-bit samples', () {
       final s = AudioFile.parseWav(wav([[0, 0.5, -0.5, 1]], 16000));

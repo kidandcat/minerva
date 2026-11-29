@@ -147,6 +147,14 @@ class Store {
         PRAGMA user_version = 6;
       ''');
     }
+    if (version < 7) {
+      // The level of the speaker who asked for a routine by voice, when it was below 3 (its runs
+      // are that level too); null: the owner's.
+      db.execute('''
+        ALTER TABLE routines ADD COLUMN level INTEGER;
+        PRAGMA user_version = 7;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;

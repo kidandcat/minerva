@@ -1,30 +1,59 @@
-import 'voice_profile.dart';
+import 'speaker_id.dart';
 
-/// What to do with something said to Minerva by voice ([VoiceGate.check]).
-enum GateVerdict { take, confirm }
+/// What to do with something said to Minerva by voice ([VoiceGate.check]): take it at a level,
+/// confirm first that it was the owner's (fingerprint or PIN), or ignore it without a word.
+enum GateVerdict { take, confirm, ignore }
 
-/// One utterance whose voice [VoiceProfile.hear] judged.
-class VoiceSighting {
-  VoiceSighting(this.at, this.match);
+class GateDecision {
+  const GateDecision(this.verdict, [this.level = 0]);
 
-  final DateTime at;
-  VoiceMatch match;
+  final GateVerdict verdict;
+
+  /// What the turn may do when [verdict] is take (see `voice_levels.dart`).
+  final int level;
+
+  @override
+  bool operator ==(Object other) => other is GateDecision && other.verdict == verdict && other.level == level;
+
+  @override
+  int get hashCode => Object.hash(verdict, level);
+
+  @override
+  String toString() => verdict == GateVerdict.take ? 'take at level $level' : verdict.name;
 }
 
-/// Whether an order said by voice is taken at once or first confirmed as the owner's (Touch ID,
-/// the phone's fingerprint or the PIN), when the voice profile is not sure it is theirs.
+/// One utterance whose voice [SpeakerId.identify] judged.
+class VoiceSighting {
+  VoiceSighting(this.at, this.identity);
+
+  final DateTime at;
+  VoiceIdentity identity;
+
+  /// The owner confirmed it was theirs.
+  bool confirmed = false;
+
+  bool get isOwner => confirmed || identity.isOwner;
+  bool get isOther => !confirmed && identity.isOther;
+  int get level => confirmed ? 3 : identity.level;
+}
+
+/// Whether an utterance said by voice is taken, and at which level, or confirmed first as the
+/// owner's (Touch ID, the phone's fingerprint or the PIN), or ignored.
 ///
-/// An order in another voice than the owner's is always confirmed first, whoever else is in the
-/// room: a guest speaking right after the owner is still a guest. An unsure one (the owner from
-/// far away or with a cold) is confirmed only while no other person is around: when the owner and
-/// another voice were both heard in the last [conversation] (the wake word timeout), people are
-/// talking to each other and an unsure voice is likelier the owner's. Once confirmed, the owner is
-/// trusted for [trust] for unsure voices, so they are not asked again on every phrase (never for
-/// another voice); an utterance too short to judge ("sí", "para") is taken when the owner's voice
-/// was heard in the last [recentOwner] or while trusted, else confirmed too.
+/// - The owner's voice → level 3, never asked for a fingerprint.
+/// - Another person's voice → their profile's level (an unknown voice: 0); level 0 is ignored
+///   without a word. A turn that needs more than its level asks for the fingerprint then (the
+///   tools check it), not here.
+/// - Unsure (maybe the owner from far away or with a cold) → confirmed first; once confirmed the
+///   owner is trusted for [trust] for unsure voices, but only while nobody else was heard in the
+///   last [conversation] (the wake word timeout): with other people around, every unsure order is
+///   confirmed.
+/// - Too short to judge ("sí", "para") → with other voices heard in the last [conversation], the
+///   least-trusted level among them (and the owner's, if heard): it could be anyone's; alone, taken
+///   at level 3 when the owner was heard in the last [recentOwner] or is trusted, else confirmed.
 ///
-/// It does not cover what does not come by voice (Telegram, the phone's display) nor a recording of
-/// the owner's voice: speaker verification has no liveness check.
+/// It does not cover what does not come by voice (Telegram, the phone app, the screens: level 3)
+/// nor a recording of the owner's voice: speaker verification has no liveness check.
 class VoiceGate {
   VoiceGate({
     this.conversation = const Duration(minutes: 5),
@@ -42,18 +71,15 @@ class VoiceGate {
 
   /// Records a judged utterance (every one, also those the wake word drops: they are voices in
   /// the room all the same).
-  VoiceSighting heard(VoiceMatch match, DateTime now) {
-    final s = VoiceSighting(now, match);
+  VoiceSighting heard(VoiceIdentity identity, DateTime now) {
+    final s = VoiceSighting(now, identity);
     _seen.add(s);
     _prune(now);
     return s;
   }
 
-  /// The owner and another voice were both heard in the last [conversation].
-  bool several(DateTime now) => _within(VoiceMatch.owner, conversation, now) && foreignAround(now);
-
-  /// Another voice was heard in the last [conversation].
-  bool foreignAround(DateTime now) => _within(VoiceMatch.foreign, conversation, now);
+  /// Someone other than the owner was heard in the last [conversation].
+  bool othersAround(DateTime now) => _seen.any((s) => s.isOther && now.difference(s.at) <= conversation);
 
   /// A confirmation is still good.
   bool trusted(DateTime now) {
@@ -61,23 +87,37 @@ class VoiceGate {
     return t != null && now.isBefore(t);
   }
 
-  /// Whether to take an utterance whose voice was judged [match] (null: too short to judge) or
-  /// to confirm it first.
-  GateVerdict check(VoiceMatch? match, DateTime now) {
-    return switch (match) {
-      VoiceMatch.owner => GateVerdict.take,
-      VoiceMatch.foreign => GateVerdict.confirm,
-      VoiceMatch.unsure when several(now) || trusted(now) => GateVerdict.take,
-      null when trusted(now) || _within(VoiceMatch.owner, recentOwner, now) => GateVerdict.take,
-      _ => GateVerdict.confirm,
+  /// What to do with an utterance whose speaker is [identity] (null: too short to judge).
+  GateDecision check(VoiceIdentity? identity, DateTime now) {
+    if (identity == null) return _short(now);
+    return switch (identity.kind) {
+      SpeakerKind.owner => const GateDecision(GateVerdict.take, 3),
+      SpeakerKind.known || SpeakerKind.unknown =>
+        identity.level > 0 ? GateDecision(GateVerdict.take, identity.level) : const GateDecision(GateVerdict.ignore),
+      SpeakerKind.unsure => trusted(now) && !othersAround(now)
+          ? const GateDecision(GateVerdict.take, 3)
+          : const GateDecision(GateVerdict.confirm),
     };
+  }
+
+  GateDecision _short(DateTime now) {
+    final recent = _seen.where((s) => now.difference(s.at) <= conversation).toList();
+    if (recent.any((s) => s.isOther)) {
+      var level = 3;
+      for (final s in recent) {
+        if (s.isOther || s.isOwner) level = level < s.level ? level : s.level;
+      }
+      return level > 0 ? GateDecision(GateVerdict.take, level) : const GateDecision(GateVerdict.ignore);
+    }
+    final owner = _seen.any((s) => s.isOwner && now.difference(s.at) <= recentOwner);
+    return trusted(now) || owner ? const GateDecision(GateVerdict.take, 3) : const GateDecision(GateVerdict.confirm);
   }
 
   /// The owner confirmed the utterances of [sightings] were theirs: they count as the owner's
   /// (not another voice in the room), and the owner is trusted for [trust] (unsure voices only).
   void confirmed(Iterable<VoiceSighting> sightings, DateTime now) {
     for (final s in sightings) {
-      s.match = VoiceMatch.owner;
+      s.confirmed = true;
     }
     _trustedUntil = now.add(trust);
   }
@@ -87,9 +127,6 @@ class VoiceGate {
     _seen.clear();
     _trustedUntil = null;
   }
-
-  bool _within(VoiceMatch match, Duration d, DateTime now) =>
-      _seen.any((s) => s.match == match && now.difference(s.at) <= d);
 
   void _prune(DateTime now) {
     final keep = conversation > recentOwner ? conversation : recentOwner;

@@ -135,6 +135,34 @@ void main() {
       signal.dispose();
     });
 
+    testWidgets('the wake word cue flashes the orb at once and fades within a second', (tester) async {
+      final signal = PresenceSignal();
+      await tester.pumpWidget(_host(signal, compact: false));
+      await tester.pump();
+      final frame = (tester
+              .widget<CustomPaint>(find.descendant(of: find.byType(PresenceView), matching: find.byType(CustomPaint)))
+              .painter! as PresenceFallbackPainter)
+          .frame;
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final calm = frame.tint2;
+      expect(frame.cue, 0);
+      signal.cue();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(frame.cue, greaterThan(0.8));
+      expect(frame.level, greaterThan(0.4));
+      expect(frame.tint2, isNot(calm));
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(frame.cue, 0);
+      expect(frame.tint2, calm);
+      await tester.pumpWidget(const SizedBox());
+      signal.dispose();
+    });
+
     testWidgets('stops while tickers are muted and resumes after', (
       tester,
     ) async {

@@ -125,6 +125,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   /// The voice gauge's last sequence number from the desktop (null: none yet since it joined).
   int? _voiceN;
+  int? _cueN;
 
 
   /// The plan usage of the desktop's providers, for the usage rings.
@@ -211,6 +212,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         if (m['voice'] case {'c': final num c, 'n': final num n}) {
           if (_voiceN != null && n.toInt() != _voiceN) presence.showVoice(c.toDouble());
           _voiceN = n.toInt();
+        }
+        // The wake word cue: the orb flashes when the desktop heard "Minerva" (its beep comes
+        // with the voice).
+        if (m['cue'] case final num n) {
+          if (_cueN != null && n.toInt() != _cueN) presence.cue();
+          _cueN = n.toInt();
         }
         notifyListeners();
       case 'stop':

@@ -171,4 +171,15 @@ void main() {
     expect(s.voiceConfidence, 0.0);
     s.dispose();
   });
+
+  test('cue counts the wake word cues and tells the views', () {
+    final s = PresenceSignal();
+    var calls = 0;
+    s.addListener(() => calls++);
+    expect(s.cueSeq, 0);
+    s.cue();
+    s.cue();
+    expect([s.cueSeq, calls], [2, 2]);
+    s.dispose();
+  });
 }

@@ -29,6 +29,10 @@ const Color kPresenceWakeAccent = Color(0xFF3D7BFF);
 /// What the second accent fades to while wake word mode is on.
 const Color kPresenceWakeAccent2 = Color(0xFF6FA8FF);
 
+/// What the accents flash to when Minerva hears her name (the wake word cue): near white with
+/// a touch of the second accent, apart from every steady tint.
+const Color kPresenceCueAccent = Color(0xFFE8FBFF);
+
 /// The voice gauge (the HUD's bracket arcs after an utterance): the owner's voice in the second
 /// accent, the user's side of the palette; unsure in a pale lilac; another voice in the muted
 /// orange, apart from the red of the muted mic.
@@ -100,6 +104,9 @@ class PresenceFrame extends ChangeNotifier {
   /// Wake word blend, 0 (normal accent) .. 1 (blue), eased over time; under [muted].
   double wake = 0;
 
+  /// The wake word cue: 1 when Minerva hears her name, fading to 0; over [wake], under [muted].
+  double cue = 0;
+
   /// Rows of the shell's rotation matrix (view space -> the shell's own).
   final Float64List rotation = Float64List(9);
 
@@ -148,14 +155,16 @@ class PresenceFrame extends ChangeNotifier {
   /// [accent] blended toward [kPresenceWakeAccent] by [wake], then toward
   /// [kPresenceMutedAccent] by [muted].
   Color tint(Color accent) {
-    final base = wake <= 0 ? accent : Color.lerp(accent, kPresenceWakeAccent, wake)!;
+    var base = wake <= 0 ? accent : Color.lerp(accent, kPresenceWakeAccent, wake)!;
+    if (cue > 0) base = Color.lerp(base, kPresenceCueAccent, 0.85 * cue)!;
     return muted <= 0 ? base : Color.lerp(base, kPresenceMutedAccent, muted)!;
   }
 
   /// [kPresenceAccent2] blended toward its wake word color by [wake], then
   /// toward its muted color by [muted].
   Color get tint2 {
-    final base = wake <= 0 ? kPresenceAccent2 : Color.lerp(kPresenceAccent2, kPresenceWakeAccent2, wake)!;
+    var base = wake <= 0 ? kPresenceAccent2 : Color.lerp(kPresenceAccent2, kPresenceWakeAccent2, wake)!;
+    if (cue > 0) base = Color.lerp(base, kPresenceCueAccent, 0.85 * cue)!;
     return muted <= 0 ? base : Color.lerp(base, kPresenceMutedAccent2, muted)!;
   }
 
@@ -356,6 +365,9 @@ class _PresenceViewState extends State<PresenceView> {
   // The voice gauge stays this long after an utterance, its arcs filling in
   // _voiceFillTau and the whole of it coming and going in _voiceInTau and
   // _voiceOutTau.
+  /// The wake word cue fades this fast (a flash, then gone in about a second).
+  static const double _cueTau = 0.25;
+
   static const double _voiceHold = 6.0;
   static const double _voiceFillTau = 0.35;
   static const double _voiceInTau = 0.12;
@@ -386,6 +398,9 @@ class _PresenceViewState extends State<PresenceView> {
   int _voiceSeq = 0;
   double _voiceAge = double.infinity;
 
+  // The signal's count of wake word cues, as last seen.
+  int _cueSeq = 0;
+
   @override
   void initState() {
     super.initState();
@@ -399,6 +414,7 @@ class _PresenceViewState extends State<PresenceView> {
       _workerEnds[i] = widget.signal.workerEnds(i);
     }
     _voiceSeq = widget.signal.voiceSeq;
+    _cueSeq = widget.signal.cueSeq;
     _frame.advance(0, 0);
     _load();
   }
@@ -506,9 +522,18 @@ class _PresenceViewState extends State<PresenceView> {
     _frame.wake += (wakeTarget - _frame.wake) * (1 - math.exp(-dt / _muteTau));
     if ((_frame.wake - wakeTarget).abs() < 1e-3) _frame.wake = wakeTarget;
 
+    // The wake word cue: a flash of the accents and a swell of the orb, fading at once.
+    if (signal.cueSeq != _cueSeq) {
+      _cueSeq = signal.cueSeq;
+      _frame.cue = 1;
+    } else if (_frame.cue > 0) {
+      _frame.cue *= math.exp(-dt / _cueTau);
+      if (_frame.cue < 0.01) _frame.cue = 0;
+    }
+
     final react = w[1] + w[3];
     _frame
-      ..level = signal.level
+      ..level = math.max(signal.level, 0.6 * _frame.cue)
       ..activity = signal.activity
       // Integrated rotation phase, so speeding up never makes anything jump.
       // Resting (idle, or listening in silence) turns slowly; speaking is
@@ -577,6 +602,7 @@ class _PresenceViewState extends State<PresenceView> {
         signal.level > 0.02 ||
         _frame.muted != mutedTarget ||
         _frame.wake != wakeTarget ||
+        _frame.cue > 0 ||
         settling;
     _frame.markDirty();
   }

@@ -76,8 +76,9 @@ class VoiceProfile {
   }
 
   /// Judges an utterance ([embedding] of [seconds] of speech) and learns from it while enrolling
-  /// or when it clearly is the owner. Unsure while not [ready].
-  VoiceMatch hear(Float32List embedding, double seconds) {
+  /// or, with [learn], when it clearly is the owner (without it, [learnFrom] does that once the
+  /// whole utterance is known to be theirs alone). Unsure while not [ready].
+  VoiceMatch hear(Float32List embedding, double seconds, {bool learn = true}) {
     lastScore = null;
     if (seconds < minSeconds || embedding.isEmpty) return VoiceMatch.unsure;
     final e = _unit(embedding);
@@ -90,8 +91,22 @@ class VoiceProfile {
     final s = lastScore = score(mean!, e);
     if (s < foreignScore) return VoiceMatch.foreign;
     if (s < learnScore) return VoiceMatch.unsure;
-    if (seconds >= learnSeconds) _learn(e);
+    if (learn && seconds >= learnSeconds) _learn(e);
     return VoiceMatch.owner;
+  }
+
+  /// How close [embedding] (a stretch of an utterance) is to the owner's voice, without learning
+  /// from it; null while not [ready].
+  double? scoreOf(Float32List embedding) {
+    final mean = _mean;
+    if (!ready || embedding.isEmpty || mean!.length != embedding.length) return null;
+    return score(mean, _unit(embedding));
+  }
+
+  /// Learns from an utterance [hear] judged the owner's without learning from it.
+  void learnFrom(Float32List embedding, double seconds) {
+    final s = scoreOf(embedding);
+    if (s != null && s >= learnScore && seconds >= learnSeconds) _learn(_unit(embedding));
   }
 
   /// Learns from an utterance [hear] did not take as the owner's (unsure or foreign) but the owner
@@ -160,7 +175,10 @@ class VoiceProfile {
   /// Done writing (tests).
   Future<void> get saved => _saving;
 
-  static Float32List _unit(Float32List v) {
+  static Float32List _unit(Float32List v) => unit(v);
+
+  /// [v] scaled to length 1 (as it is when it is all zeros).
+  static Float32List unit(Float32List v) {
     var n = 0.0;
     for (final x in v) {
       n += x * x;

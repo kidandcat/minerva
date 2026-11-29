@@ -318,6 +318,65 @@ void main() {
       expect(made.text, "error: routines can't run in a project here");
     });
 
+    test('a routine a speaker below level 3 asked for runs at their level, and theirs alone to change', () async {
+      var now = DateTime(2026, 11, 23, 8, 0); // Monday
+      final fired = <String>[];
+      File('${tmp.path}/projects/Faro/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('Faro.\n');
+      final r = Routines(
+        store: store,
+        notify: fired.add,
+        projects: Projects('${tmp.path}/projects', home: tmp.path),
+        startWorker: (title, task, {required cwd, required origin}) async => 1,
+        clock: () => now,
+      );
+      final guest = (await r.call('create_routine', {
+        'name': 'Agua',
+        'prompt': 'Recuérdale beber agua.',
+        'schedule': {'type': 'daily', 'time': '09:00'},
+        Routines.levelKey: 2,
+      }));
+      expect(guest.isError, isFalse);
+      await r.call('create_routine', {
+        'name': 'Mía',
+        'prompt': 'Lee mis correos.',
+        'schedule': {'type': 'daily', 'time': '09:30'},
+        Routines.levelKey: 3,
+      });
+      // A worker is the owner's to ask for.
+      final project = await r.call('create_routine', {
+        'name': 'P',
+        'prompt': 'x',
+        'schedule': {'type': 'daily', 'time': '10:00'},
+        'project': 'Faro',
+        Routines.levelKey: 2,
+      });
+      expect(project.text, contains('only the owner'));
+      expect((await r.call('update_routine', {'id': 1, 'project': 'Faro', Routines.levelKey: 2})).isError, isTrue);
+      // The owner's routine is not a guest's to change or delete; their own is.
+      expect((await r.call('delete_routine', {'id': 2, Routines.levelKey: 2})).text, contains('not theirs to change'));
+      expect((await r.call('update_routine', {'id': 2, 'enabled': false, Routines.levelKey: 1})).isError, isTrue);
+      expect((await r.call('update_routine', {'id': 1, 'prompt': 'Recuérdale beber agua fría.', Routines.levelKey: 2})).isError,
+          isFalse);
+      expect((await r.call('update_routine', {'id': 1, 'enabled': true, Routines.levelKey: 1})).isError, isTrue);
+
+      now = DateTime(2026, 11, 23, 9, 0, 30);
+      r.tick();
+      expect(fired.last, startsWith('[routine 1 «Agua», due 2026-11-23 09:00 (Mon), run 1; level 2: '));
+      expect(Routines.levelOf(fired.last), 2);
+      now = DateTime(2026, 11, 23, 9, 30, 30);
+      r.tick();
+      expect(fired.last, startsWith('[routine 2 «Mía»'));
+      expect(Routines.levelOf(fired.last), 3);
+      // Missed together: the header says the lowest level among them.
+      now = DateTime(2026, 11, 24, 12, 0);
+      r.tick();
+      expect(fired.last, startsWith('[routine missed'));
+      expect(Routines.levelOf(fired.last), 2);
+      expect(Routines.levelOf('[worker 3 «x» finished]; level 1: x'), 3);
+    });
+
     test('missed runs of a schedule up to now', () {
       final first = DateTime(2026, 11, 23, 9, 0);
       expect(Routines.runsUntil({'type': 'interval', 'minutes': 60}, first, DateTime(2026, 11, 23, 9, 30)), (1, first));
@@ -336,10 +395,11 @@ void main() {
     });
   });
 
-  test('a v5 database gains the routine project and the worker origin, keeping its rows', () async {
+  test('a v5 database gains the routine project and level and the worker origin, keeping its rows', () async {
     final dir = '${tmp.path}/v5';
     final old = await Store.open(dir);
     old.db.execute('''
+      ALTER TABLE routines DROP COLUMN level;
       ALTER TABLE routines DROP COLUMN project;
       ALTER TABLE workers DROP COLUMN origin;
       PRAGMA user_version = 5;
@@ -347,9 +407,9 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 6);
-    final r = s.db.select('SELECT name, project FROM routines').single;
-    expect((r['name'], r['project']), ('Agua', null));
+    expect(s.db.select('PRAGMA user_version').first.values.first, 7);
+    final r = s.db.select('SELECT name, project, level FROM routines').single;
+    expect((r['name'], r['project'], r['level']), ('Agua', null, null));
     expect(s.db.select('SELECT origin FROM workers'), isEmpty);
     s.close();
   });

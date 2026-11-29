@@ -121,6 +121,17 @@ class PresenceSignal extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _cueSeq = 0;
+
+  /// How many times Minerva heard her name ([cue]); a view flashes the orb when it grows.
+  int get cueSeq => _cueSeq;
+
+  /// The wake word was heard: the orb flashes, so the user knows to go on talking.
+  void cue() {
+    _cueSeq++;
+    notifyListeners();
+  }
+
   /// Most background workers the gyroscope shows, one ring each. Past it the
   /// orb is full: newer workers wait, unseen, for a ring to free up.
   static const int maxWorkers = 8;

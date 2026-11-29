@@ -40,6 +40,7 @@ class WakeWord {
   static String? strip(String text) {
     final folded = _fold(text);
     final words = _word.allMatches(folded).toList();
+    if (words.length <= 2 && _misheardAlone.contains(words.map((w) => _sound(w[0]!)).join())) return '';
     for (var i = 0; i <= maxBefore && i < words.length; i++) {
       // The name heard as one word or split in two or three ("mi nerva", "miner va").
       int? best;
@@ -67,6 +68,10 @@ class WakeWord {
   static const _notName = {'mierda', 'hierba', 'ierba', 'yerba', 'enerba', 'mineria', 'minerias'};
 
   static final _nameEnd = RegExp(r'[rl][bd]a$');
+
+  /// "Minerva" said alone, too short for Parakeet to tell its language, comes out as English
+  /// ("Me never.", "Mine of.", "Minerve."): taken as the name only when that is all that was said.
+  static const _misheardAlone = {'meneber', 'mineber', 'mineof', 'menerbe', 'minerbe', 'minerb', 'menerb'};
 
   /// How far [joined] (the [words] together) is from the name, or null when it is not the name.
   /// Parakeet's spellings of it: "minerba", "menerva", "minelva", "minera" (one edit); with the

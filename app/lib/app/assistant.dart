@@ -54,9 +54,13 @@ import '../voice/listener.dart';
 import '../voice/model_store.dart';
 import '../voice/biometrics.dart';
 import '../voice/speaker.dart';
+import '../voice/speaker_id.dart';
 import '../voice/voice_gate.dart';
+import '../voice/voice_levels.dart';
 import '../voice/voice_pin.dart';
 import '../voice/voice_profile.dart';
+import '../voice/voice_speakers.dart';
+import '../voice/voice_tools.dart';
 import '../voice/wake_word.dart';
 import '../webhooks/resend.dart';
 import '../webhooks/webhook_tools.dart';
@@ -160,6 +164,25 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// What was said and waits for the owner to confirm it is theirs, or null.
   _Held? _held;
+
+  /// The other people's voices, told apart and given a level by the owner (the `voice_*` tools).
+  late final VoiceSpeakers _speakers;
+
+  /// What levels 1 and 2 may use.
+  late final VoiceLevels _levels;
+
+  /// What the turn in progress may do (see `voice_levels.dart`): 3 for all that does not come by
+  /// voice; a tool beyond it asks for the owner's fingerprint first ([_elevate]).
+  int _turnLevel = 3;
+
+  /// The owner's fingerprint asked for in turn [_elevatingFor]: its other tools wait for the
+  /// same answer.
+  Future<bool>? _elevating;
+  int _elevatingFor = -1;
+
+  /// The level and speaker tag of the last voice turn, for what a barge-in carries over.
+  int _lastLevel = 3;
+  String? _lastSpeaker;
 
   /// How long the owner has to confirm; then the order is dropped.
   static const confirmTimeout = Duration(seconds: 60);
@@ -331,6 +354,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         '${store.dir}/vault',
         '${store.dir}/secrets',
         '${store.dir}/voice_pin.json',
+        '${store.dir}/voice_profile.json',
+        '${store.dir}/voice_speakers.json',
         '${store.dir}/webhooks/hooks.json',
         '${store.dir}/webhooks/secret',
         '${store.dir}/webhooks/certs',
@@ -338,6 +363,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// All the display's tools: a turn started by a webhook can use them ([Untrusted.webhookTools]).
   static final _displayTools = {for (final t in DisplayController.toolSpecs) t.name};
+
+  /// Every tool the brain has from Minerva, to check the lists of voice_level_tools.
+  Set<String> get _toolNames => {
+        ..._displayTools,
+        _snapshotTool.name,
+        _windowTool.name,
+        _languageTool.name,
+        VaultTools.requestTool.name,
+        for (final p in providers)
+          for (final t in p.tools) t.name,
+      };
 
   /// The turn in progress was started by a webhook or an email (third-party text): tools outside
   /// [Untrusted.webhookTools] and the display wait for the user.
@@ -448,6 +484,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       wakeTimeout = timeout != null && timeout >= 1 ? timeout : defaultWakeTimeout;
       _profile = VoiceProfile('${store.dir}/voice_profile.json', model: speakerFile);
       await _profile.load();
+      _speakers = VoiceSpeakers('${store.dir}/voice_speakers.json', model: speakerFile);
+      await _speakers.load();
+      _levels = VoiceLevels(get: store.get, set: store.set);
       _gate.conversation = Duration(minutes: wakeTimeout);
       _pin = VoicePin('${store.dir}/voice_pin.json');
       await _pin.load();
@@ -554,6 +593,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           phone: (args) async => phone?.call(CameraTools.tool.name, args, timeout: const Duration(seconds: 45)),
         ),
         PhoneTools(phone: () => phone, vault: vault),
+        VoiceTools(speakers: _speakers, levels: _levels, owner: _profile, knownTools: () => _toolNames),
       ];
       _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: speechLanguage);
       _listener = await Listener.start(vadModel: models.vad, parakeetDir: models.parakeet);
@@ -669,31 +709,43 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
-  /// Compares the utterance's voice with the owner's, learning it meanwhile: the orb shows how
-  /// sure it is, and in automatic mode another voice turns wake word mode on for [wakeTimeout]
-  /// minutes. The sighting the [VoiceGate] keeps, or null when it could not judge the voice (not
-  /// enrolled yet, too short).
+  /// Tells who spoke the utterance, over all of it and stretch by stretch ([SpeakerId]), learning
+  /// the voices meanwhile: the orb shows how sure it is of the owner, and in automatic mode
+  /// another voice turns wake word mode on for [wakeTimeout] minutes. The sighting the
+  /// [VoiceGate] keeps, or null when it could not judge the voice (not enrolled yet, too short).
   VoiceSighting? _hearVoice(Utterance e) {
     final v = e.voice;
     if (v == null || (voiceId != VoiceIdState.enrolling && voiceId != VoiceIdState.ready)) return null;
     final learned = _profile.samples;
-    final match = _profile.hear(v, e.seconds);
-    final score = _profile.lastScore;
-    debugPrint('voice: ${match.name}${score == null ? '' : ' ${score.toStringAsFixed(2)}'} '
-        '(${e.seconds.toStringAsFixed(1)}s, profile of ${_profile.samples})');
+    final now = DateTime.now();
+    final id = SpeakerId.identify(
+        owner: _profile, others: _speakers, voice: v, windows: e.windows, seconds: e.seconds, now: now);
+    debugPrint('voice: ${id ?? 'not judged'} (${e.seconds.toStringAsFixed(1)}s, ${e.windows.length} stretches, '
+        'profile of ${_profile.samples})');
     if (_profile.ready) voiceId = VoiceIdState.ready;
     if (_profile.samples != learned) notifyListeners();
-    if (score == null) return null;
-    presence.showVoice(VoiceProfile.confidence(score));
-    if (match == VoiceMatch.foreign && wakeMode == WakeMode.auto) _setForeign(true);
-    return _gate.heard(match, DateTime.now());
+    if (id == null) return null;
+    presence.showVoice(VoiceProfile.confidence(id.ownerScore));
+    if (id.isOther && wakeMode == WakeMode.auto) _setForeign(true);
+    return _gate.heard(id, now);
   }
 
-  /// What was just said waits for the owner to confirm it is theirs ([VoiceGate]; always on): once
-  /// the profile is enrolled; until then everything is taken as before.
-  bool _mustConfirm(VoiceSighting? seen) {
-    if (voiceId != VoiceIdState.ready || !_profile.ready) return false;
-    return _gate.check(seen?.match, DateTime.now()) == GateVerdict.confirm;
+  /// What to do with what was just said, from its voice ([VoiceGate]; always on) once the owner's
+  /// profile is enrolled: until then everything is taken at level 3, as before.
+  GateDecision _decide(VoiceSighting? seen) {
+    if (voiceId != VoiceIdState.ready || !_profile.ready) return const GateDecision(GateVerdict.take, 3);
+    return _gate.check(seen?.identity, DateTime.now());
+  }
+
+  /// How a voice turn's speaker is told to the brain ("Olga, level 1, 0.78"; see
+  /// [VoiceLevels.promptSection]).
+  String _speakerTag(VoiceSighting? seen, int level) {
+    if (voiceId != VoiceIdState.ready || !_profile.ready) return 'owner?, level $level, unverified (voice profile not ready)';
+    final id = seen?.identity;
+    if (id == null) return '${level == 3 ? 'owner' : 'unknown'}, level $level, too short to judge';
+    final mixed = id.mixedWith == null ? '' : ', mixed with ${id.mixedWith}';
+    final trusted = id.kind == SpeakerKind.unsure ? ' (trusted: fingerprint a moment ago)' : '';
+    return '${id.label}, level $level, ${id.score.toStringAsFixed(2)}$trusted$mixed';
   }
 
   /// Holds [text] until the owner confirms it; what is said meanwhile joins it.
@@ -737,13 +789,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _profile.confirmed(v, seconds);
     }
     if (_profile.samples != learned) debugPrint('voice: learned from the confirmed utterance');
-    if (wakeMode == WakeMode.auto && _foreign && !_gate.foreignAround(now)) _setForeign(false);
+    if (wakeMode == WakeMode.auto && _foreign && !_gate.othersAround(now)) _setForeign(false);
     if (busy) {
       _stopTurn();
       _carry = '';
     }
     _turnSpeechEnd = null;
-    _ask(held.texts.join(' '));
+    _lastLevel = 3;
+    _lastSpeaker = 'owner, level 3, confirmed by fingerprint';
+    _ask(held.texts.join(' '), level: 3, speaker: _lastSpeaker);
   }
 
   /// Asks the owner to confirm: on the phone while it is connected (its fingerprint, or its PIN
@@ -914,6 +968,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         webhooks?.promptSection() ?? '',
         telegram?.promptSection() ?? '',
         externalMcp.promptSection(),
+        _levels.promptSection(),
       ]),
       mcpUrl: _mcp.url,
       workDir: '${store.dir}/brain',
@@ -1114,6 +1169,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final p = phone;
     if (p == null || !p.active) return;
     p.pushState({
+      // Counts the wake word's cues: the phone's orb flashes when it changes.
+      'cue': presence.cueSeq,
       'mode': presence.mode.name,
       'activity': activity,
       'heard': lastHeard,
@@ -1221,8 +1278,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         final wasBargeIn = _barged;
         _barged = false;
         // Not what is heard over Minerva's own voice (it may carry its echo).
-        final seen = !busy || wasBargeIn ? _hearVoice(e) : null;
+        final seen = !speaking || wasBargeIn ? _hearVoice(e) : null;
+        final decision = _decide(seen);
+        if (seen != null && decision.verdict == GateVerdict.ignore) {
+          // A voice that may not talk to Minerva (level 0): nothing happens, not even the wake
+          // word's cue.
+          debugPrint('voice: ignored ${e.seconds.toStringAsFixed(1)}s ("${e.text}")'
+              '${wasBargeIn ? ', her voice stopped' : ''}');
+          return _heardNothing();
+        }
         var said = e.text;
+        // "Minerva" was said: the orb flashes and a short beep sounds instead of the tick.
+        final named = WakeWord.strip(said) != null;
         if (wakeActive) {
           // Only what begins with "Minerva" (or follows "Minerva" alone) is for her, also after it
           // stopped her voice.
@@ -1236,7 +1303,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (busy && !wasBargeIn) _stopTurn();
           if (rest.isEmpty && said.isNotEmpty) {
             debugPrint('wake word: "$said", the next utterance is for Minerva');
-            _earconTick();
+            _wakeCue();
             return _heardNothing();
           }
           said = rest;
@@ -1249,6 +1316,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           _stopTurn();
         }
         var text = said;
+        var level = decision.level;
+        var speaker = _speakerTag(seen, level);
         if (text.isEmpty) {
           // A short word Parakeet could not make out. If it cut off the answer to what the user
           // had just said, that is asked again rather than lost; otherwise back to listening.
@@ -1256,19 +1325,38 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (!wasBargeIn || _carry.isEmpty) return _heardNothing();
           text = _carry;
           _carry = '';
+          level = _lastLevel;
+          speaker = _lastSpeaker ?? speaker;
         } else if (_carry.isNotEmpty) {
           text = '$_carry $text';
           _carry = '';
+          // Two people's words in one turn: the least-trusted one's level.
+          if (_lastLevel < level) {
+            level = _lastLevel;
+            speaker = _lastSpeaker ?? speaker;
+          }
+        }
+        // While an order waits for the owner's confirmation, only what may be the owner's joins it.
+        if (_held != null && ((seen?.identity.isOther ?? false) || decision.verdict == GateVerdict.ignore)) {
+          debugPrint('voice: "$text" is not joined to the order waiting to be confirmed (${seen?.identity ?? 'too short'})');
+          return _heardNothing();
+        }
+        if (_held == null && decision.verdict == GateVerdict.ignore) {
+          // Too short to judge, with a voice around that may not talk to Minerva.
+          debugPrint('voice: ignored "$text" (too short to judge, a level 0 voice is around)');
+          return _heardNothing();
         }
         _lastText = text;
         lastHeard = text;
         debugPrint('heard: "$text" (${e.seconds.toStringAsFixed(1)}s, '
             'stt done ${e.sttDone.difference(e.speechEnd).inMilliseconds}ms after speech end)');
-        _earconTick();
-        // Alone with Minerva and a voice the profile is not sure of: the owner confirms first.
-        if (_held != null || _mustConfirm(seen)) return _confirmFirst(text, e, seen);
+        named ? _wakeCue() : _earconTick();
+        // A voice the profile is not sure of: the owner confirms first.
+        if (_held != null || decision.verdict == GateVerdict.confirm) return _confirmFirst(text, e, seen);
         _turnSpeechEnd = e.speechEnd;
-        _ask(text);
+        _lastLevel = level;
+        _lastSpeaker = speaker;
+        _ask(text, level: level, speaker: speaker);
     }
   }
 
@@ -1333,13 +1421,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Starts a turn. [telegram]: it is answered on Telegram; [notice]: a worker report, routine or
   /// webhook (not something the user did, so it does not change where they are). While the mic
   /// is muted it is answered on Telegram too, when the chat can be written to.
-  void _ask(String text, {bool telegram = false, bool notice = false}) {
+  ///
+  /// [level]: what the turn may do (see `voice_levels.dart`; 3 but for voice turns and routines a
+  /// speaker below level 3 created), [speaker]: who said it, for a voice turn ([_speakerTag]).
+  void _ask(String text, {bool telegram = false, bool notice = false, int level = 3, String? speaker}) {
     final event = text.startsWith('[display]') || text.startsWith('[page]') || text.startsWith('[worker') ||
         text.startsWith('[routine') || text.startsWith('[webhook') || text.startsWith('[unmuted]') ||
         text.startsWith('[mcp]');
     // A webhook or an email starts this turn: until the next one, only some tools work.
     _thirdPartyTurn = text.startsWith('[webhook');
-    store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : text);
+    _turnLevel = text.startsWith('[routine') ? math.min(level, Routines.levelOf(text)) : level;
+    _elevating = null;
+    final tag = speaker == null ? '' : '[speaker: $speaker] ';
+    store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : '$tag$text');
     _idleCompaction?.activity();
     if (!notice) _lastOnTelegram = telegram;
     final p = phone;
@@ -1362,7 +1456,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     // Back to the first choice whose provider is not out (the preferred one once its limit is over).
     final want = limits.pick(brainChain, unavailable: unavailableProviders);
     if (want != activeBrainModel && !_brain.busy) _runBrainOn(want);
-    _lastSent = '[${formatStamp(DateTime.now())}]$where $text';
+    _lastSent = '[${formatStamp(DateTime.now())}]$where $tag$text';
     _sendToBrain(_lastSent!);
     _updatePresence();
     notifyListeners();
@@ -1613,6 +1707,55 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       debugPrint('tool $name withheld: the turn was started by a webhook');
       return ToolResult.error(Untrusted.withheld(name));
     }
+    var elevated = false;
+    if (!_levels.allows(_turnLevel, name)) {
+      final error = await _elevate(name);
+      if (error != null) return ToolResult.error(error);
+      elevated = true;
+    }
+    // A routine remembers the level of who created it, and runs at it.
+    if (Routines.levelTools.contains(name)) args = {...args, Routines.levelKey: _turnLevel};
+    final r = await _runTool(name, args);
+    if (!elevated) return r;
+    return ToolResult('[the owner confirmed with their fingerprint: this turn is level 3 now]\n${r.text}',
+        png: r.png, jpeg: r.jpeg, isError: r.isError);
+  }
+
+  /// [name] is beyond what the turn's speaker may do: the owner confirms with their fingerprint
+  /// (or the PIN) that they want it, and the rest of the turn is level 3. Null when they did, else
+  /// the error the brain gets. One question per turn: its other tools wait for the same answer.
+  Future<String?> _elevate(String name) async {
+    final level = _turnLevel;
+    final gen = _generation;
+    if (_elevatingFor != gen || _elevating == null) {
+      _elevatingFor = gen;
+      _elevating = _askElevation(name, level);
+    }
+    final ok = await _elevating!;
+    if (gen != _generation) return 'error: the turn was interrupted';
+    if (!ok) {
+      return 'error: $name needs a higher level than the speaker\'s (level $level) and the owner did not '
+          'confirm it with their fingerprint. Tell them you can\'t do that for them.';
+    }
+    _turnLevel = 3;
+    return null;
+  }
+
+  Future<bool> _askElevation(String name, int level) async {
+    // Another confirmation is on screen (an order waiting for it): not two at once.
+    if (_held != null || _pinEntry != null) return false;
+    debugPrint('voice: $name is beyond level $level, asking for the owner\'s fingerprint');
+    _setActivity(strings.confirmIdentityActivity);
+    final r = await _checkOwner().timeout(confirmTimeout, onTimeout: () {
+      _abandonCheck();
+      return AuthResult.cancel;
+    });
+    if (activity == strings.confirmIdentityActivity) _setActivity('');
+    debugPrint('voice: the owner\'s fingerprint for $name: ${r.name}');
+    return r == AuthResult.ok;
+  }
+
+  Future<ToolResult> _runTool(String name, Map<String, dynamic> args) async {
     for (final p in providers) {
       if (p.handles(name)) {
         _setActivity(_activityFor(name, strings));
@@ -1794,6 +1937,33 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _earconTick() {
     final e = _earcon;
     if (e != null && !_playing) _play(e);
+  }
+
+  /// "Minerva" was heard: the orb flashes (here and on the phone, through [_pushState]) and a
+  /// short soft beep sounds. It plays once the utterance ended (and its audio is cut): it can't be
+  /// in what is transcribed, and the echo canceller keeps it out of what comes next.
+  void _wakeCue() {
+    presence.cue();
+    final b = _beep ??= _makeBeep(_speaker.sampleRate);
+    if (!_playing) _play(b);
+  }
+
+  Float32List? _beep;
+
+  /// A discreet 110 ms two-note beep (a fifth up), quieter than the voice.
+  static Float32List _makeBeep(int rate) {
+    final n = (rate * 0.11).round();
+    final half = n ~/ 2;
+    final out = Float32List(n);
+    for (var i = 0; i < n; i++) {
+      final first = i < half;
+      final k = first ? i : i - half;
+      final len = first ? half : n - half;
+      final env = math.sin(math.pi * k / len);
+      final f = first ? 880.0 : 1320.0;
+      out[i] = 0.07 * env * env * math.sin(2 * math.pi * f * i / rate);
+    }
+    return out;
   }
 
   /// A soft 40 ms tick that says "heard you".

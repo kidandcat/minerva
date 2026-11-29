@@ -69,6 +69,15 @@ void main() {
       expect(WakeWord.strip('Hola Minerva'), '');
     });
 
+    test('"Minerva" alone heard as English by Parakeet counts, but only when that is all', () {
+      for (final alone in ['Me never.', 'Mine of.', 'Minerve.', 'Mi never', 'Me nerve.']) {
+        expect(WakeWord.strip(alone), '', reason: alone);
+      }
+      expect(WakeWord.strip('Me never said that'), isNull);
+      expect(WakeWord.strip('I mean, mine of course'), isNull);
+      expect(WakeWord.strip('May I.'), isNull);
+    });
+
     test('other utterances are not for Minerva', () {
       for (final said in [
         '',
