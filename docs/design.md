@@ -323,10 +323,11 @@ servers by herself; she never needs a settings screen for this. They are kept in
 config: `type` stdio (`command`, `args`, `env`, `cwd`) or http (`url`, `headers`), plus a `description`.
 The servers are **proxied**, not given to the agent CLI. Every provider (Claude, Antigravity, Codex)
 and every worker reaches them the same way, through Minerva's own tools:
-- `mcp_add {name, description?, command?+args?/env?/cwd? | url?+headers?}` adds a server or replaces
-  the one with the same name. It connects to check the server and returns its tools.
-- `mcp_remove {name}` removes a server.
-- `mcp_list` lists the servers, how each one runs and their tools or last error.
+- `mcp_add {name, description?, command?+args?/env?/cwd? | url?+headers?+oauth_client_id?/oauth_client_secret?/oauth_scope?}`
+  adds a server or replaces the one with the same name. It connects to check the server and returns
+  its tools, or says that it opened an OAuth sign-in in the browser.
+- `mcp_remove {name}` removes a server (and deletes and revokes its OAuth sign-in).
+- `mcp_list` lists the servers, how each one runs, their OAuth state, and their tools or last error.
 - `mcp_tools {server, tool?}` gives the descriptions and input schemas.
 - `mcp_call {server, tool, arguments}` calls a tool.
 
@@ -335,8 +336,51 @@ running: there is no restart and no reload. Secrets are written as `{{vault:name
 way. Minerva fills them in only when she starts a stdio server or sends an HTTP request, so they
 never reach an agent's config, a command line or the file. Results go through the vault scrubber.
 Connections open on first use and stay open until the server is removed or exits. Stdio commands
-resolve on the login shell's PATH. The prompt lists the servers by name and description. OAuth-only
-servers (e.g. Melso's) are not supported yet: they need a static token in `headers`.
+resolve on the login shell's PATH. The prompt lists the servers by name and description.
+
+**OAuth sign-in of HTTP servers** (`lib/mcp/mcp_oauth.dart`, the MCP authorization spec). An HTTP
+server with no `Authorization` header of its own gets the transport's token provider. When it answers
+401 (or 403 `insufficient_scope`), `McpOAuth` signs in:
+1. An MCP `initialize` without a token reads the server's `WWW-Authenticate` Bearer challenge
+   (`resource_metadata`, `scope`).
+2. It reads the protected resource metadata (RFC 9728): the challenge's URL first, then the
+   well-known URLs for the path and for the root. The `resource` must be on the server's origin.
+   A server without this metadata is taken as its own authorization server (the older spec).
+3. It reads the authorization server metadata (RFC 8414, then OpenID discovery, with the
+   path-aware URLs). The issuer must match, and PKCE `S256` must be supported when the server
+   lists its methods. Every endpoint must be HTTPS (HTTP only on loopback).
+4. The client is the one in the server's config (`oauth.clientId`/`clientSecret`, for servers without
+   registration), or one registered before for the same URL, issuer, redirect and scope. Otherwise
+   it uses dynamic registration (RFC 7591): `client_name` Minerva, `application_type` native,
+   auth method `none` when the server allows it.
+5. A loopback listener opens on `127.0.0.1:28418` (any free port when that one is taken). The
+   redirect is `http://127.0.0.1:<port>/callback`.
+6. The authorization link (code + PKCE S256, `state`, `resource` per RFC 8707, scope from the
+   config, the challenge or the metadata) opens in the default browser (`open`). The tool's answer
+   carries the link.
+7. The callback must carry the same `state`, and the issuer's `iss` when the server sends it
+   (RFC 9207). The browser page never repeats the code. The code is exchanged for tokens. Then
+   `[mcp] Signed in to the MCP server X; its N tools are ready…` reaches the brain as an event;
+   a refusal or 10 minutes without a sign-in sends `[mcp] … failed`.
+
+Each server's sign-in is stored in the vault as the credential `mcp-oauth-<server>`:
+- `access_token`, `refresh_token` and `client_secret` are secret fields, encrypted and scrubbed
+  from every result.
+- `client_id` and `meta` (endpoints, resource, expiry, the URL it belongs to) are plain fields.
+
+It is never kept in `mcp_servers.json` or in the log. A token that expires within a minute is
+renewed before the request; renewals run one at a time per server, because refresh tokens rotate.
+A 401 in the middle of a session renews the token once and connects again. `invalid_grant` drops
+the tokens, and `invalid_client` also drops a dynamic client. Only then does the next use open a new
+sign-in. Network errors keep the tokens. Re-adding a server with the same URL keeps its sign-in;
+another URL drops it. `mcp_remove` deletes the credential for good (no trash), then revokes the
+refresh and access tokens (RFC 7009, best effort, 5 s). Workers share the same `ExternalMcp`, so
+they use the same sign-ins.
+
+The `mcp_dart` transport's own `OAuthAuthorizationCodeProvider` is not used: it keeps dynamic
+registrations only in memory and never renews tokens. OpenBot's sign-ins
+(`openbot-mcp-oauth-v1.json`, sealed with Electron safeStorage) are not migrated. Refresh tokens
+rotate, so two apps that share one would log each other out.
 
 ### 3.5 Host tools: commands, files and computer use
 
