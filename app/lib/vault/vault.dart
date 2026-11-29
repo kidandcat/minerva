@@ -314,13 +314,16 @@ class Vault extends ChangeNotifier {
   }
 
   /// Saves [fields] under [name]: fields given replace the ones with the same name, the others
-  /// are kept. Empty values are ignored.
-  Future<Credential> save(String name, String description, List<VaultField> fields) async {
+  /// are kept ([replace]: dropped). Empty values are ignored.
+  Future<Credential> save(String name, String description, List<VaultField> fields, {bool replace = false}) async {
     if (loadError != null) throw VaultException(loadError!);
     name = normalizeName(name);
     if (!validName(name)) throw VaultException('invalid credential name "$name" (use a slug like github)');
     final old = _items[name];
-    final merged = <String, VaultField>{for (final f in old?.fields ?? const <VaultField>[]) f.name: f};
+    final merged = <String, VaultField>{
+      if (!replace)
+        for (final f in old?.fields ?? const <VaultField>[]) f.name: f,
+    };
     for (final f in fields) {
       if (!validFieldName(f.name)) throw VaultException('invalid field name "${f.name}"');
       if (f.value.isEmpty) continue;
@@ -341,11 +344,12 @@ class Vault extends ChangeNotifier {
   }
 
   /// Moves [name] to the trash (see [restore]); false when there is no such credential.
-  Future<bool> delete(String name) async {
+  /// [trash] false deletes it for good (Minerva's own records, e.g. a sign-in being removed).
+  Future<bool> delete(String name, {bool trash = true}) async {
     if (loadError != null) throw VaultException(loadError!);
     final c = _items.remove(normalizeName(name));
     if (c == null) return false;
-    _trash[c.name] = (c, now());
+    if (trash) _trash[c.name] = (c, now());
     // Values stay in the scrub list: a deleted secret may still be in outputs.
     try {
       await _persist();
