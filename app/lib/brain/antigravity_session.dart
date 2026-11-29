@@ -27,6 +27,7 @@ class AntigravitySession implements BrainSession {
     this.describe = false,
     this.builtinTools = webTools,
     this.replayUserMessages = false,
+    this.executable,
   });
 
   /// Antigravity model id, thinking level included (`gemini-4-neon-low`; see
@@ -50,6 +51,9 @@ class AntigravitySession implements BrainSession {
   /// Emit [MessageTaken] for each sent message as it goes to Antigravity (a message sent while a
   /// turn runs steers that turn instead of getting its own).
   final bool replayUserMessages;
+
+  /// The `agy` to run instead of the one on the PATH (tests).
+  final String? executable;
 
   static const webTools = {'search_web', 'read_url_content'};
   static const fileTools = {...webTools, 'view_file', 'list_dir', 'grep_search', 'find_by_name'};
@@ -83,6 +87,9 @@ class AntigravitySession implements BrainSession {
 
   /// The turn's text since its last tool call (its final message: what a worker reports).
   final _reply = StringBuffer();
+
+  /// The model API's error that ended the turn in progress, if any (see [apiError]).
+  String? _apiError;
   final _toolIndex = <String, int>{};
   final _toolJson = <String, String>{};
   final _log = StringBuffer();
@@ -98,7 +105,7 @@ class AntigravitySession implements BrainSession {
 
   Future<void> _start() async {
     final env = await loginEnvironment();
-    final agy = findExecutable('agy', env['PATH']!);
+    final agy = executable ?? findExecutable('agy', env['PATH']!);
     if (agy == null) throw StateError(notInstalled);
     // The CLI updates itself on its own schedule, not in the middle of a conversation.
     env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
@@ -242,6 +249,7 @@ Tools in this session:
     }
     busy = true;
     _discard = false;
+    _apiError = null;
     _inFlight = text;
     final id = _nextId++;
     // A prompt sent while a turn runs steers it: the earlier prompt is answered at once and this
@@ -270,9 +278,13 @@ Tools in this session:
     _reply.clear();
     _toolIndex.clear();
     _toolJson.clear();
+    final apiError = _apiError;
+    _apiError = null;
     String? err;
     if (!interrupted) {
-      if (error != null) {
+      if (apiError != null) {
+        err = 'antigravity: $apiError';
+      } else if (error != null) {
         err = error is AcpError && error.authRequired ? notSignedIn : '$error';
       } else if (stop == 'refusal') {
         err = 'antigravity refused the request';
@@ -408,6 +420,13 @@ Tools in this session:
         final content = u['content'];
         if (content is Map && content['type'] == 'text' && content['text'] is String) {
           final text = content['text'] as String;
+          final failed = apiError(text);
+          if (failed != null) {
+            // Not the model's words: an error for the turn (so a quota moves on to the fallback).
+            _apiError = failed;
+            _addLog('antigravity: $failed\n');
+            return;
+          }
           _reply.write(text);
           _events.add(TextDelta(text));
         }
@@ -431,6 +450,16 @@ Tools in this session:
         }
     }
   }
+
+  /// The model API's error in [text], or null when it is the model's own text. Antigravity
+  /// reports a failed request (a tool schema Gemini refuses, a quota, an outage) as the turn's
+  /// message, e.g. "\n⚠ INVALID_ARGUMENT (code 400): …", and ends the turn as if it went well.
+  static String? apiError(String text) {
+    final m = _apiErrorLine.firstMatch(text.trim());
+    return m == null ? null : text.trim().substring(m.end).trim();
+  }
+
+  static final _apiErrorLine = RegExp(r'^⚠\uFE0F?\s*(?=[A-Z][A-Z_]+ \(code \d+\))');
 
   static String _shortName(String name) => name.startsWith(_prefix) ? name.substring(_prefix.length) : name;
 

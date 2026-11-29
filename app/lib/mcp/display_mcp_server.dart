@@ -86,8 +86,7 @@ class DisplayMcpServer {
       server.registerTool(
         t.name,
         description: t.description,
-        // Round-trip through JSON: nested const maps are not Map<String, dynamic>.
-        inputSchema: JsonObject.fromJson(jsonDecode(jsonEncode(t.inputSchema)) as Map<String, dynamic>),
+        inputSchema: JsonObject.fromJson(portableSchema(t.inputSchema)),
         // Antigravity loads MCP tools on demand unless told otherwise: Minerva's are always at hand.
         meta: const {'antigravity/alwaysLoad': true},
         callback: (args, extra) async {
@@ -111,5 +110,34 @@ class DisplayMcpServer {
       );
     }
     return server;
+  }
+
+  /// A copy of [schema] acceptable to every brain: Gemini (Antigravity) refuses the whole
+  /// request, every turn, over one array without `items` anywhere in a tool's schema ("…items:
+  /// missing field"), so each such array gets `items: {}` (any item), which means the same.
+  static Map<String, dynamic> portableSchema(Map<String, dynamic> schema) {
+    // Round-trip through JSON: nested const maps are not Map<String, dynamic>.
+    final copy = jsonDecode(jsonEncode(schema)) as Map<String, dynamic>;
+    void fix(Object? s) {
+      if (s is List) {
+        s.forEach(fix);
+        return;
+      }
+      if (s is! Map) return;
+      final type = s['type'];
+      if ((type == 'array' || (type is List && type.contains('array'))) && !s.containsKey('items')) {
+        s['items'] = <String, dynamic>{};
+      }
+      for (final key in const ['items', 'additionalProperties', 'not', 'anyOf', 'oneOf', 'allOf', 'prefixItems']) {
+        fix(s[key]);
+      }
+      for (final key in const ['properties', 'patternProperties', r'$defs', 'definitions']) {
+        final m = s[key];
+        if (m is Map) m.values.forEach(fix);
+      }
+    }
+
+    fix(copy);
+    return copy;
   }
 }

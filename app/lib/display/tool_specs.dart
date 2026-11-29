@@ -61,14 +61,15 @@ final Map<String, dynamic> _nodeSchema = {
       'description': 'Optional, to target it in update.',
     },
     'text': {'type': 'string'},
-    'items': {'type': 'array', 'description': 'Per type, see above.'},
+    // Gemini refuses an array without items: {} is any item.
+    'items': {'type': 'array', 'description': 'Per type, see above.', 'items': {}},
     'columns': {
       'type': 'array',
       'items': {'type': 'string'},
     },
     'rows': {
       'type': 'array',
-      'items': {'type': 'array'},
+      'items': {'type': 'array', 'items': {}},
     },
     'url': {'type': 'string'},
     'caption': {'type': 'string'},
@@ -144,7 +145,7 @@ final List<DisplayToolSpec> displayToolSpecs = [
       'properties': {
         'id': {'type': 'string'},
         'set': {'type': 'object'},
-        'append': {'type': 'array'},
+        'append': {'type': 'array', 'items': {}},
         'values': {'type': 'object'},
         'remove': {'type': 'boolean'},
       },

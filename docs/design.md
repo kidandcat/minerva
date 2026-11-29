@@ -141,6 +141,17 @@ the user's own `agy`, signed in with their Google account, the way OpenBot (Copi
   `read_url_content`; workers also the read-only file tools) once, and refuses the rest. The system
   prompt append says so. Minerva's MCP tools are flagged `_meta["antigravity/alwaysLoad"]` so
   Antigravity does not defer them.
+- Tool schemas: Gemini refuses the whole request, every turn, over a single array without `items`
+  anywhere in any tool's schema (`…parameters.properties[append].items: missing field`; it names only
+  the first one). `DisplayMcpServer.portableSchema` gives every such array `items: {}` before
+  listing a tool, so no tool can break Antigravity again; untyped values (`data: {}`) and
+  `additionalProperties` are accepted as they are (checked with agy 1.5.19 on 2026-11-29).
+- API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
+  (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
+  chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota
+  moves on to the fallback (§3.1.3).
+- `agy` talks stateless MCP (`server/discover`, no session id): the server's `GET -> 400/404` (no SSE
+  stream) and `POST -> 400` on `notifications/roots/list_changed` in the log are harmless.
 - Each provider keeps its own conversation (`brain_session` for Claude, `brain_session.antigravity`,
   `brain_session.codex`); switching providers stops the answer in progress and goes on with that
   provider's conversation. Workers store `antigravity:<id>` (or `codex:<id>`) and resume on the
