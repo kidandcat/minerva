@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:minerva/projects/projects.dart';
 import 'package:minerva/routines/routines.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/tools/history_tools.dart';
@@ -211,6 +212,112 @@ void main() {
       );
     });
 
+    test('a routine with a project runs as a worker there; without one it still goes to the brain', () async {
+      var now = DateTime(2026, 11, 23, 8, 0);
+      final fired = <String>[];
+      final started = <(String, String, String, String)>[];
+      File('${tmp.path}/projects/Faro/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('Faro: a lighthouse.\n');
+      var fail = false;
+      final r = Routines(
+        store: store,
+        notify: fired.add,
+        projects: Projects('${tmp.path}/projects', home: tmp.path),
+        startWorker: (title, task, {required cwd, required origin}) async {
+          if (fail) throw StateError('no agent');
+          started.add((title, task, cwd, origin));
+          return 40 + started.length;
+        },
+        clock: () => now,
+      );
+      Future<String> create(String project) async => (await r.call('create_routine', {
+            'name': 'x',
+            'prompt': 'x',
+            'schedule': {'type': 'interval', 'minutes': 30},
+            'project': project,
+          }))
+              .text;
+      expect(await create('Nada'), 'error: no project "Nada". Projects: Faro');
+      expect(await create('../projects/Faro'), startsWith('error: no project'));
+      expect(await create(tmp.path), startsWith('error: no project'));
+
+      final made = await r.call('create_routine', {
+        'name': 'Revisar faro',
+        'prompt': 'Revisa los logs del faro.',
+        'schedule': {'type': 'daily', 'time': '09:00'},
+        'project': 'faro', // any case: kept with the folder's own spelling
+      });
+      expect(made.text, 'created routine 1; next run 2026-11-23 09:00 (Mon), as a worker in project Faro');
+      await r.call('create_routine', {
+        'name': 'Agua',
+        'prompt': 'Recuérdale beber agua.',
+        'schedule': {'type': 'daily', 'time': '09:00'},
+      });
+      expect((await r.call('list_routines', {})).text,
+          contains('1 «Revisar faro» daily at 09:00, as a worker in project Faro, next'));
+
+      now = DateTime(2026, 11, 23, 9, 0, 30);
+      r.tick();
+      await Future<void>.delayed(Duration.zero);
+      expect(started.single,
+          ('Revisar faro', 'Revisa los logs del faro.', '${tmp.path}/projects/Faro', 'routine 1 «Revisar faro», run 1'));
+      expect(fired.single, startsWith('[routine 2 «Agua»')); // no project: to the brain, as before
+      expect((await r.call('list_routines', {'id': 1})).text,
+          contains('run 1, due 2026-11-23 09:00 (Mon): ran 2026-11-23 09:00 (Mon) — started worker 41 in project Faro'));
+
+      // Missed: the brain decides, and ran starts the worker then.
+      now = DateTime(2026, 11, 24, 11, 0);
+      r.tick();
+      expect(started, hasLength(1));
+      expect(fired.last, contains('runs as a worker in project Faro: log_routine_run with status ran starts it'));
+      expect((await r.call('log_routine_run', {'run': 3, 'status': 'ran'})).text,
+          'logged run 3 as ran; started worker 42 in project Faro');
+      expect(started.last.$4, 'routine 1 «Revisar faro», run 3');
+      // Logging a run that already ran does not start it again.
+      await r.call('log_routine_run', {'run': 3, 'status': 'ran', 'result': 'ok'});
+      expect(started, hasLength(2));
+
+      // A worker that can't start hands the routine to the brain.
+      fail = true;
+      now = DateTime(2026, 11, 25, 9, 0, 10);
+      r.tick();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+          fired,
+          contains('[routine 1 «Revisar faro», due 2026-11-25 09:00 (Wed), run 5; its worker in project Faro did not '
+              'start: Bad state: no agent, so it comes to you]\nRevisa los logs del faro.'));
+      fail = false;
+
+      // Without its project it comes to the brain again.
+      expect((await r.call('update_routine', {'id': 1, 'project': ''})).text, isNot(contains('project')));
+      expect(store.db.select('SELECT project FROM routines WHERE id = 1').first['project'], isNull);
+      expect((await r.call('update_routine', {'id': 1, 'project': 'Nada'})).isError, isTrue);
+      expect((await r.call('update_routine', {'id': 1, 'project': 'Faro'})).text, endsWith('as a worker in project Faro'));
+      expect((await r.call('update_routine', {'id': 1, 'name': 'Faro'})).text, endsWith('as a worker in project Faro'));
+
+      // Its folder gone: the brain gets it, told why.
+      Directory('${tmp.path}/projects/Faro').deleteSync(recursive: true);
+      now = DateTime(2026, 11, 26, 9, 0, 10);
+      r.tick();
+      expect(
+          fired,
+          contains('[routine 1 «Faro», due 2026-11-26 09:00 (Thu), run 7; '
+              'its project Faro is gone, so it comes to you]\nRevisa los logs del faro.'));
+      expect(started, hasLength(2));
+    });
+
+    test('routines without workers refuse a project', () async {
+      final r = Routines(store: store, notify: (_) {});
+      final made = await r.call('create_routine', {
+        'name': 'x',
+        'prompt': 'x',
+        'schedule': {'type': 'interval', 'minutes': 30},
+        'project': 'Faro',
+      });
+      expect(made.text, "error: routines can't run in a project here");
+    });
+
     test('missed runs of a schedule up to now', () {
       final first = DateTime(2026, 11, 23, 9, 0);
       expect(Routines.runsUntil({'type': 'interval', 'minutes': 60}, first, DateTime(2026, 11, 23, 9, 30)), (1, first));
@@ -227,5 +334,23 @@ void main() {
         first,
       ));
     });
+  });
+
+  test('a v5 database gains the routine project and the worker origin, keeping its rows', () async {
+    final dir = '${tmp.path}/v5';
+    final old = await Store.open(dir);
+    old.db.execute('''
+      ALTER TABLE routines DROP COLUMN project;
+      ALTER TABLE workers DROP COLUMN origin;
+      PRAGMA user_version = 5;
+    ''');
+    old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
+    old.close();
+    final s = await Store.open(dir);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 6);
+    final r = s.db.select('SELECT name, project FROM routines').single;
+    expect((r['name'], r['project']), ('Agua', null));
+    expect(s.db.select('SELECT origin FROM workers'), isEmpty);
+    s.close();
   });
 }

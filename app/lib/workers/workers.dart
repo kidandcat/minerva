@@ -358,15 +358,16 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
 
   /// Starts a worker on [task], in the folder [cwd] (a project) or else the workers' own, on
   /// [choice] (with the workers' backups on other providers) or else the workers' model.
-  Future<int> start(String title, String task, {String? cwd, ModelChoice? choice}) async {
+  /// [origin]: what started it when not the assistant ("routine 3 «…», run 12"), told with its report.
+  Future<int> start(String title, String task, {String? cwd, ModelChoice? choice, String? origin}) async {
     final pinned = choice;
     final chain = _chainFor(pinned);
     final picked = limits.pick(chain, unavailable: unavailable);
     final sessionId = _newStoredId(picked.provider);
     store.db.execute(
-      'INSERT INTO workers(title, task, status, session_id, started, cwd, choice) '
-      "VALUES (?, ?, 'running', ?, ?, ?, ?)",
-      [title, task, sessionId, Store.now(), cwd, pinned == null ? null : jsonEncode(pinned.toJson())],
+      'INSERT INTO workers(title, task, status, session_id, started, cwd, choice, origin) '
+      "VALUES (?, ?, 'running', ?, ?, ?, ?, ?)",
+      [title, task, sessionId, Store.now(), cwd, pinned == null ? null : jsonEncode(pinned.toJson()), origin],
     );
     final id = store.db.lastInsertRowId;
     await _launch(id, title, sessionId, task, cwd: cwd, choice: picked, chain: chain, handoff: task);
@@ -511,12 +512,18 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
         [status, Store.now(), result, w.id]);
     notifyListeners();
     if (status == 'stopped') return;
-    // The report is the worker's own text, and a worker may have read anything: quoted, so it
-    // can't pass for the user or another message.
-    notify('[worker ${w.id} «${Untrusted.line(w.title, 80)}» ${status == 'done' ? 'finished' : 'failed'}]\n'
-        '${Untrusted.quote('report', result)}\n'
-        '(Tell the user briefly; show it on the display if it helps.)');
+    final origin = store.db.select('SELECT origin FROM workers WHERE id = ?', [w.id]).firstOrNull?['origin'];
+    notify(report(w.id, w.title, done: status == 'done', result: result, origin: origin as String?));
   }
+
+  /// The message a finished worker's report reaches the brain in. The report is the worker's own
+  /// text, and a worker may have read anything: quoted, so it can't pass for the user or another
+  /// message.
+  static String report(int id, String title, {required bool done, required String result, String? origin}) =>
+      '[worker $id «${Untrusted.line(title, 80)}» ${done ? 'finished' : 'failed'}'
+      '${origin == null ? '' : ', started by ${Untrusted.line(origin, 120)}'}]\n'
+      '${Untrusted.quote('report', result)}\n'
+      '(Tell the user briefly; show it on the display if it helps.)';
 
   bool stop(int id) {
     final w = _running[id];
@@ -636,7 +643,7 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
 
   String _list() {
     final rows = store.db.select(
-      "SELECT id, title, status, model, progress, cwd FROM workers WHERE status = 'running' "
+      "SELECT id, title, status, model, progress, cwd, origin FROM workers WHERE status = 'running' "
       'OR id IN (SELECT id FROM workers ORDER BY id DESC LIMIT 8) ORDER BY id DESC',
     );
     if (rows.isEmpty) return 'no workers';
@@ -644,6 +651,7 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
         .map((r) => '${r['id']} «${r['title']}» ${r['status']}'
             '${r['model'] == null ? '' : ' on ${r['model']}'}'
             '${r['cwd'] == null ? '' : ' (in ${r['cwd']})'}'
+            '${r['origin'] == null ? '' : ', started by ${r['origin']}'}'
             '${r['progress'] == null ? '' : ' — ${r['progress']}'}')
         .join('\n');
   }
@@ -658,6 +666,7 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
       'worker $id «${r['title']}»: ${r['status']} (started $mins min ago)',
       if (r['model'] != null) 'model: ${r['model']}',
       if (r['cwd'] != null) 'folder: ${r['cwd']}',
+      if (r['origin'] != null) 'started by: ${r['origin']}',
       if (r['progress'] != null) 'progress: ${r['progress']}',
       if (r['result'] != null) 'report:\n${r['result']}',
     ].join('\n'));

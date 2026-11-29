@@ -146,6 +146,17 @@ void main() {
     expect(status, contains('model: Claude · Fable 5.1'));
   });
 
+  test('a report says what started the worker when it was not the assistant', () async {
+    expect(
+        Workers.report(7, 'Revisar faro', done: true, result: 'Todo bien.', origin: 'routine 1 «Revisar faro», run 3'),
+        startsWith('[worker 7 «Revisar faro» finished, started by routine 1 «Revisar faro», run 3]\n<<<report '));
+    expect(Workers.report(7, 'Buscar', done: false, result: 'boom'), startsWith('[worker 7 «Buscar» failed]\n'));
+    add('Revisar faro', 'done', ago: const Duration(minutes: 3), finishedAgo: const Duration(minutes: 1));
+    store.db.execute("UPDATE workers SET origin = 'routine 1 «Revisar faro», run 3'");
+    expect((await workers.call('list_workers', {})).text, contains('1 «Revisar faro» done, started by routine 1'));
+    expect((await workers.call('worker_status', {'id': 1})).text, contains('started by: routine 1 «Revisar faro», run 3'));
+  });
+
   testWidgets('the panel shows each worker and nothing without them', (tester) async {
     Widget app() => MaterialApp(
           locale: const Locale('es'),

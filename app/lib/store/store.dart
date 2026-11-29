@@ -138,6 +138,15 @@ class Store {
         PRAGMA user_version = 5;
       ''');
     }
+    if (version < 6) {
+      // The project a routine runs in as a worker (a folder name under projects; null: it goes to
+      // the brain), and what started a worker when it was not the assistant (a routine's run).
+      db.execute('''
+        ALTER TABLE routines ADD COLUMN project TEXT;
+        ALTER TABLE workers ADD COLUMN origin TEXT;
+        PRAGMA user_version = 6;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
