@@ -420,7 +420,7 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 | `run_command` | zsh login shell, cwd = home, timeout, output truncated to ~12k chars. |
 | `read_file`, `write_file`, `list_dir` | Text files and directories. |
 | `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). |
-| `ui_tree` | Compact accessibility tree of the focused window, with `[n]` targets. |
+| `ui_tree` | Compact accessibility tree of the focused window (only what is visible; optional `region` in pixels of the last `screen`), with `[n]` targets (see "The ui_tree format" below). |
 | `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `[n]` target or coordinates. The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside its element. |
 | `open`, `activate`, `apps`, `windows` | Apps, URLs and files. |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
@@ -451,6 +451,43 @@ every image stays in the brain's conversation until it is compacted, so the imag
   tokens; `ui_tree` added more (median ~2,900, up to ~11,000), so it is the bigger cost when using
   the Mac. Old images cannot be taken out of Claude Code's context from outside; only compaction drops
   them.
+
+**The ui_tree format.** `ui_tree` text costs about one token per 2 characters, and it was the larger
+cost (above), so the tree is kept lean (`ComputerControl.tree`):
+
+```
+Google Chrome window "Gmail"
+[1] button "Back" disabled
+[2] field "Address and search bar" = "mail.google.com/mail/u/0/#inbox"
+[3] toolbar "Bookmarks"
+ [4] button "x.com/home"
+[5] webarea "Recibidos - Gmail"
+ [6] checkbox "Remember me" checked
+ [7] "Some static text"
+```
+
+- No frames: elements are targeted by index; pixels come from `screen`. Only the header names the window.
+- Short lowercase roles (`field`, `popup`, `search`, …; others lose "AX"), a static text is just its
+  quoted text; checkbox/radio/switch/menu item values become ` checked` / ` selected` / ` mixed`
+  (nothing when off); one space of indentation per level; labels and values clipped to 50 characters.
+- Labels: title, description, placeholder, then the window buttons' subrole (`close window`,
+  `minimize window`, `full screen`) and, for controls only, the tooltip. Chrome's "Unnamed bookmark for
+  https://…" becomes the bare URL.
+- Only what can be seen: elements outside the window, scrolled out of an enclosing scroll area or web
+  page (their frames clip what is inside), outside `region`, or under 2 points wide or high are left
+  out with their subtree.
+- Containers (group, list, outline, table, row, cell, toolbar, scroll area, web area, …) are listed
+  only when something inside them is; a group whose label the enclosing element or window title
+  already says is left out and its children move up. Indices are given after this, so `[n]` is
+  always the native element cache's key and click/type_text use it as before.
+- At most 200 elements (was 300; the Dart default `Computer.tree(maxNodes: 200)`); past it a last
+  line says so and suggests `region`. `region` is `[x, y, w, h]` in pixels of the last `screen`,
+  converted to points in Dart (`ComputerTools._region`; an error without a screenshot).
+- Measured (2026-11-30, live, same windows back to back): Chrome on a Google Ads form 6,330 → 3,214
+  characters (91 → 86 elements, ~3,200 → ~1,700 tokens); Finder "Downloads" (icon view) 2,142 → 1,015
+  (43 → 42, ~1,200 → ~650). The brain transcript's 92 real trees re-rendered in the new format
+  (an approximation: only what the old text shows can be pruned): median 7,750 → 3,420 characters
+  (~3,900 → ~1,800 tokens), max 23,300 → 6,600 (~11,400 → ~3,350), 63% less in all.
 
 The camera's native side is `macos/Runner/CameraCapture.swift` (method channel `minerva/camera`): AVFoundation
 takes one photo from the built-in camera (else the system's preferred one, never an iPhone first) after

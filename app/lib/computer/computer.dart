@@ -54,7 +54,7 @@ class AxTree {
         pid: (m['pid'] as num?)?.toInt() ?? 0,
       );
 
-  /// One element per line: `  [12] AXButton "Send" = "value" (x,y w×h)`.
+  /// One element per line, one space of indentation per level: ` [12] field "To" = "ana@x.com"`.
   final String text;
   final int count;
   final String app;
@@ -109,9 +109,10 @@ class Computer {
   Future<Screenshot> screenshot({int? windowId}) async =>
       Screenshot.fromMap((await _call<Map>('screenshot', {'windowId': windowId}))!, windowId: windowId);
 
-  /// Accessibility tree of the focused window of [pid] (the app in front when null).
-  Future<AxTree> tree({int? pid, int maxNodes = 300}) async =>
-      AxTree.fromMap((await _call<Map>('tree', {'pid': pid, 'maxNodes': maxNodes}))!);
+  /// Accessibility tree of the focused window of [pid] (the app in front when null), only what
+  /// shows inside [region] (screen points: x, y, w, h) when given.
+  Future<AxTree> tree({int? pid, int maxNodes = 200, List<double>? region}) async =>
+      AxTree.fromMap((await _call<Map>('tree', {'pid': pid, 'maxNodes': maxNodes, 'region': region}))!);
 
   /// The element under a screen point, or null.
   Future<HitElement?> elementAt(double x, double y) async {

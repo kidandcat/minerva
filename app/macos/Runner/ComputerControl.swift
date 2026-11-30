@@ -15,7 +15,7 @@ import ScreenCaptureKit
 ///   apps                                    -> [{name, pid, bundleId, active}]
 ///   windows                                 -> [{id, pid, app, title, x, y, w, h}]
 ///   screenshot {windowId?}                  -> {jpeg, width, height, originX, originY, scale}
-///   tree {pid?, maxNodes}                   -> {text, count, app, pid}
+///   tree {pid?, maxNodes, region?}          -> {text, count, app, pid}  (region: [x, y, w, h])
 ///   elementAt {x, y}                        -> {line, app, pid}  (nil when nothing is there)
 ///   click {index? | x, y, button, count}    -> String
 ///   type {text, index?}                     -> String
@@ -80,7 +80,11 @@ final class ComputerControl: NSObject {
     case "windows":
       return windows()
     case "tree":
-      return try tree(pid: int("pid").map { pid_t($0) }, maxNodes: int("maxNodes") ?? 300)
+      var region: CGRect?
+      if let r = args["region"] as? [NSNumber], r.count == 4 {
+        region = CGRect(x: r[0].doubleValue, y: r[1].doubleValue, width: r[2].doubleValue, height: r[3].doubleValue)
+      }
+      return try tree(pid: int("pid").map { pid_t($0) }, maxNodes: int("maxNodes") ?? 200, region: region)
     case "elementAt":
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("x and y are required") }
       return try elementAt(CGPoint(x: x, y: y))
@@ -278,6 +282,22 @@ final class ComputerControl: NSObject {
   ]
   /// Subtrees that are noise for the model.
   private static let skippedRoles: Set<String> = ["AXScrollBar", "AXGrowArea", "AXValueIndicator", "AXSplitter"]
+  /// Roles that only hold others: not printed when nothing inside them is.
+  private static let containerRoles: Set<String> = [
+    "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXToolbar", "AXList", "AXOutline",
+    "AXTable", "AXRow", "AXColumn", "AXCell", "AXTabGroup", "AXWebArea", "AXBrowser", "AXUnknown", "",
+  ]
+  /// Roles whose frame is a viewport: what lies outside it is scrolled away.
+  private static let viewportRoles: Set<String> = ["AXScrollArea", "AXWebArea"]
+  /// Short role names for the tree's lines (others lose their "AX" and are lowercased).
+  private static let roleNames: [String: String] = [
+    "AXTextField": "field", "AXTextArea": "textarea", "AXSearchField": "search", "AXPopUpButton": "popup",
+    "AXMenuButton": "menubutton", "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXDisclosureTriangle": "disclosure",
+    "AXIncrementor": "stepper", "AXColorWell": "color", "AXSegmentedControl": "segmented", "AXDateField": "date",
+    "AXProgressIndicator": "progress", "AXScrollArea": "scroll", "AXTabGroup": "tabs", "AXStaticText": "text",
+  ]
+  /// Roles whose value 0/1/2 is a state, printed as a word.
+  private static let toggleRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuItem"]
   private static let valueRoles: Set<String> = [
     "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCheckBox", "AXRadioButton", "AXSlider",
     "AXPopUpButton", "AXIncrementor", "AXSwitch", "AXDateField", "AXStaticText",
@@ -289,6 +309,8 @@ final class ComputerControl: NSObject {
     var desc = ""
     var value = ""
     var placeholder = ""
+    var help = ""
+    var subrole = ""
     var frame = CGRect.null
     var enabled = true
     var children: [AXUIElement] = []
@@ -297,14 +319,14 @@ final class ComputerControl: NSObject {
   private static let nodeAttributes = [
     kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
     kAXPlaceholderValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
-    kAXChildrenAttribute,
+    kAXChildrenAttribute, kAXHelpAttribute, kAXSubroleAttribute,
   ] as CFArray
 
   private func read(_ el: AXUIElement, children: Bool = true) -> Node {
     var n = Node()
     var raw: CFArray?
     guard AXUIElementCopyMultipleAttributeValues(el, Self.nodeAttributes, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
-      == .success, let values = raw as? [AnyObject], values.count == 9
+      == .success, let values = raw as? [AnyObject], values.count == 11
     else { return n }
     n.role = Self.string(values[0])
     n.title = Self.string(values[1])
@@ -320,6 +342,8 @@ final class ComputerControl: NSObject {
       n.children = (values[8] as! [AnyObject]).filter { CFGetTypeID($0) == AXUIElementGetTypeID() }
         .map { $0 as! AXUIElement }
     }
+    n.help = Self.string(values[9])
+    n.subrole = Self.string(values[10])
     return n
   }
 
@@ -344,37 +368,64 @@ final class ComputerControl: NSObject {
     return AXValueGetValue(v as! AXValue, .cgSize, &out) ? out : nil
   }
 
-  private static func clip(_ s: String, _ n: Int = 60) -> String {
+  private static func clip(_ s: String, _ n: Int = 50) -> String {
     let flat = s.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return flat.count > n ? String(flat.prefix(n - 1)) + "…" : flat
   }
 
   private static func label(_ n: Node) -> String {
-    for s in [n.title, n.desc, n.role == "AXStaticText" ? n.value : "", n.placeholder] {
-      let c = clip(s)
+    // The tooltip only names otherwise unlabeled controls (icon buttons): elsewhere it is long prose.
+    let help = interactiveRoles.contains(n.role) ? n.help : ""
+    for s in [n.title, n.desc, n.role == "AXStaticText" ? n.value : "", n.placeholder, subroleNames[n.subrole] ?? "", help] {
+      // Chrome's bookmarks bar: "Unnamed bookmark for https://x.com/home" -> "x.com/home".
+      let c = clip(s.hasPrefix("Unnamed bookmark for ") ? bareURL(String(s.dropFirst(21))) : s)
       if !c.isEmpty { return c }
     }
     return ""
   }
 
-  /// One line: `AXButton "Send" = "value" (x,y w×h)`, without index or indentation.
+  /// Labels for unlabeled window buttons.
+  private static let subroleNames = [
+    "AXCloseButton": "close window", "AXMinimizeButton": "minimize window", "AXFullScreenButton": "full screen",
+    "AXZoomButton": "zoom window",
+  ]
+
+  private static func bareURL(_ s: String) -> String {
+    var u = Substring(s)
+    for p in ["https://", "http://", "www."] where u.hasPrefix(p) { u = u.dropFirst(p.count) }
+    return String(u)
+  }
+
+  private static func roleName(_ role: String) -> String {
+    if let short = roleNames[role] { return short }
+    if role.isEmpty { return "unknown" }
+    return role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role
+  }
+
+  /// One line: `button "Send"`, `field "To" = "ana@x.com"`, `checkbox "Remember" checked`, or just
+  /// `"Some text"` for a static text; without index or indentation. No frame: the model clicks
+  /// by index, or by pixels of the screenshot (not these points).
   private static func describe(_ n: Node) -> String {
-    var line = n.role.isEmpty ? "AXUnknown" : n.role
     let l = label(n)
-    if !l.isEmpty { line += " \"\(l)\"" }
-    if valueRoles.contains(n.role), n.role != "AXStaticText" {
-      let v = clip(n.value)
-      if !v.isEmpty, v != l { line += " = \"\(v)\"" }
+    var line = n.role == "AXStaticText" && !l.isEmpty ? "\"\(l)\"" : roleName(n.role)
+    if n.role != "AXStaticText", !l.isEmpty { line += " \"\(l)\"" }
+    let v = clip(n.value)
+    if toggleRoles.contains(n.role), ["0", "1", "2"].contains(v) {
+      if v != "0" { line += v == "1" ? (n.role == "AXRadioButton" ? " selected" : " checked") : " mixed" }
+    } else if valueRoles.contains(n.role), n.role != "AXStaticText", !v.isEmpty, v != l {
+      line += " = \"\(v)\""
     }
     if !n.enabled { line += " disabled" }
-    if !n.frame.isNull {
-      line += " (\(Int(n.frame.minX)),\(Int(n.frame.minY)) \(Int(n.frame.width))×\(Int(n.frame.height)))"
-    }
     return line
   }
 
-  func tree(pid: pid_t?, maxNodes: Int) throws -> [String: Any] {
+  /// The accessibility tree of [pid]'s focused window as compact lines, `[n]` before each element
+  /// that click/type take by index. Only what can be seen is listed: elements outside the window,
+  /// scrolled out of their scroll area or web page, outside [region] (screen points), or smaller
+  /// than 2 points are left out, and containers (groups, lists, toolbars…) only when something
+  /// inside them is listed.
+  func tree(pid: pid_t?, maxNodes: Int, region: CGRect? = nil) throws -> [String: Any] {
     try requireAccessibility()
     guard let pid = pid ?? targetPid() else { throw ComputerError(code: "not_found", message: "No app in front") }
     let app = AXUIElementCreateApplication(pid)
@@ -407,8 +458,9 @@ final class ComputerControl: NSObject {
     }
 
     let top = read(window)
-    let bounds = top.frame
-    var lines = ["\(name) window \"\(Self.clip(top.title))\"\(top.frame.isNull ? "" : " (\(Int(bounds.minX)),\(Int(bounds.minY)) \(Int(bounds.width))×\(Int(bounds.height)))")"]
+    var view = Self.hasArea(top.frame) ? top.frame : CGRect.infinite
+    if let region = region { view = view.intersection(region) }
+    var lines = ["\(name) window \"\(Self.clip(top.title))\"" + (region == nil ? "" : ", region only")]
     var elements: [Int: AXUIElement] = [:]
     var count = 0
     var visited = 0
@@ -416,8 +468,9 @@ final class ComputerControl: NSObject {
     var truncated = false
 
     /// [parentText] is the full title/description of the nearest printed ancestor: static texts it
-    /// already contains (button captions, row summaries) are not printed again.
-    func walk(_ el: AXUIElement, _ node: Node, depth: Int, parentText: String) {
+    /// already contains (button captions, row summaries) are not printed again, nor groups that
+    /// only repeat it. [clip] is the part of the screen that shows inside the ancestors' viewports.
+    func walk(_ el: AXUIElement, _ node: Node, depth: Int, parentText: String, clip: CGRect) {
       for child in node.children {
         if count >= maxNodes || visited >= maxVisited {
           truncated = true
@@ -426,32 +479,47 @@ final class ComputerControl: NSObject {
         visited += 1
         let n = read(child)
         if Self.skippedRoles.contains(n.role) { continue }
-        // Off-window (scrolled away) or collapsed: skip the whole subtree.
-        if !n.frame.isNull, !bounds.isNull {
-          if n.frame.width <= 0 || n.frame.height <= 0 {
+        var inner = clip
+        if !n.frame.isNull {
+          if n.frame.width < 2 || n.frame.height < 2 {
+            // Collapsed (or a hairline): only its children may still show.
             if n.children.isEmpty { continue }
-          } else if !n.frame.intersects(bounds) {
-            continue
+          } else {
+            // Off-window, scrolled away or outside the region: skip the whole subtree.
+            let seen = n.frame.intersection(clip)
+            if seen.isNull || seen.width < 1 || seen.height < 1 { continue }
+            if Self.viewportRoles.contains(n.role) { inner = seen }
           }
         }
         let l = Self.label(n)
         let text = n.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let duplicate = n.role == "AXStaticText" && !parentText.isEmpty
-          && (text.isEmpty ? l.isEmpty || parentText.contains(l) : parentText.contains(text))
+        let duplicate = !parentText.isEmpty
+          && (n.role == "AXStaticText"
+            ? (text.isEmpty ? l.isEmpty || parentText.contains(l) : parentText.contains(text))
+            : n.role == "AXGroup" && !l.isEmpty && parentText.contains(n.title + n.desc))
         let show = !duplicate && !(n.role == "AXImage" && l.isEmpty)
           && (!l.isEmpty || Self.interactiveRoles.contains(n.role) || !Self.clip(n.value).isEmpty && Self.valueRoles.contains(n.role))
         if show {
           count += 1
           elements[count] = child
-          lines.append(String(repeating: "  ", count: depth) + "[\(count)] " + Self.describe(n))
-          walk(child, n, depth: depth + 1, parentText: n.title + " " + n.desc)
+          lines.append(String(repeating: " ", count: depth) + "[\(count)] " + Self.describe(n))
+          let before = count
+          walk(child, n, depth: depth + 1, parentText: n.title + " " + n.desc, clip: inner)
+          // A container with nothing listed inside says nothing the model can use.
+          if count == before, Self.containerRoles.contains(n.role) {
+            lines.removeLast()
+            elements[count] = nil
+            count -= 1
+          }
         } else {
-          walk(child, n, depth: depth, parentText: parentText)
+          walk(child, n, depth: depth, parentText: parentText, clip: inner)
         }
       }
     }
-    walk(window, top, depth: 1, parentText: top.title)
-    if truncated { lines.append("… (truncated at \(count) elements)") }
+    walk(window, top, depth: 0, parentText: top.title, clip: view)
+    if truncated {
+      lines.append("… stopped at \(count) elements, more not listed: pass region (part of the last screen) to read one part")
+    }
     cache = elements
     return ["text": lines.joined(separator: "\n"), "count": count, "app": name, "pid": Int(pid)]
   }

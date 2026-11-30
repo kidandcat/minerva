@@ -62,13 +62,16 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'ui_tree',
-      'Accessibility tree of the front app\'s focused window (or pid): lines `[n] Role "label" = '
-          '"value" (x,y w×h)`; n is the index for click/type_text (better than pixels) until the next '
-          'ui_tree.',
+      'Visible elements of the front window (or pid): `[n] role "label" = "value"`; n: click/type_text index '
+          'until the next ui_tree. region: x,y,w,h px of last screen.',
       {
         'type': 'object',
         'properties': {
           'pid': {'type': 'integer'},
+          'region': {
+            'type': 'array',
+            'items': {'type': 'number'},
+          },
         },
       },
     ),
@@ -233,7 +236,7 @@ class ComputerTools extends ToolProvider {
   }
 
   Future<ToolResult> _uiTree(Map<String, dynamic> args) async {
-    final tree = await computer.tree(pid: _int(args['pid']));
+    final tree = await computer.tree(pid: _int(args['pid']), region: _region(args['region']));
     _tree = tree;
     final hint = tree.count < 5 ? '\n(few accessible elements: use screen and pixel clicks)' : '';
     return ToolResult('${tree.text}$hint');
@@ -327,6 +330,20 @@ class ComputerTools extends ToolProvider {
     }
     final p = shot.toScreen(px, py);
     return (x: p.x, y: p.y, px: px.round(), py: py.round());
+  }
+
+  /// region [x, y, w, h] in pixels of the last screenshot -> screen points, or null when absent.
+  List<double>? _region(Object? region) {
+    if (region == null) return null;
+    if (region is! List || region.length != 4 || region.any((v) => v is! num)) {
+      throw const _ArgError('region is [x, y, w, h] in pixels of the last screen image.');
+    }
+    final shot = _shot;
+    if (shot == null) throw const _ArgError('region is in pixels of the last screen image: call screen first.');
+    final [x, y, w, h] = region.cast<num>();
+    if (w <= 0 || h <= 0) throw const _ArgError('region needs a positive width and height.');
+    final p = shot.toScreen(x, y);
+    return [p.x, p.y, w * shot.scale, h * shot.scale];
   }
 
   static int? _int(Object? v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) : null);
