@@ -1015,6 +1015,16 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   card's height is counted from fixed font sizes and line heights (times the text scale, rounded up
   per paragraph); a test checks the rendered cards are never taller. In the 904 px a 14" MacBook's
   full view leaves, that is 7–9 full cards, 16 snug or ~26 one-line rows (it used to be 6).
+  The worker cards (`WorkersPanel`, up to 30: the running ones, then those finished in the last 15
+  minutes) work the same way (`WorkersPanel.layout`, `WorkerDensity`):
+  - `full` (~115–160 px, 8 apart): title (2 lines), status and how long it ran, latest note (2 lines),
+    model and project.
+  - `snug` (~50 px, 6 apart): title with the status icon and time on the right, one line under it
+    with the project (in the accent color) and the latest note, cut with an ellipsis.
+  - `line` (~30 px, 4 apart): just the title, the status icon and the time. A running worker's card
+    never goes below `snug`.
+  Past that the oldest are left out and a "+N más" line under the cards (counted in the height) says
+  how many. In 904 px: 5 full cards, 16 snug or ~27 one-line rows (it used to be 4 and "+N").
 - **Ordinals**: every selectable item gets a visible number; `get_state` reports them so the agent can
   resolve "la segunda", "el último", "ese".
 - Settings: provider and model (with fallbacks), language and the phone pairing. Nothing else has a

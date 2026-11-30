@@ -7,6 +7,9 @@ UTC. The full history is in the git log.
 
 ### Changed
 
+- The worker cards at the right of the orb get denser the same way: full cards while they fit, then
+  two-line cards (title, status icon and time, then the project and the latest note on one line), then
+  one-line rows, so 16–27 workers fit instead of 4. A running worker's card always keeps its two lines.
 - The mouse cursor hides after resting 3 seconds over Minerva's full view and comes back as soon as
   it moves. Clicks, the orb and other apps are not affected.
 - The orb no longer draws three fixed rings (the gyroscope orbits with comets) around the shell: they
