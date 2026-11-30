@@ -26,6 +26,7 @@ import '../mcp/display_mcp_server.dart';
 import '../mcp/external_mcp.dart';
 import '../mcp/mcp_oauth.dart';
 import '../mcp/mcp_tools.dart';
+import '../mcp/tool_catalog.dart';
 import '../mcp/tool_images.dart';
 import '../presence/presence.dart';
 import '../projects/projects.dart';
@@ -242,6 +243,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late BrainSession _brain;
   StreamSubscription<BrainEvent>? _brainSub;
   late final DisplayMcpServer _mcp;
+
+  /// The same tools for Antigravity, which cannot defer MCP tools itself: the deferred ones
+  /// behind load_tools and use_tool ([DisplayMcpServer.loader]).
+  late final DisplayMcpServer _mcpLoader;
   final _subs = <StreamSubscription<Object?>>[];
 
   /// Minerva's own data: history, memories, workers, routines (and skills on disk).
@@ -599,14 +604,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ];
       _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: speechLanguage);
       _listener = await Listener.start(vadModel: models.vad, parakeetDir: models.parakeet);
-      _mcp = DisplayMcpServer(
-        tools: brainTools(providers),
-        // Nothing the brain gets back carries a stored secret.
-        handler: (name, args) async => vault.scrubResult(await _handleTool(name, args)),
-        onCall: (name) => _setActivity(''),
-        toJpeg: ToolImages.jpeg,
-      );
+      final tools = brainTools(providers);
+      DisplayMcpServer server({bool loader = false}) => DisplayMcpServer(
+            tools: tools,
+            // Nothing the brain gets back carries a stored secret.
+            handler: (name, args) async => vault.scrubResult(await _handleTool(name, args)),
+            onCall: (name) => _setActivity(''),
+            toJpeg: ToolImages.jpeg,
+            deferred: ToolCatalog.deferredOf(tools),
+            loader: loader,
+          );
+      _mcp = server();
+      _mcpLoader = server(loader: true);
       await _mcp.start();
+      await _mcpLoader.start();
       await webhooks?.start();
       _brain = _newBrain();
       _brainSub = _brain.events.listen(_onBrain);
@@ -944,6 +955,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
   }
 
+  /// How Claude Code loads a deferred tool, for the prompt's catalog.
+  static const _toolSearchHint =
+      'load one with ToolSearch, query "select:mcp__minerva__<name>", then call it';
+
   /// The conversation's session on [activeBrainModel]'s provider. Each provider keeps its own
   /// conversation, resumed from its id in the store.
   BrainSession _newBrain() {
@@ -965,8 +980,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         telegram?.promptSection() ?? '',
         externalMcp.promptSection(),
         _levels.promptSection(),
+        // Codex has no tool search: it gets every tool upfront.
+        switch (choice.provider) {
+          BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
+          BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
+          BrainProvider.codex => '',
+        },
       ]),
-      mcpUrl: _mcp.url,
+      mcpUrl: choice.provider == BrainProvider.antigravity ? _mcpLoader.url : _mcp.url,
+      toolSearch: true,
       workDir: '${store.dir}/brain',
       sessionId: store.get(key),
       onSessionId: (id) => store.set(key, id),
@@ -1522,6 +1544,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           'WebSearch' || 'web_search' => l.activityWebSearch,
           'WebFetch' || 'web_fetch' => l.activityWebFetch,
           'get_state' => l.activityLookingAtScreen,
+          // Loading a deferred tool (design §3.1.4); use_tool's own activity comes with the call.
+          'ToolSearch' || 'load_tools' || 'use_tool' => l.activityThinking,
           _ => l.activityPreparingDisplay,
         });
       case ToolInput():
@@ -1880,9 +1904,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'read_skill' || 'save_skill' || 'delete_skill' => l.activityReadingSkill,
         'start_worker' || 'message_worker' => l.activityStartingWorker,
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
-        'create_routine' || 'list_routines' || 'update_routine' || 'delete_routine' || 'log_routine_run' =>
-          l.activityScheduling,
-        'webhook_create' || 'webhook_list' || 'webhook_update' || 'webhook_rotate' || 'webhook_pause' || 'webhook_delete' => l.activityWebhooks,
+        'routine' || 'list_routines' => l.activityScheduling,
+        'webhook' || 'webhook_list' => l.activityWebhooks,
         'telegram_send_file' => l.activitySendingFile,
         'camera' => l.activityTakingPhoto,
         'run_command' => l.activityRunningCommand,
@@ -2045,6 +2068,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _listener.dispose();
       _speaker.dispose();
       unawaited(_mcp.stop());
+      unawaited(_mcpLoader.stop());
       unawaited(externalMcp.closeAll());
       store.close();
     }

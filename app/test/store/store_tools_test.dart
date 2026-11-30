@@ -82,18 +82,21 @@ void main() {
       var now = DateTime(2026, 11, 23, 17, 0);
       final fired = <String>[];
       final r = Routines(store: store, notify: fired.add, clock: () => now);
-      final made = await r.call('create_routine', {
+      final made = await r.call('routine', {
+        'action': 'create',
         'name': 'Dentista',
         'prompt': 'Recuérdale la cita del dentista.',
         'schedule': {'type': 'once', 'at': '2026-11-23T17:05'},
       });
       expect(made.text, startsWith('created routine 1'));
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Agua',
         'prompt': 'Recuérdale beber agua.',
         'schedule': {'type': 'interval', 'minutes': 60},
       });
-      expect((await r.call('create_routine', {
+      expect((await r.call('routine', {
+        'action': 'create',
         'name': 'Tarde',
         'prompt': 'x',
         'schedule': {'type': 'once', 'at': '2026-11-23T10:00'},
@@ -118,11 +121,11 @@ void main() {
       expect(fired.last, contains('missed 14 runs, the latest due 2026-11-24 08:01 (Tue) (59 min ago)'));
       expect((await r.call('list_routines', {})).text, contains('next 2026-11-24 10:00'));
 
-      await r.call('update_routine', {'id': 2, 'enabled': false});
+      await r.call('routine', {'action': 'update', 'id': 2, 'enabled': false});
       now = DateTime(2026, 11, 24, 12, 0);
       r.tick();
       expect(fired, hasLength(3));
-      expect((await r.call('delete_routine', {'id': 2})).text, 'deleted routine 2');
+      expect((await r.call('routine', {'action': 'delete', 'id': 2})).text, 'deleted routine 2');
       expect(store.db.select('SELECT * FROM routine_runs WHERE routine_id = 2'), isEmpty);
     });
 
@@ -130,12 +133,14 @@ void main() {
       var now = DateTime(2026, 11, 23, 8, 0); // Monday
       final fired = <String>[];
       final r = Routines(store: store, notify: fired.add, clock: () => now);
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Buenos días',
         'prompt': 'Recuérdale estirar.',
         'schedule': {'type': 'daily', 'time': '09:00'},
       });
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Agua',
         'prompt': 'Recuérdale beber agua.',
         'schedule': {'type': 'interval', 'minutes': 30},
@@ -166,7 +171,7 @@ void main() {
           '2026-11-23 09:31 (Mon) (29 min ago)',
         ),
       );
-      expect(missed, contains('log_routine_run'));
+      expect(missed, contains('call routine with action log'));
       r.tick();
       expect(fired, hasLength(2)); // rescheduled: nothing more until the next runs
 
@@ -174,16 +179,16 @@ void main() {
       expect(
         list,
         startsWith(
-          'missed runs waiting to be run or skipped (log_routine_run): run 2 of routine 1, run 3 of routine 2',
+          'missed runs waiting to be run or skipped (routine log): run 2 of routine 1, run 3 of routine 2',
         ),
       );
       expect(list, contains('next 2026-11-24 09:00'));
       expect(list, contains('last: run 2, due 2026-11-23 09:00 (Mon), missed: not run or skipped yet'));
 
       now = DateTime(2026, 11, 23, 10, 1);
-      expect((await r.call('log_routine_run', {'run': 2, 'status': 'ran'})).text, 'logged run 2 as ran');
-      await r.call('log_routine_run', {'run': 3, 'status': 'skipped', 'result': 'next one is soon'});
-      expect((await r.call('log_routine_run', {'run': 99, 'status': 'ran'})).isError, isTrue);
+      expect((await r.call('routine', {'action': 'log', 'run': 2, 'status': 'ran'})).text, 'logged run 2 as ran');
+      await r.call('routine', {'action': 'log', 'run': 3, 'status': 'skipped', 'result': 'next one is soon'});
+      expect((await r.call('routine', {'action': 'log', 'run': 99, 'status': 'ran'})).isError, isTrue);
       list = (await r.call('list_routines', {})).text;
       expect(list, isNot(contains('waiting')));
       expect(list, contains('last: run 2, due 2026-11-23 09:00 (Mon), missed: ran late 2026-11-23 10:01 (Mon)'));
@@ -198,7 +203,8 @@ void main() {
       expect(history, contains('run 1, due 2026-11-23 08:30 (Mon): ran 2026-11-23 08:31 (Mon)'));
 
       // A one-time reminder missed while closed is handed over the same way, once.
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Dentista',
         'prompt': 'Recuérdale la cita.',
         'schedule': {'type': 'once', 'at': '2026-11-23T17:00'},
@@ -231,7 +237,8 @@ void main() {
         },
         clock: () => now,
       );
-      Future<String> create(String project) async => (await r.call('create_routine', {
+      Future<String> create(String project) async => (await r.call('routine', {
+            'action': 'create',
             'name': 'x',
             'prompt': 'x',
             'schedule': {'type': 'interval', 'minutes': 30},
@@ -242,14 +249,16 @@ void main() {
       expect(await create('../projects/Faro'), startsWith('error: no project'));
       expect(await create(tmp.path), startsWith('error: no project'));
 
-      final made = await r.call('create_routine', {
+      final made = await r.call('routine', {
+        'action': 'create',
         'name': 'Revisar faro',
         'prompt': 'Revisa los logs del faro.',
         'schedule': {'type': 'daily', 'time': '09:00'},
         'project': 'faro', // any case: kept with the folder's own spelling
       });
       expect(made.text, 'created routine 1; next run 2026-11-23 09:00 (Mon), as a worker in project Faro');
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Agua',
         'prompt': 'Recuérdale beber agua.',
         'schedule': {'type': 'daily', 'time': '09:00'},
@@ -270,12 +279,12 @@ void main() {
       now = DateTime(2026, 11, 24, 11, 0);
       r.tick();
       expect(started, hasLength(1));
-      expect(fired.last, contains('runs as a worker in project Faro: log_routine_run with status ran starts it'));
-      expect((await r.call('log_routine_run', {'run': 3, 'status': 'ran'})).text,
+      expect(fired.last, contains('runs as a worker in project Faro: routine log with status ran starts it'));
+      expect((await r.call('routine', {'action': 'log', 'run': 3, 'status': 'ran'})).text,
           'logged run 3 as ran; started worker 42 in project Faro');
       expect(started.last.$4, 'routine 1 «Revisar faro», run 3');
       // Logging a run that already ran does not start it again.
-      await r.call('log_routine_run', {'run': 3, 'status': 'ran', 'result': 'ok'});
+      await r.call('routine', {'action': 'log', 'run': 3, 'status': 'ran', 'result': 'ok'});
       expect(started, hasLength(2));
 
       // A worker that can't start hands the routine to the brain.
@@ -290,11 +299,11 @@ void main() {
       fail = false;
 
       // Without its project it comes to the brain again.
-      expect((await r.call('update_routine', {'id': 1, 'project': ''})).text, isNot(contains('project')));
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'project': ''})).text, isNot(contains('project')));
       expect(store.db.select('SELECT project FROM routines WHERE id = 1').first['project'], isNull);
-      expect((await r.call('update_routine', {'id': 1, 'project': 'Nada'})).isError, isTrue);
-      expect((await r.call('update_routine', {'id': 1, 'project': 'Faro'})).text, endsWith('as a worker in project Faro'));
-      expect((await r.call('update_routine', {'id': 1, 'name': 'Faro'})).text, endsWith('as a worker in project Faro'));
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'project': 'Nada'})).isError, isTrue);
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'project': 'Faro'})).text, endsWith('as a worker in project Faro'));
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'name': 'Faro'})).text, endsWith('as a worker in project Faro'));
 
       // Its folder gone: the brain gets it, told why.
       Directory('${tmp.path}/projects/Faro').deleteSync(recursive: true);
@@ -309,7 +318,8 @@ void main() {
 
     test('routines without workers refuse a project', () async {
       final r = Routines(store: store, notify: (_) {});
-      final made = await r.call('create_routine', {
+      final made = await r.call('routine', {
+        'action': 'create',
         'name': 'x',
         'prompt': 'x',
         'schedule': {'type': 'interval', 'minutes': 30},
@@ -331,21 +341,24 @@ void main() {
         startWorker: (title, task, {required cwd, required origin}) async => 1,
         clock: () => now,
       );
-      final guest = (await r.call('create_routine', {
+      final guest = (await r.call('routine', {
+        'action': 'create',
         'name': 'Agua',
         'prompt': 'Recuérdale beber agua.',
         'schedule': {'type': 'daily', 'time': '09:00'},
         Routines.levelKey: 2,
       }));
       expect(guest.isError, isFalse);
-      await r.call('create_routine', {
+      await r.call('routine', {
+        'action': 'create',
         'name': 'Mía',
         'prompt': 'Lee mis correos.',
         'schedule': {'type': 'daily', 'time': '09:30'},
         Routines.levelKey: 3,
       });
       // A worker is the owner's to ask for.
-      final project = await r.call('create_routine', {
+      final project = await r.call('routine', {
+        'action': 'create',
         'name': 'P',
         'prompt': 'x',
         'schedule': {'type': 'daily', 'time': '10:00'},
@@ -353,13 +366,13 @@ void main() {
         Routines.levelKey: 2,
       });
       expect(project.text, contains('only the owner'));
-      expect((await r.call('update_routine', {'id': 1, 'project': 'Faro', Routines.levelKey: 2})).isError, isTrue);
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'project': 'Faro', Routines.levelKey: 2})).isError, isTrue);
       // The owner's routine is not a guest's to change or delete; their own is.
-      expect((await r.call('delete_routine', {'id': 2, Routines.levelKey: 2})).text, contains('not theirs to change'));
-      expect((await r.call('update_routine', {'id': 2, 'enabled': false, Routines.levelKey: 1})).isError, isTrue);
-      expect((await r.call('update_routine', {'id': 1, 'prompt': 'Recuérdale beber agua fría.', Routines.levelKey: 2})).isError,
+      expect((await r.call('routine', {'action': 'delete', 'id': 2, Routines.levelKey: 2})).text, contains('not theirs to change'));
+      expect((await r.call('routine', {'action': 'update', 'id': 2, 'enabled': false, Routines.levelKey: 1})).isError, isTrue);
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'prompt': 'Recuérdale beber agua fría.', Routines.levelKey: 2})).isError,
           isFalse);
-      expect((await r.call('update_routine', {'id': 1, 'enabled': true, Routines.levelKey: 1})).isError, isTrue);
+      expect((await r.call('routine', {'action': 'update', 'id': 1, 'enabled': true, Routines.levelKey: 1})).isError, isTrue);
 
       now = DateTime(2026, 11, 23, 9, 0, 30);
       r.tick();
@@ -374,6 +387,14 @@ void main() {
       r.tick();
       expect(fired.last, startsWith('[routine missed'));
       expect(Routines.levelOf(fired.last), 2);
+      // Logging a run is the routine's speaker's (or the owner's) too.
+      final mine = RegExp(r'run (\d+): routine 2 «Mía»').firstMatch(fired.last)!.group(1)!;
+      final theirs = RegExp(r'run (\d+): routine 1 «Agua»').firstMatch(fired.last)!.group(1)!;
+      expect((await r.call('routine', {'action': 'log', 'run': int.parse(mine), 'status': 'skipped', Routines.levelKey: 2})).text,
+          contains('not theirs to log'));
+      expect((await r.call('routine', {'action': 'log', 'run': int.parse(theirs), 'status': 'skipped', Routines.levelKey: 2})).isError,
+          isFalse);
+      expect((await r.call('routine', {'action': 'snooze', 'id': 1})).isError, isTrue);
       expect(Routines.levelOf('[worker 3 «x» finished]; level 1: x'), 3);
     });
 

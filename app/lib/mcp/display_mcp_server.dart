@@ -39,10 +39,62 @@ typedef ToolHandler = FutureOr<ToolResult> Function(String name, Map<String, dyn
 /// Every capability the brain gets (display, commands, computer use, files) is served from here,
 /// so any MCP-capable brain (Claude Code today, others later) can use the same tools.
 class DisplayMcpServer {
-  DisplayMcpServer({required this.tools, required this.handler, this.onCall, this.toJpeg});
+  DisplayMcpServer({
+    required this.tools,
+    required this.handler,
+    this.onCall,
+    this.toJpeg,
+    this.deferred = const {},
+    this.loader = false,
+  });
 
   final List<McpTool> tools;
   final ToolHandler handler;
+
+  /// Tools the brain loads only when it needs them (Claude Code's tool search): it sees their
+  /// names, not their schemas, until then. The rest load upfront.
+  final Set<String> deferred;
+
+  /// Serve [deferred] through [loadTool] and [useTool] instead of as tools of their own, for brains
+  /// that cannot defer MCP tools themselves: Antigravity loads every tool of a server it is given
+  /// upfront and silently drops the ones past its tool budget (design §3.1.4).
+  final bool loader;
+
+  /// Reads deferred tools' descriptions and schemas (loader mode).
+  static const loadTool = McpTool(
+    'load_tools',
+    'Load tools listed under "More tools": their descriptions and input schemas. Then call them with use_tool.',
+    {
+      'type': 'object',
+      'properties': {
+        'names': {'type': 'array', 'items': {'type': 'string'}},
+      },
+      'required': ['names'],
+    },
+  );
+
+  /// Calls a deferred tool (loader mode).
+  static const useTool = McpTool(
+    'use_tool',
+    'Call a tool loaded with load_tools.',
+    {
+      'type': 'object',
+      'properties': {
+        'name': {'type': 'string'},
+        'args': {'type': 'object', 'description': 'Its arguments, per the schema load_tools gave.'},
+      },
+      'required': ['name'],
+    },
+  );
+
+  /// How a brain on a loader-mode server reaches the deferred tools, for its prompt.
+  static const loaderHint = 'read their schemas with load_tools, then call them with use_tool';
+
+  /// What the brain sees upfront: every tool but [deferred], plus [loadTool] and [useTool] in
+  /// loader mode (all of [tools] otherwise; the brain defers [deferred] itself).
+  List<McpTool> get listed => loader
+      ? [for (final t in tools) if (!deferred.contains(t.name)) t, if (deferred.isNotEmpty) ...[loadTool, useTool]]
+      : tools;
 
   /// A result's PNG as a JPEG of the same pixels, or null to keep the PNG (see ToolImages). The
   /// model pays the same tokens either way, but the brain's transcript keeps every image until
@@ -86,39 +138,76 @@ class DisplayMcpServer {
       const Implementation(name: 'minerva', version: '0.1.0'),
       options: const McpServerOptions(protocol: McpProtocol.stable),
     );
-    for (final t in tools) {
+    for (final t in listed) {
       server.registerTool(
         t.name,
         description: t.description,
         inputSchema: JsonObject.fromJson(portableSchema(t.inputSchema)),
-        // Antigravity loads MCP tools on demand unless told otherwise: Minerva's are always at hand.
-        meta: const {'antigravity/alwaysLoad': true},
-        callback: (args, extra) async {
-          onCall?.call(t.name);
-          ToolResult r;
-          try {
-            r = await handler(t.name, Map<String, dynamic>.from(args));
-          } catch (e) {
-            r = ToolResult.error('error: $e');
-          }
-          var png = r.png, jpeg = r.jpeg;
-          final encode = toJpeg;
-          if (png != null && jpeg == null && encode != null) {
-            final smaller = await encode(png);
-            if (smaller != null && smaller.length < png.length) (png, jpeg) = (null, smaller);
-          }
-          return CallToolResult(
-            content: [
-              TextContent(text: r.text),
-              if (png != null) ImageContent(data: base64Encode(png), mimeType: 'image/png'),
-              if (jpeg != null) ImageContent(data: base64Encode(jpeg), mimeType: 'image/jpeg'),
-            ],
-            isError: r.isError,
-          );
+        // Claude Code and Antigravity load MCP tools on demand unless told otherwise.
+        meta: deferred.contains(t.name) ? null : const {'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true},
+        callback: (args, extra) => switch (t.name) {
+          _ when !loader || deferred.isEmpty => _run(t.name, Map<String, dynamic>.from(args)),
+          'load_tools' => _load(args['names']),
+          'use_tool' => _use(args['name'], args['args']),
+          _ => _run(t.name, Map<String, dynamic>.from(args)),
         },
       );
     }
     return server;
+  }
+
+  Future<CallToolResult> _run(String name, Map<String, dynamic> args) async {
+    onCall?.call(name);
+    ToolResult r;
+    try {
+      r = await handler(name, args);
+    } catch (e) {
+      r = ToolResult.error('error: $e');
+    }
+    var png = r.png, jpeg = r.jpeg;
+    final encode = toJpeg;
+    if (png != null && jpeg == null && encode != null) {
+      final smaller = await encode(png);
+      if (smaller != null && smaller.length < png.length) (png, jpeg) = (null, smaller);
+    }
+    return CallToolResult(
+      content: [
+        TextContent(text: r.text),
+        if (png != null) ImageContent(data: base64Encode(png), mimeType: 'image/png'),
+        if (jpeg != null) ImageContent(data: base64Encode(jpeg), mimeType: 'image/jpeg'),
+      ],
+      isError: r.isError,
+    );
+  }
+
+  static CallToolResult _error(String text) => CallToolResult(content: [TextContent(text: text)], isError: true);
+
+  McpTool? _deferredTool(Object? name) =>
+      deferred.contains(name) ? tools.where((t) => t.name == name).firstOrNull : null;
+
+  /// The descriptions and schemas of the deferred tools among [names], one JSON object a line.
+  Future<CallToolResult> _load(Object? names) async {
+    final wanted = [if (names is List) for (final n in names) '$n'];
+    final found = [for (final n in wanted) ?_deferredTool(n)];
+    final missing = [for (final n in wanted) if (_deferredTool(n) == null) n];
+    if (found.isEmpty) return _error('error: no such tools: ${missing.join(', ')} (the "More tools" list has them)');
+    return CallToolResult(
+      content: [
+        TextContent(
+          text: [
+            for (final t in found)
+              jsonEncode({'name': t.name, 'description': t.description, 'input_schema': portableSchema(t.inputSchema)}),
+            if (missing.isNotEmpty) 'no such tools: ${missing.join(', ')}',
+          ].join('\n'),
+        ),
+      ],
+    );
+  }
+
+  /// Calls [name], deferred or not (a model may call a listed tool through use_tool too).
+  Future<CallToolResult> _use(Object? name, Object? args) async {
+    if (!tools.any((t) => t.name == name)) return _error('error: no such tool: $name (the "More tools" list has them)');
+    return _run('$name', args is Map ? Map<String, dynamic>.from(args) : {});
   }
 
   /// A copy of [schema] acceptable to every brain: Gemini (Antigravity) refuses the whole

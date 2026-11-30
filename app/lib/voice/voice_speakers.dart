@@ -170,7 +170,7 @@ class VoiceSpeakers {
   String? rename(SpeakerProfile p, String name) {
     final n = name.trim();
     if (n.isNotEmpty && _all.any((o) => o != p && o.name != null && _fold(o.name!) == _fold(n))) {
-      return 'another voice is already called $n (merge them with voice_merge if they are the same person)';
+      return 'another voice is already called $n (merge them with voice merge if they are the same person)';
     }
     p.name = n.isEmpty ? null : n;
     _save();

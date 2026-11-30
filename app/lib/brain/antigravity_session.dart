@@ -442,10 +442,15 @@ Tools in this session:
         final input = u['rawInput'];
         if (input is Map) {
           // Antigravity adds a one-line summary of the call for its own UI.
-          final json = jsonEncode(Map.of(input)..remove('toolSummary'));
+          var (tool, args) = (name, Map.of(input)..remove('toolSummary'));
+          // A deferred tool called through the loader (DisplayMcpServer.loader) is shown as itself.
+          if (name == 'use_tool' && args['name'] is String) {
+            (tool, args) = (args['name'] as String, Map.of(args['args'] is Map ? args['args'] as Map : const {}));
+          }
+          final json = jsonEncode(args);
           if (_toolJson[callId] != json) {
             _toolJson[callId] = json;
-            _events.add(ToolInput(index, name, json));
+            _events.add(ToolInput(index, tool, json));
           }
         }
     }

@@ -3,44 +3,48 @@ import '../tools/tool_provider.dart';
 import 'signing.dart';
 import 'webhooks.dart';
 
-/// The webhooks' brain tools: create one (a fresh secret URL for one sender), list them, change
-/// what one is for or how its sender signs, give one a new URL, pause them all, and delete
-/// (revoke) them. The registry stays on this Mac (see [Webhooks]).
+/// The webhooks' brain tools: webhook_list, and webhook, whose actions create one (a fresh secret
+/// URL for one sender), change what one is for or how its sender signs, give one a new URL, pause
+/// them all, and delete (revoke) one. The registry stays on this Mac (see [Webhooks]).
 class WebhookTools extends ToolProvider {
   WebhookTools(this.webhooks);
 
   final Webhooks webhooks;
 
   @override
-  final List<McpTool> tools = const [_createTool, _listTool, _updateTool, _rotateTool, _pauseTool, _deleteTool];
+  final List<McpTool> tools = const [tool, _listTool];
 
-  static const _signingProps = {
-    'signing_scheme': {
-      'type': 'string',
-      'enum': ['svix', 'hmac-sha256', 'none'],
-      'description': 'How the sender signs: svix (Resend, Clerk, Standard Webhooks), hmac-sha256 (GitHub '
-          'and most: body HMAC in a header) or none. Then unsigned, stale or replayed requests are dropped.',
-    },
-    'signing_secret': {
-      'type': 'string',
-      'description': 'Vault field with the secret, as name.field (never the value).',
-    },
-    'signing_header': {'type': 'string', 'description': 'hmac-sha256: default X-Hub-Signature-256.'},
-  };
-
-  static const _createTool = McpTool(
-    'webhook_create',
-    'Create a webhook for one sender (service, device, automation): a fresh secret URL only it uses '
-        '(never hand out another\'s). Returns the URL for the sender (any path after it works). '
-        'Requests reach you as "[webhook <name>] …".',
+  static const tool = McpTool(
+    'webhook',
+    'Webhooks, one per sender (service, device, automation). action create: a fresh secret URL only '
+        'that sender uses (never hand out another\'s); returns it (any path after it works); requests '
+        'reach you as "[webhook <name>] …". update: its description (pass the whole new text) and/or '
+        'signing; the URL stays. rotate: a new URL (e.g. leaked), the old one stops at once; the user '
+        'sets it in the sender. pause: hold all requests for minutes (a flood, or quiet wanted), kept '
+        'in the inbox, one line when it ends; 0 resumes. delete: revoke one, its URL stops at once.',
     {
       'type': 'object',
       'properties': {
+        'action': {
+          'type': 'string',
+          'enum': ['create', 'update', 'rotate', 'pause', 'delete'],
+        },
         'name': {'type': 'string', 'description': 'Slug, e.g. github.'},
         'description': {'type': 'string', 'description': 'Who sends and how to handle it; shown with each request.'},
-        ..._signingProps,
+        'signing_scheme': {
+          'type': 'string',
+          'enum': ['svix', 'hmac-sha256', 'none'],
+          'description': 'How the sender signs: svix (Resend, Clerk, Standard Webhooks), hmac-sha256 (GitHub '
+              'and most: body HMAC in a header) or none. Then unsigned, stale or replayed requests are dropped.',
+        },
+        'signing_secret': {
+          'type': 'string',
+          'description': 'Vault field with the secret, as name.field (never the value).',
+        },
+        'signing_header': {'type': 'string', 'description': 'hmac-sha256: default X-Hub-Signature-256.'},
+        'minutes': {'type': 'integer', 'description': 'pause: up to 1440.'},
       },
-      'required': ['name'],
+      'required': ['action'],
     },
   );
 
@@ -53,71 +57,14 @@ class WebhookTools extends ToolProvider {
     'properties': {},
   });
 
-  static const _updateTool = McpTool(
-    'webhook_update',
-    'Change a webhook\'s description (how to handle its requests; pass the whole new text) and/or its '
-        'signing. The URL stays.',
-    {
-      'type': 'object',
-      'properties': {
-        'name': {'type': 'string'},
-        'description': {'type': 'string'},
-        'signing_scheme': {
-          'type': 'string',
-          'enum': ['svix', 'hmac-sha256', 'none'],
-          'description': 'As in webhook_create.',
-        },
-        'signing_secret': {'type': 'string'},
-        'signing_header': {'type': 'string'},
-      },
-      'required': ['name'],
-    },
-  );
-
-  static const _rotateTool = McpTool(
-    'webhook_rotate',
-    'New secret URL for a webhook (e.g. leaked); the old one stops at once. The user must set the new '
-        'one in the sender.',
-    {
-      'type': 'object',
-      'properties': {
-        'name': {'type': 'string'},
-      },
-      'required': ['name'],
-    },
-  );
-
-  static const _pauseTool = McpTool(
-    'webhook_pause',
-    'Hold webhook requests for a while (a flood, or quiet wanted): kept in the inbox, one line about '
-        'them when it ends. minutes 0 resumes.',
-    {
-      'type': 'object',
-      'properties': {
-        'minutes': {'type': 'integer', 'description': 'Up to 1440.'},
-      },
-      'required': ['minutes'],
-    },
-  );
-
-  static const _deleteTool = McpTool(
-    'webhook_delete',
-    'Delete (revoke) a webhook: its URL stops working at once and its requests are rejected.',
-    {
-      'type': 'object',
-      'properties': {
-        'name': {'type': 'string'},
-      },
-      'required': ['name'],
-    },
-  );
-
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {
+    if (name == _listTool.name) return ToolResult(describe(webhooks));
+    if (name != tool.name) return ToolResult.error('error: unknown tool $name');
     final n = '${args['name'] ?? ''}';
     try {
-      switch (name) {
-        case 'webhook_create':
+      switch (args['action']) {
+        case 'create':
           final signing = _signing(args);
           if (signing case (_, final String error)) return ToolResult.error('error: $error');
           final h = await webhooks.create(n, description: '${args['description'] ?? ''}', signing: signing?.$1);
@@ -125,9 +72,7 @@ class WebhookTools extends ToolProvider {
             'created webhook ${h.name}: ${webhooks.urlOf(h)}\n'
             'Status: ${webhooks.status}. Requests to it arrive as "[webhook ${h.name}] …".',
           );
-        case 'webhook_list':
-          return ToolResult(describe(webhooks));
-        case 'webhook_update':
+        case 'update':
           final signing = _signing(args);
           if (signing case (_, final String error)) return ToolResult.error('error: $error');
           final description = args['description'];
@@ -138,18 +83,18 @@ class WebhookTools extends ToolProvider {
           return h == null
               ? ToolResult.error('error: no webhook "$n"')
               : ToolResult('updated webhook ${h.name}; its URL is unchanged. Signing: ${_signingText(webhooks, h)}');
-        case 'webhook_rotate':
+        case 'rotate':
           final h = await webhooks.rotate(n);
           return h == null
               ? ToolResult.error('error: no webhook "$n"')
               : ToolResult('webhook ${h.name} has a new URL (the old one no longer works): ${webhooks.urlOf(h)}');
-        case 'webhook_pause':
+        case 'pause':
           final minutes = ((args['minutes'] as num?)?.toInt() ?? 0).clamp(0, 1440);
           webhooks.pause(Duration(minutes: minutes));
           return ToolResult(minutes == 0
               ? 'webhooks resumed'
               : 'webhooks paused for $minutes min: their requests wait in the inbox; you get one line when it ends');
-        case 'webhook_delete':
+        case 'delete':
           return await webhooks.delete(n)
               ? ToolResult('deleted webhook ${Webhooks.normalizeName(n)}: its URL no longer works')
               : ToolResult.error('error: no webhook "$n"');
@@ -157,7 +102,7 @@ class WebhookTools extends ToolProvider {
     } on WebhookException catch (e) {
       return ToolResult.error('error: $e');
     }
-    return ToolResult.error('error: unknown tool $name');
+    return const ToolResult.error('error: action must be create, update, rotate, pause or delete');
   }
 
   /// The signing the tool call asks for: null (unchanged), (null, null) for none, or an error.

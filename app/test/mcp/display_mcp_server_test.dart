@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -150,5 +151,83 @@ void main() {
     seen.clear();
     expect((await image('photo')).mimeType, 'image/jpeg');
     expect(seen, isEmpty);
+  });
+
+  group('deferred tools', () {
+    const tools = [
+      McpTool('show', 'Show a view.', {'type': 'object', 'properties': {}}),
+      McpTool('routine', 'Reminders and routines.', {
+        'type': 'object',
+        'properties': {
+          'action': {'type': 'string'},
+          'tags': {'type': 'array'},
+        },
+      }),
+    ];
+    late List<(String, Map<String, dynamic>)> calls;
+    late List<String> started;
+
+    Future<McpClient> connect({required bool loader}) async {
+      calls = [];
+      started = [];
+      final server = DisplayMcpServer(
+        tools: tools,
+        handler: (name, args) {
+          calls.add((name, args));
+          return ToolResult('ran $name');
+        },
+        onCall: started.add,
+        deferred: const {'routine'},
+        loader: loader,
+      );
+      await server.start();
+      addTearDown(server.stop);
+      final client = McpClient(const Implementation(name: 'test', version: '1'));
+      await client.connect(StreamableHttpClientTransport(Uri.parse(server.url)));
+      addTearDown(client.close);
+      return client;
+    }
+
+    Future<CallToolResult> call(McpClient c, String name, Map<String, dynamic> args) =>
+        c.callTool(CallToolRequest(name: name, arguments: args));
+    String text(CallToolResult r) => r.content.whereType<TextContent>().map((t) => t.text).join();
+
+    test('are listed without alwaysLoad, for the brain to load on demand', () async {
+      final client = await connect(loader: false);
+      final listed = {for (final t in (await client.listTools()).tools) t.name: t.toJson()['_meta']};
+      expect(listed.keys, unorderedEquals(['show', 'routine']));
+      expect(listed['show'], containsPair('anthropic/alwaysLoad', true));
+      expect(listed['routine'], isNull);
+      expect(text(await call(client, 'routine', {'action': 'list'})), 'ran routine');
+    });
+
+    test('in loader mode are reached through load_tools and use_tool', () async {
+      final client = await connect(loader: true);
+      final listed = (await client.listTools()).tools;
+      expect(listed.map((t) => t.name), unorderedEquals(['show', 'load_tools', 'use_tool']));
+      for (final t in listed) {
+        expect(_arraysWithoutItems(t.inputSchema.toJson()), isEmpty, reason: t.name);
+      }
+
+      final loaded = text(await call(client, 'load_tools', {
+        'names': ['routine', 'nope'],
+      })).split('\n');
+      final schema = jsonDecode(loaded.first) as Map<String, dynamic>;
+      expect(schema['name'], 'routine');
+      expect(schema['description'], 'Reminders and routines.');
+      expect(_arraysWithoutItems(schema['input_schema']), isEmpty);
+      expect(loaded.last, 'no such tools: nope');
+      expect((await call(client, 'load_tools', {'names': ['show']})).isError, isTrue, reason: 'already loaded');
+      expect(calls, isEmpty);
+
+      expect(text(await call(client, 'use_tool', {'name': 'routine', 'args': {'action': 'create'}})), 'ran routine');
+      expect(calls.single.$1, 'routine');
+      expect(calls.single.$2, {'action': 'create'});
+      expect(started, ['routine']);
+      expect((await call(client, 'use_tool', {'name': 'routine', 'args': 'not an object'})).isError, isTrue);
+      expect((await call(client, 'use_tool', {'name': 'nope'})).isError, isTrue);
+      expect(text(await call(client, 'use_tool', {'name': 'show', 'args': {}})), 'ran show');
+      expect(text(await call(client, 'show', {})), 'ran show');
+    });
   });
 }

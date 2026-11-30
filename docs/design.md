@@ -82,9 +82,10 @@ Checked locally with Claude Code **2.1.302**.
 - **Settings isolation matters for latency**: loading the user's full settings (hooks, plugins,
   CLAUDE.md, MCP servers) pushed median time-to-first-text from ~1.6 s to ~6 s in our run. Default:
   `--setting-sources ""` plus our own MCP only; opt-in toggle to load the user's settings.
-- Permissions: Claude Code's own built-in tools are off except `WebSearch`/`WebFetch`
-  (`--tools WebSearch,WebFetch`). Everything that touches the Mac is a Minerva tool (see 3.5), which
-  runs at once (no confirmations, see the policy in 3.5), so no `--permission-prompt-tool` is needed.
+- Permissions: Claude Code's own built-in tools are off except `WebSearch`/`WebFetch` and, for the
+  conversation, `ToolSearch` (`--tools WebSearch,WebFetch,ToolSearch`; deferred tools, §3.1.4).
+  Everything that touches the Mac is a Minerva tool (see 3.5), which runs at once (no confirmations,
+  see the policy in 3.5), so no `--permission-prompt-tool` is needed.
 - The brain is **pluggable** (`BrainSession` in `lib/brain/brain_session.dart`): the capabilities live
   in Minerva's MCP server, and each provider's adapter only has to speak MCP plus a streaming text
   protocol. Claude Code is one provider; Google Antigravity (§3.1.1) and OpenAI Codex (§3.1.2) are
@@ -148,8 +149,9 @@ the user's own `agy`, signed in with their Google account.
   session (`_meta.antigravity.disabledTools` had no effect), but each asks
   `session/request_permission`: Minerva allows its MCP tools and the web (`search_web`,
   `read_url_content`; workers also the read-only file tools) once, and refuses the rest. The system
-  prompt append says so. Minerva's MCP tools are flagged `_meta["antigravity/alwaysLoad"]` so
-  Antigravity does not defer them.
+  prompt append says so. Minerva's MCP tools are flagged `_meta["antigravity/alwaysLoad"]`: agy's
+  own deferral does not work for them (§3.1.4), so the conversation gets the deferred ones through
+  `load_tools` / `use_tool` instead.
 - Tool schemas: Gemini refuses the whole request, every turn, over a single array without `items`
   anywhere in any tool's schema (`…parameters.properties[append].items: missing field`; it names only
   the first one). `DisplayMcpServer.portableSchema` gives every such array `items: {}` before
@@ -164,7 +166,10 @@ the user's own `agy`, signed in with their Google account.
   at 38,000 it dropped `mcp_add`, `show`, `start_worker` and `html`. The descriptions were cut to
   28,000 bytes, and `test/mcp/tool_budget_test.dart` keeps the brain's and a worker's tools under
   28,000 bytes in all and 1,700 per tool (verified with the real agy on 2026-11-30: all 73 load,
-  with about 3,000 bytes to spare). A new tool that breaks the cap needs others made shorter.
+  with about 3,000 bytes to spare). A new tool that breaks the cap needs others made shorter. Since
+  §3.1.4 agy's conversation loads only the core tools upfront (about 13,000 bytes with the
+  catalog, capped at 14,000 by the same test); the 28,000 cap still holds for Codex, which gets
+  them all, and for workers.
 - API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
   (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
   chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota
@@ -253,6 +258,61 @@ account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks`
   signed out, limited until when; what runs on it) and, under the Conversation and Workers tabs, the
   ordered fallbacks (add, reorder, remove, model per fallback). The phone shows the same from the
   settings the desktop sends (`brain_fallbacks`, `worker_fallbacks`, `active_brain`, `limits`).
+
+### 3.1.4 Deferred tools
+
+Every tool's schema goes with every model request, so Minerva's tools were a fixed cost on every turn,
+voice latency included: 72 tools, 27,946 bytes, about 12,500 tokens on Claude (measured 2026-11-30
+with Claude Code 2.1.302 and opus: a one-word turn cost 16,720 input tokens with them and 4,168 with no
+MCP tools). Most turns need a few of them, so only a core set loads upfront and the brain loads the
+rest when a task needs it (`lib/mcp/tool_catalog.dart`).
+
+- **Core** (`ToolCatalog.core`, 25 tools): the display (`show`, `update`, `clear`, `get_state`,
+  `snapshot`, `html`, `minerva_window`), the Mac (`screen`, `zoom`, `click`, `type_text`, `press_key`,
+  `scroll`, `open`), commands and files (`run_command`, `read_file`, `write_file`, `list_dir`), memory,
+  history and skills (`remember`, `search_memories`, `search_history`, `read_skill`), workers
+  (`start_worker`, `message_worker`) and `telegram_send_file`.
+- **Deferred**: everything else (`form`, `video`, `set_language`, `apps`, `windows`, `camera`, the vault,
+  external MCP servers, `forget_memory`, skill and worker admin, routines, webhooks, the phone, voices).
+  The prompt gets a "More tools" section (`ToolCatalog.promptSection`): one line per tool or family
+  with what it is for, how this brain loads one, and that a tool is never "missing" before checking
+  the list. A new tool not in the core needs its line (`tool_budget_test.dart` checks both ways).
+- **Claude**: native tool search. The conversation runs with `ToolSearch` in `--tools` (workers do
+  not: their tools are few), the core tools carry `_meta["anthropic/alwaysLoad"]`, and Claude Code
+  lists the others by name only until the model calls `ToolSearch` (`select:mcp__minerva__routine`),
+  which loads that schema into the conversation. With tool search Claude Code no longer waits for MCP
+  servers before the first turn, so `MCP_CONNECTION_NONBLOCKING=0` keeps the core tools there from the
+  start.
+- **Antigravity**: agy 1.5.20 documents lazy MCP tools (`call_mcp_tool`, schemas under
+  `~/.gemini/antigravity-cli/mcp/<server>/`), but for servers given over ACP it still loads every tool
+  into its 20,000-token budget (§3.1.1) and silently drops what does not fit; the dropped ones can't be
+  reached with `call_mcp_tool` either (tested with 60 large dummy tools). So Minerva serves agy a
+  second endpoint in **loader mode** (`DisplayMcpServer.loader`): the core tools plus `load_tools`
+  (`names` → each one's description and schema, one JSON per line) and `use_tool` (`name`, `args`),
+  which runs the tool through the same handler, so voice levels, webhook limits and images work as for
+  a direct call. `AntigravitySession` reports a `use_tool` call as the tool itself (activity, display
+  streaming).
+- **Codex**: no deferral (it lists every MCP tool upfront); it gets all of them, under the 28,000 cap.
+- **Merged tools** (same date): one tool with an `action` instead of a family, which also shortens the
+  catalog: `voice` (list, name, level, merge, delete, level_tools), `routine` (create, update, delete,
+  log; `list_routines` stays apart as read-only, allowed in webhook turns) and `webhook` (create,
+  update, rotate, pause, delete; `webhook_list` likewise). Lists of `voice_level_tools` saved with the
+  old names are read as the new ones (`VoiceLevels._renamed`). A level 2 speaker allowed `routine` can
+  update, delete and log only routines at their own level or below.
+- **Measured** (one-word turn, opus, Claude Code 2.1.302, Minerva's tools only, no Minerva prompt):
+
+  | | Tools upfront | Bytes upfront | Claude input tokens |
+  |---|---|---|---|
+  | Before (all upfront) | 72 | 27,946 | 16,720 |
+  | Merged, all upfront (Codex) | 60 | 25,668 | 15,557 |
+  | Claude, deferred | 25 + ToolSearch | 10,807 + 1,710 catalog | 9,810 |
+  | Antigravity, loader | 27 | 11,320 + 1,699 catalog | — (agy does not report it) |
+
+  Claude's tool cost went from about 12,550 tokens to about 5,650 per request (−55%). A deferred tool
+  costs one more model call the first time in a conversation (a reminder: `ToolSearch` then `routine`,
+  about 800 more tokens; agy: `load_tools` then `use_tool`); once loaded it stays in the context until
+  compaction. Both were checked live: "remind me tomorrow at nine to call mom" found and called
+  `routine` on Claude (opus) and on agy (gemini-3.8-flash-low).
 
 ### 3.2 Audio: sherpa-onnx
 
@@ -528,7 +588,7 @@ lives in `~/Library/Application Support/com.kidandcat.minerva/` (`MINERVA_DATA_D
 | Skills | `read_skill`, `save_skill`, `delete_skill` | `skills/<name>/SKILL.md` with name and description front matter. Only the index goes into the system prompt; the brain loads a skill before that kind of task. Deleting runs at once. |
 | Workers | `start_worker`, `list_workers`, `worker_status`, `message_worker`, `stop_worker` | Each worker is its own headless agent session (the workers' provider and model from the model picker, by default Claude Code with opus at effort medium, `--autocompact 200k`; or Antigravity or Codex; falling back along the workers' chain, §3.1.3; `start_worker` `provider` (`claude` or `antigravity`) and `model`, only when the user asks for one, run it on that instead: on Claude `fable`, `opus`, `sonnet`, `haiku` or a full `claude-…` id, with the workers' effort; on Antigravity a model of `agy models` with or without its thinking level (`gemini-4-neon-xhigh`, `gemini-4-carbon`) or a short name (`gemini neon`, `flash`; plain `gemini` is Neon), at `high` when it names none; `provider` alone takes the workers' choice on it; the model is checked against that provider's catalog; kept in `workers.choice` for resuming, with the workers' backups on other providers; `message_worker` `provider`/`model` moves a finished one to it, starting over from its task and report on another provider; `list_workers` shows each one's provider and model) with its own MCP endpoint: commands and files, read-only memories, history and skills, `report_progress`, plus the agent's read-only file tools (Claude's `Read`, `Glob`, `Grep`; Antigravity's file viewers; Codex's shell in a read-only sandbox) and the web. No display and no mouse or keyboard. Nothing is confirmed: its prompt says to do destructive actions only when the task clearly asks for them, otherwise to leave them out and say so in the report. Its final message is the report, handed to the brain as a `[worker …]` message. Its session is saved, so `message_worker` can continue it later, also after a restart. The status bar shows how many are running. |
 | Projects | file tools, `start_worker` `project` | `projects/<name>/` is a plain folder whose `README.md` (else `AGENTS.md` or `CLAUDE.md`) says what it is, next to its notes and files. The system prompt lists them (name and the doc's first line) and says how to create one; the brain reads and writes them with the file tools. A worker started with `project` (a name or any folder path) runs in that folder with the main doc in its prompt, and resumes there. No per-project sessions or memories. |
-| Routines | `create_routine`, `list_routines`, `update_routine`, `delete_routine`, `log_routine_run` | Schedules `once` (local time), `daily` (time, optional weekdays) or `interval` (minutes). Checked every 15 s while the app runs. At the due time the prompt is handed to the brain as a `[routine …, run N]` message. Every run is kept in `routine_runs` (scheduled time, real time, status `ran`, `missed` or `skipped`, how many runs it stands for, the brain's note; the last 100 per routine). A run found more than 2 min late (Minerva was closed or the Mac asleep; checked at the start and on the first tick after a wake) is recorded as `missed`, and all the routines missed at once go to the brain in one `[routine missed: …; it is now …]` message with each one's scheduled time and how late it is; of a routine that missed several runs, only the latest, with the count. The brain runs each one now if it still makes sense at this hour (a morning reminder at 10:00, not at 18:00) or skips it, and records which with `log_routine_run` (also usable to note a result after an on-time run). `list_routines` shows each routine's last run and the missed runs still waiting; with `id`, that routine's last 20 runs. A routine can have a `project` (a folder name under projects, checked when it is set; `""` removes it): each run then starts a worker in that project instead, with the prompt as its task and the routine's name as its title (as `start_worker` with `project`, but the screen is not cleared), and the run notes `started worker N`. The worker's report reaches the brain as any worker's, marked `[worker N «…» finished, started by routine R «…», run M]` (the `origin` column of `workers`, also shown by `list_workers` and `worker_status`). A missed run of such a routine goes to the brain like the others; `log_routine_run` with status `ran` starts its worker then. If the worker can't start, or the project folder is gone, the prompt goes to the brain as a plain routine, saying why. |
+| Routines | `routine` (action `create`, `update`, `delete`, `log`), `list_routines` | Schedules `once` (local time), `daily` (time, optional weekdays) or `interval` (minutes). Checked every 15 s while the app runs. At the due time the prompt is handed to the brain as a `[routine …, run N]` message. Every run is kept in `routine_runs` (scheduled time, real time, status `ran`, `missed` or `skipped`, how many runs it stands for, the brain's note; the last 100 per routine). A run found more than 2 min late (Minerva was closed or the Mac asleep; checked at the start and on the first tick after a wake) is recorded as `missed`, and all the routines missed at once go to the brain in one `[routine missed: …; it is now …]` message with each one's scheduled time and how late it is; of a routine that missed several runs, only the latest, with the count. The brain runs each one now if it still makes sense at this hour (a morning reminder at 10:00, not at 18:00) or skips it, and records which with `routine` action `log` (also usable to note a result after an on-time run). `list_routines` shows each routine's last run and the missed runs still waiting; with `id`, that routine's last 20 runs. A routine can have a `project` (a folder name under projects, checked when it is set; `""` removes it): each run then starts a worker in that project instead, with the prompt as its task and the routine's name as its title (as `start_worker` with `project`, but the screen is not cleared), and the run notes `started worker N`. The worker's report reaches the brain as any worker's, marked `[worker N «…» finished, started by routine R «…», run M]` (the `origin` column of `workers`, also shown by `list_workers` and `worker_status`). A missed run of such a routine goes to the brain like the others; logging it with status `ran` starts its worker then. If the worker can't start, or the project folder is gone, the prompt goes to the brain as a plain routine, saying why. |
 
 Worker reports and routine prompts wait in a queue until the brain is free: not thinking or talking,
 and the user not speaking.
@@ -628,8 +688,8 @@ third parties (GitHub, Stripe, home automation…) call the desktop at
   seconds), so the path key is the secret.
 - Each webhook is one sender with its own random key (24 bytes, base64url). The registry
   (`<data>/webhooks/hooks.json`, 0600: name, description, key, created) lives only on the desktop: the app
-  writes it atomically when the brain calls `webhook_create` / `webhook_update` (description only) /
-  `webhook_delete` (`webhook_list` shows them),
+  writes it atomically when the brain calls `webhook` with action `create` / `update` (description
+  and signing) / `delete` (`webhook_list` shows them),
   and the helper rereads it whenever it changes, so a deleted webhook's URL stops working with the next
   request. After TLS, the helper maps the first path segment to a webhook (constant-time compare, keys
   shorter than 16 chars ignored); a key that matches none gets a 404 and is neither saved nor reported.
@@ -912,16 +972,16 @@ barge-in.
   - **2**: level 1 plus its own list, out of the box the display, video and reminders.
   - **3**: everything. The owner; also Telegram (the owner's private chat), the phone app's screen
     and events, the display taps, worker reports and webhooks (those keep their own limits).
-  Levels add up. The owner changes the lists of 1 and 2 with `voice_level_tools` (kv
-  `voice_level_tools`); the `voice_*` tools are level 3 only whatever the lists say.
+  Levels add up. The owner changes the lists of 1 and 2 with `voice` action `level_tools` (kv
+  `voice_level_tools`); the `voice` tool is level 3 only whatever the lists say.
   - *Other voices* (`lib/voice/voice_speakers.dart`): each clear utterance of someone else (≥ 1.5 s,
     owner score < 0.40) joins the profile it matches (≥ 0.55) or starts a new anonymous one ("voice 3",
     level 0). Running means like the owner's, in `voice_speakers.json` in the data directory (mode
     600, never in git, never sent anywhere), up to 40 (past it the anonymous level-0 one heard longest
-    ago goes). Tools (level 3): `voice_list` (number, name, level, samples, last heard),
-    `voice_name`, `voice_level`, `voice_merge`, `voice_delete`, `voice_level_tools`; a profile is
-    named by number, name or `last` (the voice heard last), so "that voice is Ana, level 2" is
-    `voice_name last Ana` + `voice_level Ana 2`.
+    ago goes). Tool (level 3): `voice` with action `list` (number, name, level, samples, last heard),
+    `name`, `level`, `merge`, `delete`, `level_tools`; a profile is named by number, name or `last`
+    (the voice heard last), so "that voice is Ana, level 2" is `voice name last Ana` + `voice level
+    Ana 2`.
   - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance, windows of
     1.5 s (hop 0.75 s, at most 10, spread evenly) are judged. A window counts as someone else only
     when it matches another profile or scores < 0.30 against the owner (unsure windows don't count).

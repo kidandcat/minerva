@@ -103,6 +103,7 @@ abstract interface class BrainSession {
   /// Starts (or resumes) [sessionId] for a provider: see [ClaudeSession], [AntigravitySession]
   /// and [CodexSession]. [fileTools]: allow the agent's own read-only file tools besides the
   /// web (workers); [onSessionId] is told the conversation's id when the agent picks it.
+  /// [toolSearch]: Claude Code loads the MCP tools not marked to load upfront on demand.
   static BrainSession create({
     required BrainProvider provider,
     required String model,
@@ -115,6 +116,7 @@ abstract interface class BrainSession {
     void Function(String id)? onSessionId,
     bool describe = false,
     bool fileTools = false,
+    bool toolSearch = false,
     String autocompact = '100k',
     bool replayUserMessages = false,
   }) {
@@ -132,6 +134,7 @@ abstract interface class BrainSession {
           workDir: workDir,
           sessionId: id,
           builtinTools: fileTools ? const ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'] : const ['WebSearch', 'WebFetch'],
+          toolSearch: toolSearch,
           autocompact: autocompact,
           replayUserMessages: replayUserMessages,
         );

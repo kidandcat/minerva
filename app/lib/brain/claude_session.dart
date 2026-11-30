@@ -23,6 +23,7 @@ class ClaudeSession implements BrainSession {
     this.fast = false,
     this.describe = false,
     this.builtinTools = const ['WebSearch', 'WebFetch'],
+    this.toolSearch = false,
     this.autocompact = '100k',
     this.replayUserMessages = false,
   });
@@ -45,6 +46,10 @@ class ClaudeSession implements BrainSession {
 
   /// Claude Code built-in tools to allow, besides Minerva's MCP tools.
   final List<String> builtinTools;
+
+  /// Load MCP tools without `anthropic/alwaysLoad` on demand, through Claude Code's tool search:
+  /// the model sees only their names until it searches for one (design §3.1.4).
+  final bool toolSearch;
 
   /// Context size that triggers Claude Code's auto-compaction (kept low: a smaller context
   /// answers faster, and voice latency matters more than recall; search_history covers the rest).
@@ -126,6 +131,9 @@ class ClaudeSession implements BrainSession {
 
   Future<void> _start() async {
     final env = await loginEnvironment();
+    // With tool search Claude Code stops waiting for MCP servers before the first turn, which
+    // could then start without Minerva's upfront tools.
+    if (toolSearch) env['MCP_CONNECTION_NONBLOCKING'] = '0';
     final claude = findExecutable('claude', env['PATH']!);
     if (claude == null) throw StateError('`claude` not found. Install Claude Code and sign in first.');
     await Directory(workDir).create(recursive: true);
@@ -137,6 +145,7 @@ class ClaudeSession implements BrainSession {
       },
     }));
     final resume = sessionExists(sessionId);
+    final builtins = [...builtinTools, if (toolSearch) 'ToolSearch'];
     final args = [
       '-p',
       '--input-format', 'stream-json',
@@ -148,8 +157,8 @@ class ClaudeSession implements BrainSession {
       '--mcp-config', mcpConfig,
       '--strict-mcp-config',
       // Built-in tools: only the ones given. Minerva's tools come from our MCP server.
-      '--tools', builtinTools.join(','),
-      '--allowedTools', ['mcp__$displayServer', ...builtinTools].join(','),
+      '--tools', builtins.join(','),
+      '--allowedTools', ['mcp__$displayServer', ...builtins].join(','),
       '--setting-sources', '',
       if (resume) ...['--resume', sessionId] else ...['--session-id', sessionId],
       '--autocompact', autocompact,

@@ -78,7 +78,7 @@ void main() {
       expect(hooks['default']?.key, 'legacylegacylegacy');
 
       final tools = WebhookTools(hooks);
-      final created = await tools.call('webhook_create', {'name': 'GitHub', 'description': 'Repo issues'});
+      final created = await tools.call('webhook', {'action': 'create', 'name': 'GitHub', 'description': 'Repo issues'});
       expect(created.isError, isFalse);
       final gh = hooks['github']!;
       expect(gh.key, hasLength(32));
@@ -87,8 +87,8 @@ void main() {
 
       await hooks.create('stripe');
       expect(hooks['stripe']!.key, isNot(gh.key));
-      expect((await tools.call('webhook_create', {'name': 'github'})).isError, isTrue);
-      expect((await tools.call('webhook_create', {'name': 'no spaces'})).isError, isTrue);
+      expect((await tools.call('webhook', {'action': 'create', 'name': 'github'})).isError, isTrue);
+      expect((await tools.call('webhook', {'action': 'create', 'name': 'no spaces'})).isError, isTrue);
 
       // Saved for the helper, private, and read back the same.
       expect(_mode(file.path), '600');
@@ -104,23 +104,23 @@ void main() {
       expect(list.text, contains('default (created 2026-11-01): https://abc.minerva.example/lega…/; signing: none'));
       expect(list.text, isNot(contains(gh.key)));
 
-      final rotated = await tools.call('webhook_rotate', {'name': 'github'});
+      final rotated = await tools.call('webhook', {'action': 'rotate', 'name': 'github'});
       expect(hooks['github']!.key, isNot(gh.key));
       expect(rotated.text, contains('https://abc.minerva.example/${hooks['github']!.key}/'));
       expect(hooks['github']!.description, 'Repo issues');
 
-      final signed = await tools.call('webhook_update', {'name': 'github', 'signing_scheme': 'hmac-sha256', 'signing_secret': 'github.hook'});
+      final signed = await tools.call('webhook', {'action': 'update', 'name': 'github', 'signing_scheme': 'hmac-sha256', 'signing_secret': 'github.hook'});
       expect(signed.text, contains('hmac-sha256'));
       expect(signed.text, contains('MISSING in the vault'));
       expect(hooks['github']!.description, 'Repo issues');
       final reread = Webhooks(relay: 'wss://minerva.example', dir: tmp.path, onWebhook: (_) {})..loadRegistry();
       expect(reread['github']!.signing?.secret, 'github.hook');
-      expect((await tools.call('webhook_update', {'name': 'github', 'signing_scheme': 'svix'})).isError, isTrue);
-      await tools.call('webhook_update', {'name': 'github', 'signing_scheme': 'none'});
+      expect((await tools.call('webhook', {'action': 'update', 'name': 'github', 'signing_scheme': 'svix'})).isError, isTrue);
+      await tools.call('webhook', {'action': 'update', 'name': 'github', 'signing_scheme': 'none'});
       expect(hooks['github']!.signing, isNull);
 
-      expect((await tools.call('webhook_delete', {'name': 'stripe'})).isError, isFalse);
-      expect((await tools.call('webhook_delete', {'name': 'stripe'})).isError, isTrue);
+      expect((await tools.call('webhook', {'action': 'delete', 'name': 'stripe'})).isError, isFalse);
+      expect((await tools.call('webhook', {'action': 'delete', 'name': 'stripe'})).isError, isTrue);
       expect(file.readAsStringSync(), isNot(contains('stripe')));
       expect(tmp.listSync().map((e) => e.path.split('/').last), ['hooks.json']);
     });

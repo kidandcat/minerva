@@ -10,8 +10,8 @@ import 'dart:convert';
 /// - 3: everything (the owner; and Telegram, the phone app and the screens, which are theirs).
 ///
 /// Levels add up: level 2 may use level 1's tools too. Levels 1 and 2 are the owner's to change
-/// (voice_level_tools); they are kept in the store under [key]. The voice_* tools are level 3's
-/// alone, whatever the lists say: a speaker could raise their own level with them.
+/// (the voice tool's level_tools); they are kept in the store under [key]. The voice tool is level
+/// 3's alone, whatever the lists say: a speaker could raise their own level with it.
 class VoiceLevels {
   VoiceLevels({required this.get, required this.set});
 
@@ -25,18 +25,32 @@ class VoiceLevels {
 
   static const defaults = <int, Set<String>>{
     1: {},
-    2: {...displayTools, 'create_routine'},
+    2: {...displayTools, 'routine'},
   };
 
   /// Tools that never go below level 3.
-  static bool ownerOnly(String tool) => tool.startsWith('voice_');
+  static bool ownerOnly(String tool) => tool == 'voice' || tool.startsWith('voice_');
+
+  /// Tools that became actions of one tool (2026-11-30), as lists saved before name them. A
+  /// routine's own level keeps a level 2 speaker off the owner's routines (see Routines).
+  static const _renamed = {
+    'create_routine': 'routine',
+    'update_routine': 'routine',
+    'delete_routine': 'routine',
+    'log_routine_run': 'routine',
+    'webhook_create': 'webhook',
+    'webhook_update': 'webhook',
+    'webhook_rotate': 'webhook',
+    'webhook_pause': 'webhook',
+    'webhook_delete': 'webhook',
+  };
 
   /// The tools of [level]'s own list (1 or 2), without those of the levels below.
   Set<String> own(int level) {
     try {
       final m = jsonDecode(get(key) ?? '') as Map<String, dynamic>;
       final l = m['$level'];
-      if (l is List) return {for (final t in l) '$t'};
+      if (l is List) return {for (final t in l) _renamed['$t'] ?? '$t'};
     } catch (_) {
       // Not set, or broken: the defaults.
     }
@@ -82,6 +96,6 @@ Minerva tells voices apart. Every voice turn starts with a tag such as "[speaker
 - Level 2: level 1 plus: ${list(own(2))}. Still nothing private.
 - Level 3: everything (the owner).
 The code enforces it: a tool beyond the speaker's level asks the owner for their fingerprint (Touch ID, the phone's, or the PIN) and runs only if they confirm, and then this turn is level 3. So call one only when the request really needs it (never just to show an answer at level 1), and if it is refused, tell them you can't. While someone below level 3 is listening, don't read private things aloud.
-Voice profiles: Minerva keeps one per voice it hears that is not the owner's, anonymous ("voice N") and level 0 until the owner says otherwise ("that voice is Ana, level 2"). Use voice_list (sample count and when each was last heard: the voice just heard is "last"), voice_name, voice_level, voice_merge (two profiles of one person), voice_delete; voice_level_tools changes what levels 1 and 2 may use. Only the owner (level 3) can do that.''';
+Voice profiles: Minerva keeps one per voice it hears that is not the owner's, anonymous ("voice N") and level 0 until the owner says otherwise ("that voice is Ana, level 2"). The voice tool lists them (sample count and when each was last heard: the voice just heard is "last"), names them, sets their level, merges two profiles of one person and deletes one; its level_tools action changes what levels 1 and 2 may use. Only the owner (level 3) can do that.''';
   }
 }

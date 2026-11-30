@@ -8,6 +8,7 @@ import 'package:minerva/computer/computer_tools.dart';
 import 'package:minerva/mcp/display_mcp_server.dart';
 import 'package:minerva/mcp/external_mcp.dart';
 import 'package:minerva/mcp/mcp_tools.dart';
+import 'package:minerva/mcp/tool_catalog.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/phone_tools.dart';
 import 'package:minerva/routines/routines.dart';
@@ -89,10 +90,17 @@ void main() {
   // and MCP tools of a session; over it, it drops the largest tools first and the model never gets
   // them (no error, no setting: it is a server-side flag, and alwaysLoad does not exempt a tool).
   // With agy 1.5.20 and the plugins installed here, Minerva's tools fit up to about 31,000 bytes
-  // in all: at 38,000 it dropped mcp_add, show, start_worker and html. The caps keep a margin for
-  // more skills or plugins; a new tool that breaks them needs others made shorter.
+  // in all: at 38,000 it dropped mcp_add, show, start_worker and html. agy now gets only the core
+  // tools upfront (the rest through load_tools), but Codex still gets every tool, and agy would
+  // too if the loader went: the caps keep a margin for more skills or plugins; a new tool that
+  // breaks them needs others made shorter.
   const totalCap = 28000;
   const toolCap = 1700;
+
+  // What every request carries for Claude and Antigravity (design §3.1.4): the core tools, agy's
+  // loader and the "More tools" catalog in the prompt. Kept well under the total, or deferring
+  // stops paying: a tool most turns do not need belongs in the catalog, not in the core.
+  const upfrontCap = 14000;
 
   test('all the brain\'s tools fit in Antigravity\'s budget, with a margin', () {
     final sizes = {for (final t in brain) t.name: _size(t)};
@@ -110,9 +118,32 @@ void main() {
     expect([for (final t in worker) if (_size(t) > toolCap) t.name], isEmpty);
   });
 
+  test('what loads upfront stays small', () {
+    final deferred = ToolCatalog.deferredOf(brain);
+    final catalog = utf8.encode(ToolCatalog.promptSection(brain, DisplayMcpServer.loaderHint)).length;
+    final server = DisplayMcpServer(tools: brain, handler: (_, _) => const ToolResult(''), deferred: deferred, loader: true);
+    final tools = server.listed.fold(0, (a, t) => a + _size(t));
+    printOnFailure('upfront: ${server.listed.length} tools, $tools bytes, catalog $catalog bytes');
+    expect(server.listed.map((t) => t.name), containsAll(['load_tools', 'use_tool', 'show', 'run_command']));
+    expect(server.listed.map((t) => t.name), isNot(contains('routine')));
+    expect(tools + catalog, lessThanOrEqualTo(upfrontCap));
+  });
+
+  test('every deferred tool has a line in the catalog, and every core tool exists', () {
+    final names = {for (final t in brain) t.name};
+    expect(ToolCatalog.core.difference(names), isEmpty, reason: 'core tools that do not exist');
+    expect(ToolCatalog.deferredOf(brain).difference(ToolCatalog.deferredNames), isEmpty, reason: 'tools with no line');
+    expect(ToolCatalog.deferredNames.difference(names), isEmpty, reason: 'lines for tools that do not exist');
+    expect(ToolCatalog.deferredNames.intersection(ToolCatalog.core), isEmpty);
+    final section = ToolCatalog.promptSection(brain, 'load them');
+    expect(section, contains('- routine: reminders and routines'));
+    expect(section, isNot(contains('- show')));
+    expect(ToolCatalog.promptSection(brain.where((t) => ToolCatalog.core.contains(t.name)), 'x'), isEmpty);
+  });
+
   test('the brain has every tool once', () {
     final names = [for (final t in brain) t.name];
     expect(names.toSet(), hasLength(names.length));
-    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker']));
+    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker', 'routine', 'webhook', 'voice']));
   });
 }

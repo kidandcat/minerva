@@ -13,7 +13,7 @@ import '../tools/tool_provider.dart';
 /// a las cinco…", "cada mañana a las ocho…"). They run while the app is open. Every run is kept
 /// in `routine_runs`; runs that fell due while Minerva was closed or the Mac was asleep are found
 /// at the next start or wake, recorded as missed and handed to the brain together, which runs or
-/// skips each one (only the latest of a routine's missed runs) and logs it with log_routine_run.
+/// skips each one (only the latest of a routine's missed runs) and logs it with the routine tool's log action.
 /// A routine with a project runs as a worker in that project instead (its prompt the task, its
 /// name the title), and the worker's report reaches the brain marked as that run's.
 class Routines extends ToolProvider {
@@ -67,25 +67,40 @@ class Routines extends ToolProvider {
   static const _projectProperty = {
     'type': 'string',
     'description': 'A project\'s folder name: each run starts a worker there (prompt = its complete '
-        'task) instead of messaging you; you get its "[worker" report.',
+        'task) instead of messaging you; you get its "[worker" report. update: "" removes it.',
   };
 
   @override
   final List<McpTool> tools = const [
     McpTool(
-      'create_routine',
-      'Create a reminder or routine: on time you get a "[routine" message with the prompt (an '
-          'instruction to yourself, with everything needed) and act on it. Runs due while Minerva '
-          'was closed or asleep come later as "[routine missed".',
+      'routine',
+      'Reminders and routines. action create: on time you get a "[routine" message with the prompt (an '
+          'instruction to yourself, with everything needed) and act on it; runs due while Minerva was '
+          'closed or asleep come later as "[routine missed". update: change one (id; only what changes; '
+          'enabled false pauses it). delete: id. log: record a run (number in its message): required for '
+          'each "[routine missed" run, ran (done now; starts a project\'s worker) or skipped; optional on '
+          'time.',
       {
         'type': 'object',
         'properties': {
+          'action': {
+            'type': 'string',
+            'enum': ['create', 'update', 'delete', 'log'],
+          },
+          'id': {'type': 'integer'},
           'name': {'type': 'string', 'description': 'A few words in the user\'s language.'},
           'prompt': {'type': 'string'},
           'schedule': _scheduleSchema,
           'project': _projectProperty,
+          'enabled': {'type': 'boolean'},
+          'run': {'type': 'integer'},
+          'status': {
+            'type': 'string',
+            'enum': ['ran', 'skipped'],
+          },
+          'result': {'type': 'string', 'description': 'log: short note.'},
         },
-        'required': ['name', 'prompt', 'schedule'],
+        'required': ['action'],
       },
     ),
     McpTool(
@@ -97,50 +112,6 @@ class Routines extends ToolProvider {
         'properties': {
           'id': {'type': 'integer'},
         },
-      },
-    ),
-    McpTool(
-      'log_routine_run',
-      'Record a routine run (number in its message). Required for each "[routine missed" run: ran '
-          '(done now; starts a project\'s worker) or skipped. Optional on time.',
-      {
-        'type': 'object',
-        'properties': {
-          'run': {'type': 'integer'},
-          'status': {
-            'type': 'string',
-            'enum': ['ran', 'skipped'],
-          },
-          'result': {'type': 'string', 'description': 'Short note.'},
-        },
-        'required': ['run', 'status'],
-      },
-    ),
-    McpTool(
-      'update_routine',
-      'Change a routine; enabled false pauses it.',
-      {
-        'type': 'object',
-        'properties': {
-          'id': {'type': 'integer'},
-          'name': {'type': 'string'},
-          'prompt': {'type': 'string'},
-          'schedule': {'description': 'As in create_routine.', ..._scheduleFields},
-          'project': {'type': 'string', 'description': 'As in create_routine; "" removes it.'},
-          'enabled': {'type': 'boolean'},
-        },
-        'required': ['id'],
-      },
-    ),
-    McpTool(
-      'delete_routine',
-      'Delete a routine or reminder.',
-      {
-        'type': 'object',
-        'properties': {
-          'id': {'type': 'integer'},
-        },
-        'required': ['id'],
       },
     ),
   ];
@@ -161,12 +132,12 @@ class Routines extends ToolProvider {
 
   static final _levelMark = RegExp(r'^\[routine\b.*; level ([0-2]): ');
 
-  /// The argument the assistant adds to create_routine, update_routine and delete_routine: the
-  /// level of the turn's speaker. Not in the schemas: the brain does not set it.
+  /// The argument the assistant adds to the routine tool: the level of the turn's speaker. Not in
+  /// the schema: the brain does not set it.
   static const levelKey = '_speaker_level';
 
   /// The tools that get [levelKey].
-  static const levelTools = {'create_routine', 'update_routine', 'delete_routine'};
+  static const levelTools = {'routine'};
 
   static String _levelNote(int? level) =>
       level == null || level >= 3 ? '' : '; level $level: asked for by a level $level speaker, so this run is level $level too';
@@ -175,14 +146,17 @@ class Routines extends ToolProvider {
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {
     final id = (args['id'] as num?)?.toInt();
     final caller = (args[levelKey] as num?)?.toInt() ?? 3;
-    if (id != null && caller < 3 && (name == 'update_routine' || name == 'delete_routine')) {
+    if (name == 'list_routines') return id == null ? ToolResult(_list()) : _history(id);
+    if (name != 'routine') return ToolResult.error('error: unknown tool $name');
+    final action = args['action'];
+    if (id != null && caller < 3 && (action == 'update' || action == 'delete')) {
       final r = store.db.select('SELECT level FROM routines WHERE id = ?', [id]).firstOrNull;
       if (r != null && ((r['level'] as int?) ?? 3) > caller) {
         return ToolResult.error('error: routine $id is not theirs to change (a level $caller speaker asked)');
       }
     }
-    switch (name) {
-      case 'create_routine':
+    switch (action) {
+      case 'create':
         final routineName = (args['name'] as String? ?? '').trim();
         final prompt = (args['prompt'] as String? ?? '').trim();
         if (routineName.isEmpty || prompt.isEmpty) {
@@ -203,21 +177,19 @@ class Routines extends ToolProvider {
         );
         return ToolResult('created routine ${store.db.lastInsertRowId}; next run ${formatStamp(next)}'
             '${project == null ? '' : ', as a worker in project $project'}');
-      case 'list_routines':
-        return id == null ? ToolResult(_list()) : _history(id);
-      case 'log_routine_run':
+      case 'log':
         return await _log(args);
-      case 'update_routine':
+      case 'update':
         if (id == null) return const ToolResult.error('error: id is required');
         return _update(id, args);
-      case 'delete_routine':
+      case 'delete':
         if (id == null) return const ToolResult.error('error: id is required');
         store.db.execute('DELETE FROM routines WHERE id = ?', [id]);
         return store.db.updatedRows > 0
             ? ToolResult('deleted routine $id')
             : ToolResult.error('error: no routine $id');
     }
-    return ToolResult.error('error: unknown tool $name');
+    return const ToolResult.error('error: action must be create, update, delete or log');
   }
 
   ToolResult _update(int id, Map<String, dynamic> args) {
@@ -304,7 +276,7 @@ class Routines extends ToolProvider {
     final waiting = store.db.select("SELECT * FROM routine_runs WHERE status = 'missed' ORDER BY id");
     return [
       if (waiting.isNotEmpty)
-        'missed runs waiting to be run or skipped (log_routine_run): '
+        'missed runs waiting to be run or skipped (routine log): '
             '${waiting.map((w) => 'run ${w['id']} of routine ${w['routine_id']}').join(', ')}',
       ...rows.map((r) {
         final next = r['next_run'] as int?;
@@ -337,6 +309,10 @@ class Routines extends ToolProvider {
     final was = store.db.select(
         'SELECT u.status, u.due, r.* FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.id = ?',
         [run]).firstOrNull;
+    final caller = (args[levelKey] as num?)?.toInt() ?? 3;
+    if (was != null && caller < 3 && ((was['level'] as int?) ?? 3) > caller) {
+      return ToolResult.error('error: run $run is not theirs to log (a level $caller speaker asked)');
+    }
     final result = (args['result'] as String?)?.trim();
     store.db.execute(
       'UPDATE routine_runs SET status = ?, at = ?, result = coalesce(?, result) WHERE id = ?',
@@ -407,7 +383,7 @@ class Routines extends ToolProvider {
             ? ''
             : cwd == null
                 ? '\n  its project $project is gone: if you run it, do it yourself'
-                : '\n  runs as a worker in project $project: log_routine_run with status ran starts it';
+                : '\n  runs as a worker in project $project: routine log with status ran starts it';
         missed.add('- run $run: routine $id «${r['name']}», ${describe(schedule)}, '
             '${count > 1 ? 'missed $count runs, the latest due' : 'due'} ${formatStamp(dueAt)} '
             '(${_span(now.difference(dueAt))} ago)$where${_levelNote(r['level'] as int?)}\n  prompt: ${r['prompt']}');
@@ -426,7 +402,7 @@ class Routines extends ToolProvider {
         'due; it is now ${formatStamp(now)}${_levelNote(missedLevel)}]\n'
         'For each one, decide whether it still makes sense now, given its prompt, its time and how late it is '
         '(a morning reminder still does at 10:00, not at 18:00; something tied to a moment that has passed does not). '
-        'If it does, do what its prompt says now; if not, skip it. Then call log_routine_run with its run and '
+        'If it does, do what its prompt says now; if not, skip it. Then call routine with action log, its run and '
         'status ran or skipped. A skipped run needs no words unless the user would want to know.\n'
         '${missed.join('\n')}');
   }
