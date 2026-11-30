@@ -330,7 +330,11 @@ class ExternalMcp extends ChangeNotifier {
   }
 
   Future<_Connection> _connect(ExternalMcpServer s) async {
-    final client = McpClient(const Implementation(name: 'minerva', version: '0.1.0'));
+    // A stdio server goes straight to `initialize`: the `server/discover` probe gives up after 5 s,
+    // and a server still starting (a first `npx`, `dart run` building) then answers it late and
+    // rejects the `initialize` that follows.
+    final client = McpClient(const Implementation(name: 'minerva', version: '0.1.0'),
+        options: s.isHttp ? null : const McpClientOptions(useServerDiscover: false));
     final Transport transport;
     if (s.isHttp) {
       final auth = oauth;

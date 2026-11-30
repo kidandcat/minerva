@@ -71,6 +71,20 @@ void main() {
     expect((await tools.call('mcp_call', {'server': 'echo', 'tool': 'echo'})).isError, isTrue);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a stdio server that takes longer than 5 s to start still connects', () async {
+    final tools = McpTools(ExternalMcp('${dir.path}/mcp_servers.json', fill: fill));
+    final added = await tools.call('mcp_add', {
+      'name': 'slow',
+      'description': 'test server',
+      'command': 'sh',
+      'args': ['-c', 'sleep 6; exec dart run test/mcp/echo_server.dart'],
+      'cwd': Directory.current.path,
+    });
+    expect(added.isError, isFalse, reason: added.text);
+    expect(added.text, contains('2 tools: echo, fail'));
+    await tools.call('mcp_remove', {'name': 'slow'});
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
   test('reaches an HTTP server, and a server that fails stays saved with the reason', () async {
     final http = DisplayMcpServer(
       tools: const [McpTool('ping', 'Answers pong.', {'type': 'object', 'properties': {}})],
