@@ -5,6 +5,12 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+### Changed
+
+- Idle compaction runs after 4 quiet minutes instead of 5, so `/compact` reads the conversation while
+  Anthropic's 5-minute prompt cache is still warm instead of paying a full cold read. When something is
+  still going on it retries every 5 s until 15 s before the cache expires, then waits for new activity.
+
 ## [1.1.0] - 2026-11-30
 
 The first release after a full security audit. **Everyone on 1.0.0 should update.** The Android APK is

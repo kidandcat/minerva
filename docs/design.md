@@ -103,15 +103,24 @@ Checked locally with Claude Code **2.1.302**.
   full history stays searchable in Minerva's own store (§3.6). Each user message is prefixed with the
   local date and time.
 - **Compaction in the quiet times.** Claude Code's own compaction waits for the context to fill and runs
-  inside a turn, while the user waits. So after 5 minutes with no activity (no user message, no turn
+  inside a turn, while the user waits. So after 4 minutes with no activity (no user message, no turn
   running or voice playing, no worker report, routine, webhook or Telegram message waiting) and the
   context over 50% of its window (the model's `contextWindow`, capped at the `--autocompact` size: 100k for
   the conversation), Minerva sends Claude Code `/compact` (`IdleCompaction`, `lib/brain/idle_compaction.dart`).
   The context is the latest main model call's tokens (input, cache reads and writes, output). It is not
   tried again until there is new activity; a message sent meanwhile cancels it (interrupt) and goes right
-  after it, so it never delays a turn. Logged in `~/Library/Logs/Minerva.log` (`brain: compacting…`,
-  `brain: conversation compacted (a → b tokens)` or why not). Store keys `idle_compact_percent` (0: off) and
-  `idle_compact_minutes` change it. Claude only: Antigravity and Codex keep compacting on their own.
+  after it, so it never delays a turn. Logged in `~/Library/Logs/Minerva.log` (`brain: compacting before
+  the prompt cache expires (4 min idle)…`, `brain: conversation compacted (a → b tokens)` or why not).
+  Store keys `idle_compact_percent` (0: off) and `idle_compact_minutes` change it. Claude only: Antigravity
+  and Codex keep compacting on their own.
+  - **Before the prompt cache expires.** `/compact` reads the whole conversation again to summarize it.
+    Anthropic's prompt cache keeps it 5 minutes after the last request (`IdleCompaction.promptCacheTtl`),
+    so at 4 minutes that read is a cheap cache hit; the old 5-minute wait landed just after the cache
+    expired and paid a full cold read of ~50k tokens only to throw them away. If something is still going
+    on at 4 minutes, it tries again every 5 s until 4:45 after the last activity (15 s margin), then gives
+    up until the next activity rather than compact on a cold cache. An `idle_compact_minutes` of 5 or more
+    ignores the cache and keeps the old behaviour (wait the whole time again; logged as `compacting the
+    conversation after N min idle`).
 
 ### 3.1.1 Brain: Google Antigravity
 

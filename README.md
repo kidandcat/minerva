@@ -333,7 +333,7 @@ sqlite3 ~/Library/Application\ Support/com.kidandcat.minerva/minerva.db \
 | `wake_mode` | `auto` (default: wake word only while another voice is around), `on` (always), `off` |
 | `wake_timeout` | Minutes another voice counts as around (default 1) |
 | `idle_compact_percent` | Context use that triggers idle compaction, 0 turns it off (default 50) |
-| `idle_compact_minutes` | Quiet minutes before idle compaction (default 5) |
+| `idle_compact_minutes` | Quiet minutes before idle compaction (default 4, under the 5-minute prompt cache) |
 
 The data directory is `~/Library/Application Support/com.kidandcat.minerva/` (the bundle id keeps the
 original author's prefix so upgrades keep their data and permissions).
