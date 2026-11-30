@@ -11,4 +11,4 @@ PRODUCT_NAME = Minerva
 PRODUCT_BUNDLE_IDENTIFIER = com.kidandcat.minerva
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.kidandcat. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 kidandcat and contributors. MIT License.

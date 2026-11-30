@@ -1,4 +1,22 @@
 # Minerva roadmap
 
-- [x] **Animated orb transition**: going from full window to the corner orb (and back) should be a smooth, nice animation (window frame + orb morphing/flying to the corner), not disappear/reappear.
-- [x] **Full-screen transparent overlay mode**: while Minerva runs it "owns" the computer. Even in orb mode the app window keeps covering the whole screen as an always-on-top, fully transparent, click-through overlay (orb drawn top-right). Minerva drives mouse/keyboard on the apps underneath. (The Space bar used to toggle mute; now muting is the Mac's volume.) Minerva can still pop widgets (show/html views) anywhere on screen in this mode: transparent background everywhere except each widget's own area, which gets a dark/legible panel. Only the widgets (and orb) accept user clicks; everything else passes through.
+Ideas, not promises. Discussion and pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Next
+
+- **Signed and notarized releases**: a Developer ID signature and notarization for the macOS app (no
+  more `xattr` step) and a stable Android release key (updates install over older versions).
+- **Easier settings**: a UI for the PIN, the wake word mode and the relay URL, instead of a script
+  and the `kv` table.
+- **Voice calibration**: tune the speaker-ID thresholds on more voices, and let a level-0 voice stop
+  cutting Minerva off by talking over it.
+- **Tested on Intel Macs**: builds are universal but untested there.
+
+## Later
+
+- iOS phone remote.
+- Routines that run while the app is closed.
+- Windows and Linux desktops.
+- More languages for the UI and the wake word.
+
+Done items move to [CHANGELOG.md](CHANGELOG.md).

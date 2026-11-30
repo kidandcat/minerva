@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in Minerva doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Security issues go to [SECURITY.md](https://github.com/kidandcat/minerva/blob/master/SECURITY.md), not here.**
+        Before pasting logs (`~/Library/Logs/Minerva.log`), remove anything private: the log holds every utterance heard.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Say "…"
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: Minerva version
+      placeholder: 1.1.0 (or the commit, if built from source)
+    validations:
+      required: true
+  - type: dropdown
+    id: brain
+    attributes:
+      label: Brain provider
+      options: [Claude Code, Codex, Antigravity (Gemini), Not related]
+  - type: input
+    id: system
+    attributes:
+      label: Mac and macOS version
+      placeholder: MacBook Pro M3, macOS 26.1
+  - type: input
+    id: phone
+    attributes:
+      label: Phone (if the phone remote is involved)
+      placeholder: Pixel 9, Android 16
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      render: text
