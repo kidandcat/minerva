@@ -36,19 +36,20 @@ class WakeWord {
   static final _wordy = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
   /// [text] without the wake word near its start (empty when nothing else was said), or null
-  /// when it does not begin with it. Case, accents and punctuation don't matter.
+  /// when it does not begin with it. Case, accents and punctuation don't matter. Loose on purpose:
+  /// a false "Minerva" only lets one utterance through, a missed one makes the user repeat it.
   static String? strip(String text) {
     final folded = _fold(text);
     final words = _word.allMatches(folded).toList();
-    if (words.length <= 2 && _misheardAlone.contains(words.map((w) => _sound(w[0]!)).join())) return '';
+    final sounds = [for (final w in words) _sound(w[0]!)];
     for (var i = 0; i <= maxBefore && i < words.length; i++) {
       // The name heard as one word or split in two or three ("mi nerva", "miner va").
       int? best;
       var bestDistance = 3;
       var joined = '';
       for (var j = i; j < i + 3 && j < words.length; j++) {
-        joined += _sound(words[j][0]!);
-        final d = _distance(words.sublist(i, j + 1).map((w) => _sound(w[0]!)), joined);
+        joined += sounds[j];
+        final d = _distance(sounds.sublist(i, j + 1), joined);
         if (d != null && d < bestDistance) {
           best = j;
           bestDistance = d;
@@ -59,34 +60,64 @@ class WakeWord {
       final rest = text.substring(end + _after.firstMatch(text.substring(end))!.end).trim();
       return _wordy.hasMatch(rest) ? rest : '';
     }
+    for (var i = 0; i <= maxBefore && i < words.length; i++) {
+      if (_heardAlone(sounds.sublist(i))) return '';
+      if (!_fillers.contains(sounds[i])) break;
+    }
     return null;
   }
 
   static const _name = 'minerba';
 
-  /// Real words that sound close to the name ("mierda", "hierba", "me enerva", "minería").
-  static const _notName = {'mierda', 'hierba', 'ierba', 'yerba', 'enerba', 'mineria', 'minerias'};
+  /// Real words that sound close to the name ("mierda", "hierba", "me enerva", "minería", "mineral").
+  static const _notName = {
+    'mierda', 'hierba', 'ierba', 'yerba', 'enerba', 'mineria', 'minerias', 'mineral', 'minerales', //
+  };
 
-  static final _nameEnd = RegExp(r'[rl][bd]a$');
+  /// How the name may end: in a vowel, or with an "n" after it ("Mine er vaan.").
+  static final _nameEnd = RegExp(r'[aeo]n?$');
 
-  /// "Minerva" said alone, too short for Parakeet to tell its language, comes out as English
-  /// ("Me never.", "Mine of.", "Minerve."): taken as the name only when that is all that was said.
-  static const _misheardAlone = {'meneber', 'mineber', 'mineof', 'menerbe', 'minerbe', 'minerb', 'menerb'};
+  /// Two edits away it is still the name when its "rva" is heard ("merva", "nerva", "mi merda",
+  /// "meneer vaan", "mir vahaa"), when only the "r" was lost ("mine vaan") or as "minero".
+  static final _nearName = RegExp(r'([rl][bd]|neb)[aeo]n?$|^m[ie]ner[aeo]$');
 
-  /// How far [joined] (the [words] together) is from the name, or null when it is not the name.
-  /// Parakeet's spellings of it: "minerba", "menerva", "minelva", "minera" (one edit); with the
-  /// start cut off or blurred, "merva", "nerva", "mi merda" (two, keeping the "rva" sound).
-  static int? _distance(Iterable<String> words, String joined) {
+  /// "Minerva" said alone is too short for Parakeet to tell its language: it comes out as English
+  /// or Finnish ("Me never.", "Mine of.", "Meneer vaan.", "Mine vähän.", "Niin, va.", "Mir vahaa?",
+  /// "Minima.", "Mine."). A whole utterance of up to three short words (after up to [maxBefore]
+  /// [_fillers]) that starts like it, "mi/me" + "n", "mi/me" + "r…v" or "ni/ne" + "n/r", counts as the
+  /// name: Parakeet's slips that way are far more common than someone saying just that to another.
+  static final _aloneStart = RegExp(r'^(m[iey]+n|m[iey]+r[aeiou]*b|n[iey]+[nr])');
+
+  /// What may come before such an utterance ("Oye, mine vaan."), as [_sound] writes it.
+  static const _fillers = {'oye', 'oe', 'ey', 'ei', 'e', 'ola', 'y', 'i', 'a', 'bale', 'ok', 'okay', 'pues', 'bueno', 'ber', 'm', 'mm'};
+
+  /// Longest such utterance, in letters ("minerban", "minetaba").
+  static const _aloneLetters = 10;
+
+  static bool _heardAlone(List<String> words) {
+    if (words.isEmpty || words.length > 3 || words.any(_notName.contains)) return false;
+    final joined = _squeeze(words.join());
+    return joined.length <= _aloneLetters && _aloneStart.hasMatch(joined);
+  }
+
+  /// How far [together] (the [words] joined) is from the name, or null when it is not the name.
+  /// Parakeet's spellings of it: "minerba", "menerva", "minelva", "minera", "minierba" (one edit);
+  /// with the start cut off or blurred, "merva", "nerva", "mi merda", "meneer vaan" (two).
+  static int? _distance(Iterable<String> words, String together) {
     if (words.any(_notName.contains)) return null;
-    if (!joined.startsWith(RegExp('[mn]')) || !joined.endsWith('a')) return null;
+    final joined = _squeeze(together);
+    if (!joined.startsWith(RegExp('[mn]')) || !_nameEnd.hasMatch(joined)) return null;
     final d = _levenshtein(joined, _name);
     if (d <= 1) return d;
-    if (d == 2 && joined.length >= 5 && _nameEnd.hasMatch(joined)) return d;
+    if (d == 2 && joined.length >= 5 && _nearName.hasMatch(joined)) return d;
     return null;
   }
 
-  /// A word as it sounds in Spanish: "v" is "b".
-  static String _sound(String word) => word.replaceAll('v', 'b').replaceAll('w', 'b');
+  /// A word as it sounds in Spanish: "v" is "b" and "h" is silent.
+  static String _sound(String word) => word.replaceAll(RegExp('[vw]'), 'b').replaceAll('h', '');
+
+  /// Without doubled letters: Parakeet's Finnish spellings stretch vowels ("meneer", "vaan").
+  static String _squeeze(String s) => s.replaceAllMapped(RegExp(r'(.)\1+'), (m) => m[1]!);
 
   static int _levenshtein(String a, String b) {
     var prev = List<int>.generate(b.length + 1, (j) => j);
@@ -106,6 +137,7 @@ class WakeWord {
   static const _plain = {
     'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u', 'ï': 'i', //
     'à': 'a', 'è': 'e', 'ì': 'i', 'ò': 'o', 'ù': 'u', 'â': 'a', 'ê': 'e', 'î': 'i', 'ô': 'o',
+    'ä': 'a', 'ë': 'e', 'ö': 'o', 'å': 'a', 'ø': 'o', // Parakeet's Finnish/Nordic guesses ("Minnetä").
   };
 
   /// Lowercase and without accents, one character for one, so offsets match [text]'s.

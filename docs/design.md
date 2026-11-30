@@ -785,9 +785,17 @@ barge-in.
   *wake cue* replaces the earcon: the orb flashes (`PresenceSignal.cue`, sent to the phone as
   `state.cue`, a counter) and a discreet 110 ms two-note beep (880 → 1320 Hz, quieter than the voice)
   plays. It plays once the utterance ended and its audio is cut, so it is never in what is transcribed;
-  the echo canceller keeps it out of what comes next. No haptics. Parakeet often writes a "Minerva"
-  said alone as English ("Me never.", "Mine of."): such a whole utterance of one or two words counts as
-  the name (`WakeWord._misheardAlone`). The name is still only detected after the end of the utterance
+  the echo canceller keeps it out of what comes next. No haptics. Matching is lax on purpose (Jairo
+  prefers a false "Minerva", which only lets one utterance through, to a missed one): before an order,
+  the name (accents folded, v/w = b, h silent, doubled letters squeezed) is within one edit of
+  "minerba", or two when its "rva" is heard ("merva", "mi merda", "meneer vaan", "mir vahaa"), only
+  the "r" was lost ("mine vaan") or as "minero"; it must end in a vowel (or vowel + n), and real
+  words like "mierda", "hierba", "me enerva", "minería", "mineral" never count. Said alone, Parakeet
+  often writes it as English or Finnish ("Me never.", "Mine of.", "Meneer vaan.", "Mine vähän.",
+  "Niin, va.", "Minima.", "Mine."): a whole utterance of up to three words and 10 letters (after
+  fillers like "oye", "vale") starting with "mi/me"+"n", "mi/me"+"r…v" or "ni/ne"+"n/r" counts as
+  the name (`WakeWord._heardAlone`). Checked against 796 real utterances in the log (2026-11-30):
+  every failed try matches, no new false positive. The name is still only detected after the end of the utterance
   (0.4 s of silence plus the transcription, ~0.6–0.8 s). An addressed utterance interrupts Minerva once it is
   transcribed (no barge-in at speech start while the mode is active). Telegram, webhooks and display
   taps are not affected. While it is active the orb turns blue (`PresenceSignal.wake`, Mac and phone).

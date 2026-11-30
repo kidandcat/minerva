@@ -78,6 +78,69 @@ void main() {
       expect(WakeWord.strip('May I.'), isNull);
     });
 
+    // Jairo's and Olga's real tries at the name on 2026-11-30, said alone (~0.6-1.3 s), that
+    // Parakeet wrote as Finnish or English and the wake word ignored; plus "minero" from before.
+    test('the name alone, however Parakeet spells it', () {
+      for (final alone in [
+        'Minierba.',
+        'Meneer vaan.',
+        'Mine er vaan.',
+        'Mine vaan.',
+        'Niin, va.',
+        'Mir vahaa?',
+        'minero',
+        'Minero.',
+        'Minnetä va.',
+        'Mine vähän.',
+        'Niin ed.',
+        'Minima.',
+        'Mine.',
+        'Men.',
+        'Me erva?',
+        'Oye, mine vaan.',
+        'Vale, niin va.',
+      ]) {
+        expect(WakeWord.strip(alone), '', reason: alone);
+      }
+    });
+
+    test('the same spellings before an order', () {
+      final heard = {
+        'Minierba, apaga la luz.': 'apaga la luz.',
+        'Minero, ¿qué hora es?': '¿qué hora es?',
+        'Meneer vaan, apaga la luz.': 'apaga la luz.',
+        'Mine er vaan, apaga la luz.': 'apaga la luz.',
+        'Mine vaan, apaga la luz.': 'apaga la luz.',
+        'Mir vahaa, apaga la luz.': 'apaga la luz.',
+        'Minerve, apaga la luz.': 'apaga la luz.',
+        'Oye meneer vaan, pon música.': 'pon música.',
+      };
+      heard.forEach((said, rest) => expect(WakeWord.strip(said), rest, reason: said));
+    });
+
+    test('short utterances that do not sound like the name', () {
+      for (final said in [
+        'Mira.',
+        'Mañana.',
+        'Mano.',
+        'Mm.',
+        'Mi.',
+        'No.',
+        'Ni idea.',
+        'Nunca.',
+        'Need.',
+        'Mineral.',
+        'Mientras tanto.',
+        'Dile a mi novia.',
+        'Me has oído.',
+        'Marta.',
+        'Peter.',
+        'It\'s better.',
+      ]) {
+        expect(WakeWord.strip(said), isNull, reason: said);
+      }
+    });
+
     test('other utterances are not for Minerva', () {
       for (final said in [
         '',
@@ -136,6 +199,9 @@ void main() {
 
       expect(w.take('Oye Minerva', t0), '');
       expect(w.take('apaga la luz', t0.add(const Duration(seconds: 9))), isNull);
+
+      expect(w.take('Mine vaan.', t0), '');
+      expect(w.take('apaga la luz', t0.add(const Duration(seconds: 3))), 'apaga la luz');
 
       expect(w.take('Minerva.', t0), '');
       w.reset();
