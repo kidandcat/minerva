@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Minerva — a voice-first assistant for your Mac</title>
+  <meta name="description" content="Minerva is an open-source, voice-first assistant for macOS. Its brain is the agent you already pay for: Claude Code, Codex or Gemini (Antigravity). Local speech, a display the AI controls, your Mac and phone as its hands.">
+  <meta name="theme-color" content="#070a12">
+  <link rel="canonical" href="https://kidandcat.github.io/minerva/">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Minerva">
+  <meta property="og:title" content="Minerva — talk to your Mac, it gets things done">
+  <meta property="og:description" content="Open-source voice assistant for macOS. Claude Code, Codex or Gemini as the brain, local speech, a display the AI controls, Mac and phone control, MCP. MIT.">
+  <meta property="og:url" content="https://kidandcat.github.io/minerva/">
+  <meta property="og:image" content="https://kidandcat.github.io/minerva/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Minerva's presence orb next to a card it shows, with Claude, Codex and Gemini as brains">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Minerva — talk to your Mac, it gets things done">
+  <meta name="twitter:description" content="Open-source voice assistant for macOS. Claude Code, Codex or Gemini as the brain. Local speech. MIT.">
+  <meta name="twitter:image" content="https://kidandcat.github.io/minerva/assets/og.png">
+
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <header class="nav">
+    <a class="brand" href="#top" aria-label="Minerva, home">
+      <img src="assets/favicon.svg" alt="" width="26" height="26">
+      <span>Minerva</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#brains">Brains</a>
+      <a href="#voices">Voices</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="btn btn-ghost btn-sm" href="https://github.com/kidandcat/minerva">
+      <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      GitHub
+    </a>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot"></span> Open source · MIT · v1.1.0</p>
+        <h1>Talk to your Mac.<br><span class="grad">It talks back, and gets things done.</span></h1>
+        <p class="lede">Minerva is a voice-first assistant for macOS. Its brain is the coding agent you
+          already pay for — <strong>Claude Code</strong>, <strong>Codex</strong> or
+          <strong>Gemini</strong> through Antigravity. Speech stays on your Mac, the AI draws on your
+          screen, and your Mac and phone become its hands.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="https://github.com/kidandcat/minerva/releases/latest">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.84-3.49.84-.72 0-1.83-.82-3.01-.8-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75 1.39 0 1.79.75 3.01.72 1.24-.02 2.03-1.13 2.79-2.25.88-1.29 1.24-2.54 1.26-2.6-.03-.01-2.42-.93-2.45-3.71zM14.08 5.85c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.11 1.77-.97 2.82 1.03.08 2.07-.52 2.71-1.28z"/></svg>
+            Download for macOS
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/kidandcat/minerva#quick-start">Quick start →</a>
+        </div>
+        <ul class="facts">
+          <li>macOS 12+ · Apple Silicon &amp; Intel</li>
+          <li>Android phone remote</li>
+          <li>No API keys, no telemetry</li>
+        </ul>
+      </div>
+
+      <div class="hero-visual" aria-label="Preview of Minerva on a Mac and a phone">
+        <div class="window">
+          <div class="titlebar">
+            <span class="lights"><i></i><i></i><i></i></span>
+            <span class="title">Minerva</span>
+            <span class="dials" aria-hidden="true">
+              <span class="dial" style="--p:.78;--c:#7cf0b0" title="Claude">C</span>
+              <span class="dial" style="--p:.52;--c:#ffc46b" title="Codex">X</span>
+              <span class="dial" style="--p:.9;--c:#7cf0b0" title="Gemini">G</span>
+            </span>
+          </div>
+          <div class="screen">
+            <div class="orb-wrap">
+              <canvas id="orb" width="360" height="360" aria-hidden="true"></canvas>
+              <div class="caption" id="caption" aria-live="off">
+                <span class="who">you</span>
+                <span class="said" id="said">“Minerva, what's on today?”</span>
+              </div>
+            </div>
+            <div class="card" id="card">
+              <div class="card-head"><span>Today</span><span class="muted">3 events</span></div>
+              <ol class="agenda">
+                <li><span class="n">1</span><time>09:30</time><span>Stand-up</span></li>
+                <li><span class="n">2</span><time>13:00</time><span>Lunch with Ana</span></li>
+                <li><span class="n">3</span><time>17:45</time><span>Pick up the bike</span></li>
+              </ol>
+              <div class="card-foot"><span class="spk">🔊</span> “Three things today. The first at half past nine.”</div>
+            </div>
+          </div>
+        </div>
+        <div class="phone" aria-hidden="true">
+          <div class="notch"></div>
+          <canvas id="orb-mini" width="160" height="160"></canvas>
+          <div class="phone-line">Paired · end-to-end encrypted</div>
+          <div class="phone-chip">phone_click “Send”</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="strip" aria-label="Works with">
+      <span>Brains</span>
+      <b>Claude Code</b><b>OpenAI Codex</b><b>Gemini · Antigravity</b>
+      <span>Speech</span>
+      <b>Parakeet v3</b><b>Supertonic 3</b><b>Silero VAD</b>
+      <span>Built with</span>
+      <b>Flutter</b><b>MCP</b><b>Go</b>
+    </section>
+
+    <section id="features" class="section">
+      <h2>An assistant that does things, not a chat window</h2>
+      <p class="sub">You talk; Minerva answers with a short sentence and shows the rest. When nothing is
+        on screen, it is just the orb, breathing with your voice.</p>
+      <div class="grid">
+        <article class="feat">
+          <div class="ico">🎙️</div>
+          <h3>Local, full-duplex speech</h3>
+          <p>Voice activity, speech recognition (25 languages) and synthesis run on your Mac. Echo
+            cancellation lets you interrupt it mid-sentence.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">🪟</div>
+          <h3>A display the AI controls</h3>
+          <p>Cards, tables, forms, video and HTML the brain writes itself. Every item is numbered, so
+            “the second one” works by voice.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">🖱️</div>
+          <h3>Your Mac as its hands</h3>
+          <p>Shell, files, screenshots, the accessibility tree, mouse and keyboard. It shrinks to a
+            floating orb while it works in other apps.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">📱</div>
+          <h3>Phone remote &amp; control</h3>
+          <p>Your Android phone becomes the mic, speaker and screen over an end-to-end-encrypted relay,
+            and the brain can tap, type and scroll its apps.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">🧩</div>
+          <h3>MCP, with OAuth</h3>
+          <p>Add any stdio or HTTP MCP server by voice. Servers that need OAuth sign in through your
+            browser; tokens live in the vault and renew themselves.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">⚙️</div>
+          <h3>Workers &amp; routines</h3>
+          <p>Background agents for long tasks, each a ring around the orb. Daily or interval routines,
+            per-project, with missed runs caught up.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">✉️</div>
+          <h3>Telegram &amp; webhooks</h3>
+          <p>Text it when you can't talk; voice notes are transcribed locally. Signed webhooks reach
+            your Mac with TLS ending on the Mac, not the relay.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">🔐</div>
+          <h3>A vault it can't read</h3>
+          <p>The brain uses secrets through placeholders without ever seeing them, and every tool
+            result is scrubbed.</p>
+        </article>
+        <article class="feat">
+          <div class="ico">🧠</div>
+          <h3>Memory &amp; continuity</h3>
+          <p>One conversation across restarts, searchable history, memories, skills and projects, with
+            quiet-time compaction.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="brains" class="section split">
+      <div>
+        <h2>Bring your own brain</h2>
+        <p class="sub left">Minerva has no API keys of its own. It drives the official CLI you are
+          already signed in to, on your subscription, and gives every one of them the same tools,
+          memory and conversation.</p>
+        <ul class="ticks">
+          <li>Pick a provider and model for the conversation and another for workers.</li>
+          <li>Set a fallback order: when one hits its usage limit, Minerva carries on with the next
+            and comes back when it resets.</li>
+          <li>Usage dials in the status bar show where your spending is heading.</li>
+        </ul>
+      </div>
+      <div class="brains" aria-label="The three brain providers">
+        <div class="brain b-claude"><span class="tag">1</span><div><b>Claude Code</b><small>Claude Pro / Max · <code>claude -p</code></small></div><span class="ok">ready</span></div>
+        <div class="arrow" aria-hidden="true">limit reached ↓ fallback</div>
+        <div class="brain b-codex"><span class="tag">2</span><div><b>Codex</b><small>ChatGPT Plus / Pro · <code>codex app-server</code></small></div><span class="ok">ready</span></div>
+        <div class="arrow" aria-hidden="true">↓</div>
+        <div class="brain b-gemini"><span class="tag">3</span><div><b>Gemini</b><small>Google Antigravity · <code>agy acp</code></small></div><span class="ok">ready</span></div>
+      </div>
+    </section>
+
+    <section id="voices" class="section split reverse">
+      <div class="levels" aria-label="Voice levels">
+        <div class="lvl l3"><b>3</b><div><strong>Owner</strong><small>Everything. Also Telegram and the phone app.</small></div></div>
+        <div class="lvl l2"><b>2</b><div><strong>Ana</strong><small>Talk, search, display, video, reminders.</small></div></div>
+        <div class="lvl l1"><b>1</b><div><strong>Guest</strong><small>Talk and web search. Nothing private.</small></div></div>
+        <div class="lvl l0"><b>0</b><div><strong>Unknown voice</strong><small>Ignored.</small></div></div>
+        <svg class="gauge" viewBox="0 0 120 120" aria-hidden="true">
+          <circle cx="60" cy="60" r="44" class="g-base"/>
+          <path d="M60 16 A44 44 0 0 1 98.1 82" class="g g1"/>
+          <path d="M98.1 82 A44 44 0 0 1 21.9 82" class="g g2"/>
+          <path d="M21.9 82 A44 44 0 0 1 60 16" class="g g3"/>
+        </svg>
+      </div>
+      <div>
+        <h2>It knows who is talking</h2>
+        <p class="sub left">A local speaker-ID model learns your voice; the profile never leaves the
+          Mac. Every phrase is judged, and what a voice may ask for depends on its level.</p>
+        <ul class="ticks">
+          <li>“That voice is Ana, level 2” — new voices start anonymous and ignored until you say so.</li>
+          <li>While someone else is around, Minerva only answers what starts with “Minerva”.</li>
+          <li>Not sure it's you? It asks for Touch ID, your phone's fingerprint or a PIN.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section arch" aria-labelledby="arch-h">
+      <h2 id="arch-h">How it fits together</h2>
+      <svg viewBox="0 0 960 330" class="diagram" role="img" aria-label="Architecture: microphone and speakers on the Mac, local speech, Minerva with its embedded MCP server driving Claude Code, Codex or Antigravity; a relay to the Android phone and to webhooks">
+        <defs>
+          <linearGradient id="gl" x1="0" x2="1"><stop offset="0" stop-color="#8ab4ff"/><stop offset="1" stop-color="#c49bff"/></linearGradient>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5d6b8a"/></marker>
+        </defs>
+        <g class="node"><rect x="10" y="40" width="190" height="110" rx="16"/><text x="105" y="78">On your Mac</text><text x="105" y="104" class="s">mic · VAD · Parakeet STT</text><text x="105" y="124" class="s">Supertonic TTS · speaker</text></g>
+        <g class="node hi"><rect x="270" y="20" width="300" height="150" rx="18"/><text x="420" y="58">Minerva</text><text x="420" y="86" class="s">session manager · voice gate</text><text x="420" y="108" class="s">embedded MCP server: display, Mac,</text><text x="420" y="128" class="s">memory, workers, vault, phone, MCP…</text></g>
+        <g class="node"><rect x="640" y="20" width="300" height="46" rx="12"/><text x="790" y="49">Claude Code · claude -p</text></g>
+        <g class="node"><rect x="640" y="72" width="300" height="46" rx="12"/><text x="790" y="101">Codex · codex app-server</text></g>
+        <g class="node"><rect x="640" y="124" width="300" height="46" rx="12"/><text x="790" y="153">Gemini · agy acp</text></g>
+        <g class="node"><rect x="270" y="230" width="300" height="76" rx="14"/><text x="420" y="262">Relay (Go, self-hostable)</text><text x="420" y="285" class="s">only ciphertext passes through</text></g>
+        <g class="node"><rect x="640" y="230" width="140" height="76" rx="14"/><text x="710" y="262">Android</text><text x="710" y="285" class="s">mic · screen · control</text></g>
+        <g class="node"><rect x="800" y="230" width="140" height="76" rx="14"/><text x="870" y="262">Webhooks</text><text x="870" y="285" class="s">TLS ends on the Mac</text></g>
+        <g class="edges">
+          <path d="M200 95 H268" marker-end="url(#ar)" marker-start="url(#ar)"/>
+          <path d="M570 60 H600 V43 H638" marker-end="url(#ar)"/>
+          <path d="M570 95 H638" marker-end="url(#ar)"/>
+          <path d="M570 130 H600 V147 H638" marker-end="url(#ar)"/>
+          <path d="M420 170 V228" marker-end="url(#ar)" marker-start="url(#ar)"/>
+          <path d="M570 268 H638" marker-end="url(#ar)" marker-start="url(#ar)"/>
+          <path d="M570 290 C 700 330, 780 330, 870 308" marker-end="url(#ar)" marker-start="url(#ar)"/>
+        </g>
+      </svg>
+    </section>
+
+    <section id="privacy" class="section split">
+      <div>
+        <h2>Private by construction</h2>
+        <p class="sub left">Minerva runs on your Mac. There is no Minerva cloud and no telemetry.</p>
+        <div class="two">
+          <div class="box stays">
+            <h3>Stays on your Mac</h3>
+            <ul><li>Your audio</li><li>Voice profiles &amp; PIN hash</li><li>History, memories, skills</li><li>The vault (AES-256-GCM)</li></ul>
+          </div>
+          <div class="box leaves">
+            <h3>Goes to your provider</h3>
+            <ul><li>The text of what you say</li><li>Tool results &amp; screenshots</li><li>Nothing else</li></ul>
+          </div>
+        </div>
+        <p class="note">Minerva acts without confirmations: every tool runs at once, on what speech
+          recognition heard. Voice levels limit what other voices can do, but run it only where you
+          accept that. <a href="https://github.com/kidandcat/minerva/blob/master/SECURITY.md">Security policy</a>.</p>
+      </div>
+      <div class="oss">
+        <h2>Open source, self-hostable</h2>
+        <p class="sub left">MIT-licensed, from the Flutter app to the Go relay. Use the public relay,
+          a best-effort service, or run your own: one static binary behind Caddy.</p>
+        <pre class="code"><code><span class="c"># build it yourself</span>
+git clone https://github.com/kidandcat/minerva
+cd minerva/app &amp;&amp; flutter build macos --release
+
+<span class="c"># your own relay</span>
+cd ../relay &amp;&amp; go run . -addr :8094</code></pre>
+      </div>
+    </section>
+
+    <section id="start" class="section">
+      <h2>Start in three steps</h2>
+      <div class="steps">
+        <div class="step"><span>1</span><h3>Install a brain</h3><p>Sign in once to <code>claude</code>, <code>codex</code> or <code>agy</code> in a terminal.</p></div>
+        <div class="step"><span>2</span><h3>Install Minerva</h3><p>Download the app, drag it to Applications, allow the microphone.</p></div>
+        <div class="step"><span>3</span><h3>Talk</h3><p>Your first phrases enroll your voice. Pair your phone from the QR code if you like.</p></div>
+      </div>
+      <div class="cta center">
+        <a class="btn btn-primary" href="https://github.com/kidandcat/minerva/releases/latest">Download v1.1.0</a>
+        <a class="btn btn-ghost" href="https://github.com/kidandcat/minerva">Star on GitHub</a>
+      </div>
+    </section>
+
+    <section id="faq" class="section faq">
+      <h2>Questions</h2>
+      <details>
+        <summary>What does it cost?</summary>
+        <p>Minerva is free and MIT-licensed. The brain runs on the subscription you already have (Claude
+          Pro/Max, ChatGPT Plus/Pro/Business or Google Antigravity). No API keys, no fees; speech is
+          local, so there is no per-minute cost.</p>
+      </details>
+      <details>
+        <summary>What leaves my Mac?</summary>
+        <p>The transcribed text of what you say, tool results and screenshots go to the provider you
+          picked. Audio, voice profiles, history, memories and the vault stay on the Mac. The relay
+          (phone and webhooks only) forwards encrypted frames.</p>
+      </details>
+      <details>
+        <summary>Apple Silicon or Intel?</summary>
+        <p>Developed and tested on Apple Silicon. Builds are universal and should run on Intel Macs
+          with macOS 12+, untested so far, and local speech recognition will be slower there.</p>
+      </details>
+      <details>
+        <summary>Which languages?</summary>
+        <p>The interface and voice are in English and Spanish; speech recognition understands 25
+          European languages and the voice speaks 31.</p>
+      </details>
+      <details>
+        <summary>Windows, Linux, iPhone?</summary>
+        <p>Not yet. The desktop is macOS only and the phone remote is Android only. Contributions
+          welcome.</p>
+      </details>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div>
+      <img src="assets/favicon.svg" alt="" width="20" height="20">
+      <span>Minerva · MIT License · © 2026 kidandcat and contributors</span>
+    </div>
+    <nav aria-label="Links">
+      <a href="https://github.com/kidandcat/minerva">GitHub</a>
+      <a href="https://github.com/kidandcat/minerva/releases">Releases</a>
+      <a href="https://github.com/kidandcat/minerva/blob/master/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/kidandcat/minerva/blob/master/docs/design.md">Design</a>
+      <a href="https://github.com/kidandcat/minerva/blob/master/SECURITY.md">Security</a>
+    </nav>
+    <p class="fine">Not affiliated with Anthropic, OpenAI or Google. Claude, Codex and Gemini are
+      trademarks of their owners.</p>
+  </footer>
+</body>
+</html>
