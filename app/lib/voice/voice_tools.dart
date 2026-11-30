@@ -22,20 +22,19 @@ class VoiceTools extends ToolProvider {
 
   static const _voice = {
     'type': 'string',
-    'description': 'The profile: its number (3 or "voice 3"), its name, or "last" for the voice heard last.',
+    'description': 'Number (3), name, or "last" (heard last).',
   };
 
   static const _list = McpTool(
     'voice_list',
-    'List the voice profiles Minerva keeps of people other than the owner: number, name, level, how '
-        'many utterances it learned from and when it was last heard (the newest first); also the '
-        'owner\'s profile and what levels 1 and 2 may use. "That voice" is usually the one heard last.',
+    'Voice profiles of people other than the owner (number, name, level, utterances, last heard; '
+        'newest first), the owner\'s, and what levels 1 and 2 may use. "That voice" is usually the last.',
     {'type': 'object', 'properties': {}},
   );
 
   static const _name = McpTool(
     'voice_name',
-    'Name a voice profile when the owner says whose it is ("esa voz es Olga"). Empty name: anonymous again.',
+    'Name a voice profile when the owner says whose it is ("esa voz es Olga"); "" unnames it.',
     {
       'type': 'object',
       'properties': {'voice': _voice, 'name': {'type': 'string'}},
@@ -45,8 +44,8 @@ class VoiceTools extends ToolProvider {
 
   static const _level = McpTool(
     'voice_level',
-    'Set a voice profile\'s level when the owner says so ("nivel 2"): 0 never answered (the default), '
-        '1 conversation and web search, 2 also what voice_list shows for level 2, 3 everything.',
+    'Set a voice\'s level when the owner says so ("nivel 2"): 0 ignored (default), 1 talk and web '
+        'search, 2 also level 2\'s tools (voice_list), 3 everything.',
     {
       'type': 'object',
       'properties': {
@@ -59,8 +58,7 @@ class VoiceTools extends ToolProvider {
 
   static const _merge = McpTool(
     'voice_merge',
-    'Merge two profiles of the same person: into keeps its name and level and learns from the other, '
-        'which goes away.',
+    'Merge two profiles of one person into the second (it keeps its name and level).',
     {
       'type': 'object',
       'properties': {'voice': _voice, 'into': _voice},
@@ -70,7 +68,7 @@ class VoiceTools extends ToolProvider {
 
   static const _delete = McpTool(
     'voice_delete',
-    'Delete a voice profile (that voice is unknown again, level 0, when it is heard next).',
+    'Delete a voice profile (unknown again, level 0).',
     {
       'type': 'object',
       'properties': {'voice': _voice},
@@ -80,9 +78,8 @@ class VoiceTools extends ToolProvider {
 
   static const _levelTools = McpTool(
     'voice_level_tools',
-    'Change which of Minerva\'s tools level 1 or level 2 may use (level 2 also has level 1\'s). '
-        'tools replaces the level\'s list, add and remove change it, reset puts back the default '
-        '(level 1: none; level 2: the display, video and reminders). The voice_* tools stay level 3.',
+    'Set which tools level 1 or 2 may use (2 has 1\'s too): tools replaces the list, add/remove '
+        'edit it, reset restores the default (1: none; 2: display, video, reminders).',
     {
       'type': 'object',
       'properties': {

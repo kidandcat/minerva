@@ -24,45 +24,22 @@ class DisplayToolSpec {
 }
 
 const String _nodeTypesDoc =
-    'Node types: heading{text} | text{text; **bold** *italic*} | '
+    'Types: heading{text} | text{text; **bold** *italic*} | '
     'cards{items:[{title,subtitle?,body?,image?,value?}], layout?:list|grid} | '
-    'table{columns:[..], rows:[[..]]} | stats{items:[{label,value,delta?}]} | '
+    'table{columns, rows:[[..]]} | stats{items:[{label,value,delta?}]} | '
     'kv{items:[[key,value]]} | chips{items:[str]} | buttons{items:[label]} | '
     'progress{value 0-1, label?} | image{url, caption?} | video{url, loop?} | '
-    'divider | row|column|grid{children:[nodes], cols?} | '
-    'html{html, data?, height?} (a custom page inline, see the html tool).';
+    'divider | row|column|grid{children, cols?} | html{html, data?, height?} (see html).';
 
 final Map<String, dynamic> _nodeSchema = {
   'type': 'object',
   'properties': {
-    'type': {
-      'type': 'string',
-      'enum': [
-        'heading',
-        'text',
-        'cards',
-        'table',
-        'stats',
-        'kv',
-        'chips',
-        'buttons',
-        'progress',
-        'image',
-        'video',
-        'html',
-        'divider',
-        'row',
-        'column',
-        'grid',
-      ],
-    },
-    'id': {
-      'type': 'string',
-      'description': 'Optional, to target it in update.',
-    },
+    // The types are listed in show's description.
+    'type': {'type': 'string'},
+    'id': {'type': 'string'},
     'text': {'type': 'string'},
     // Gemini refuses an array without items: {} is any item.
-    'items': {'type': 'array', 'description': 'Per type, see above.', 'items': {}},
+    'items': {'type': 'array', 'items': {}},
     'columns': {
       'type': 'array',
       'items': {'type': 'string'},
@@ -86,7 +63,6 @@ final Map<String, dynamic> _nodeSchema = {
     'height': {'type': 'number'},
     'children': {
       'type': 'array',
-      'description': 'Nested nodes (row/column/grid).',
       'items': {'type': 'object'},
     },
   },
@@ -105,27 +81,21 @@ const Map<String, dynamic> _atSchema = {
     'right',
     'center',
   ],
-  'description':
-      'Where the widget goes while you work in other apps; default '
-      'top-right. It keeps clear of the orb, on the right edge. Keep clear '
-      'of what you act on.',
+  'description': 'Widget spot in other apps (default top-right), clear of what you act on.',
 };
 
 final List<DisplayToolSpec> displayToolSpecs = [
   DisplayToolSpec(
     name: 'show',
     description:
-        'Replace the display with a new view (the old one is gone). '
-        'body = list of nodes {type, id?, ...}. $_nodeTypesDoc '
-        'Cards, table rows, chips and buttons get visible ordinals 1..N in '
-        'order, so the user can say "la segunda"; taps and button presses '
-        'reach you as "[display] ..." user messages. Image/video urls: https '
-        'or file://. Returns the component ids.',
+        'Replace the display with a new view. body: nodes {type, id? (for update), ...}. '
+        '$_nodeTypesDoc Cards, rows, chips and buttons get ordinals 1..N ("la segunda"); taps come '
+        'as "[display] ..." messages. urls: https or file://.',
     inputSchema: {
       'type': 'object',
       'properties': {
         'at': _atSchema,
-        'title': {'type': 'string', 'description': 'Short view title.'},
+        'title': {'type': 'string'},
         'subtitle': {'type': 'string'},
         'body': {'type': 'array', 'items': _nodeSchema},
       },
@@ -135,11 +105,9 @@ final List<DisplayToolSpec> displayToolSpecs = [
   const DisplayToolSpec(
     name: 'update',
     description:
-        'Patch the current view in place. id = component id (from show or '
-        'get_state). set: props to replace, e.g. {"value":0.8}, '
-        '{"text":"..."}, {"rows":[...]}. append: items, rows or child nodes '
-        'to add at the end. values: form field values {name: value} '
-        '(id = form id). remove: true deletes the component.',
+        'Patch the current view. id: a component\'s (show, get_state). set: props to replace, e.g. '
+        '{"value":0.8}. append: items, rows or nodes. values: a form\'s {field: value}. remove: true '
+        'deletes it.',
     inputSchema: {
       'type': 'object',
       'properties': {
@@ -155,17 +123,16 @@ final List<DisplayToolSpec> displayToolSpecs = [
   const DisplayToolSpec(
     name: 'form',
     description:
-        'Show a form as a new view. Returns at once; when the user submits '
-        'it you get a "[display] form ... submitted: {values}" message. '
-        'Field types: text, number, date (YYYY-MM-DD), select (options), '
-        'checkbox, slider (min, max, step). Select options get ordinals.',
+        'Show a form as a new view. Returns at once; on submit you get "[display] form ... '
+        'submitted: {values}". date: YYYY-MM-DD; select: options (with ordinals); slider: min, '
+        'max, step.',
     inputSchema: {
       'type': 'object',
       'properties': {
         'title': {'type': 'string'},
         'id': {'type': 'string'},
-        'intro': {'type': 'string', 'description': 'Optional text above.'},
-        'submit': {'type': 'string', 'description': 'Submit button label.'},
+        'intro': {'type': 'string'},
+        'submit': {'type': 'string', 'description': 'Button label.'},
         'fields': {
           'type': 'array',
           'items': {
@@ -205,9 +172,8 @@ final List<DisplayToolSpec> displayToolSpecs = [
   const DisplayToolSpec(
     name: 'video',
     description:
-        'Play a direct video file (mp4, mov, m3u8; https or file://) '
-        'full-window. YouTube or other web pages do not work. Without url, '
-        'control the current video: control play|pause, seek (seconds).',
+        'Play a video file (mp4, mov, m3u8; https or file://; not YouTube or web pages) '
+        'full-window. Without url: control the current one (control, seek in seconds).',
     inputSchema: {
       'type': 'object',
       'properties': {
@@ -225,31 +191,21 @@ final List<DisplayToolSpec> displayToolSpecs = [
   DisplayToolSpec(
     name: 'html',
     description:
-        'Show a view you program yourself: an HTML page with its CSS and JS '
-        '(canvas, SVG, animations, games, 3D, charts, custom controls; scripts '
-        'load only inline or from cdn.jsdelivr.net, unpkg.com, '
-        'cdnjs.cloudflare.com or esm.sh, and iframes are blocked). Use it when '
-        'no show node fits. The page fills '
-        'the view under the title (full: edge to edge, no title; keep the '
-        'top-right corner free, the orb sits there). It gets the display theme '
-        'as CSS variables (--bg --surface --border --accent --accent2 --text '
-        '--muted --positive --negative; --s = scale, base font 22px*--s) and '
-        'a `minerva` object: minerva.data (the data arg); minerva.onData = '
-        'fn(data), called when update sets data (no reload); minerva.send(v) '
-        'reaches you as a "[page] ... sent:" message with v quoted (use it '
-        'for clicks and results); minerva.state(v) shows v in get_state. Returns '
-        'once the page loads, with its JS errors: fix them at once. '
-        'update {id, set:{data}} pushes new data; set:{html} reloads it.',
+        'Show a page you program (HTML, CSS, JS: canvas, SVG, games, 3D, charts...) when no show '
+        'node fits. Scripts inline or from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, '
+        'esm.sh; no iframes. Fills the view under the title (full: edge to edge; keep the top-right '
+        'corner free for the orb). CSS vars: --bg --surface --border --accent --accent2 --text '
+        '--muted --positive --negative, --s scale (font 22px*--s). JS: minerva.data; minerva.onData '
+        '= fn(data) on update set:{data}; minerva.send(v) reaches you as "[page] ... sent:"; '
+        'minerva.state(v) shows in get_state. Returns its JS errors on load: fix them. set:{html} '
+        'reloads.',
     inputSchema: {
       'type': 'object',
       'properties': {
         'at': _atSchema,
         'title': {'type': 'string'},
-        'html': {
-          'type': 'string',
-          'description': 'The page: a body fragment or a whole document.',
-        },
-        'data': {'description': 'JSON given to the page as minerva.data.'},
+        'html': {'type': 'string', 'description': 'Body fragment or whole document.'},
+        'data': {},
         'full': {'type': 'boolean'},
         'id': {'type': 'string', 'description': 'Default page1.'},
       },
@@ -264,8 +220,7 @@ final List<DisplayToolSpec> displayToolSpecs = [
   const DisplayToolSpec(
     name: 'get_state',
     description:
-        'What is on screen now: compact tree with component ids, ordinals '
-        '[n] of selectable items, form values and recent user actions.',
+        'What is on screen: component ids, ordinals [n], form values and recent user actions.',
     inputSchema: {'type': 'object', 'properties': {}},
   ),
 ];

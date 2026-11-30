@@ -69,11 +69,9 @@ class CameraTools extends ToolProvider {
 
   static const tool = McpTool(
     'camera',
-    'Take a photo with a camera and look at it. device: mac (the Mac\'s camera) or phone (the '
-        'phone app\'s camera, only while it is connected); default: where the user is (phone while '
-        'messages carry "[phone WxH]"). facing, on the phone: back (default, what is in front of '
-        'the user) or front (the user, a selfie). The photo is saved as a JPEG (path in the '
-        'result) to send it with telegram_send_file.',
+    'Take a photo and look at it. device: mac or phone (while connected); default: where the user '
+        'is ("[phone WxH]" in messages = phone). facing (phone): back (default) or front (selfie). '
+        'Returns the JPEG\'s path too, for telegram_send_file.',
     {
       'type': 'object',
       'properties': {

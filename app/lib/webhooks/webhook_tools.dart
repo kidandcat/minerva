@@ -18,32 +18,26 @@ class WebhookTools extends ToolProvider {
     'signing_scheme': {
       'type': 'string',
       'enum': ['svix', 'hmac-sha256', 'none'],
-      'description': 'How the sender signs its requests, if it does: svix (Resend, Clerk, any Standard '
-          'Webhooks sender), hmac-sha256 (GitHub and most others: HMAC of the body in a header) or none. '
-          'With one set, requests without a valid, fresh, unrepeated signature are dropped.',
+      'description': 'How the sender signs: svix (Resend, Clerk, Standard Webhooks), hmac-sha256 (GitHub '
+          'and most: body HMAC in a header) or none. Then unsigned, stale or replayed requests are dropped.',
     },
     'signing_secret': {
       'type': 'string',
-      'description': 'The vault field holding the signing secret, as name.field (never the value). Ask '
-          'the user to save it in the vault first.',
+      'description': 'Vault field with the secret, as name.field (never the value).',
     },
-    'signing_header': {'type': 'string', 'description': 'hmac-sha256 only: the header, default X-Hub-Signature-256.'},
+    'signing_header': {'type': 'string', 'description': 'hmac-sha256: default X-Hub-Signature-256.'},
   };
 
   static const _createTool = McpTool(
     'webhook_create',
-    'Create a new webhook for one sender (a service, a device, an automation): a fresh secret URL '
-        'that only it uses. Use it whenever the user wants to add or connect a webhook; never hand '
-        'out another webhook\'s URL. Returns the URL to set in the sender (any path after it works). '
-        'Requests to it reach you as "[webhook <name>] …"; others are rejected before they reach you.',
+    'Create a webhook for one sender (service, device, automation): a fresh secret URL only it uses '
+        '(never hand out another\'s). Returns the URL for the sender (any path after it works). '
+        'Requests reach you as "[webhook <name>] …".',
     {
       'type': 'object',
       'properties': {
-        'name': {'type': 'string', 'description': 'Slug for the sender, e.g. github or stripe-shop.'},
-        'description': {
-          'type': 'string',
-          'description': 'Who sends to it and what to do with its requests; shown with each one.',
-        },
+        'name': {'type': 'string', 'description': 'Slug, e.g. github.'},
+        'description': {'type': 'string', 'description': 'Who sends and how to handle it; shown with each request.'},
         ..._signingProps,
       },
       'required': ['name'],
@@ -52,8 +46,8 @@ class WebhookTools extends ToolProvider {
 
   static const _listTool = McpTool(
       'webhook_list',
-      'Registered webhooks: name, description, created date, signing and URL (its key hidden: the full URL '
-          'is only shown when it is created or rotated).',
+      'Webhooks: name, description, date, signing and URL (key hidden: shown in full only on create or '
+          'rotate).',
       {
     'type': 'object',
     'properties': {},
@@ -61,15 +55,20 @@ class WebhookTools extends ToolProvider {
 
   static const _updateTool = McpTool(
     'webhook_update',
-    'Change what a webhook is for: its description (who sends to it and how to handle its requests, '
-        'shown with each one), and/or how its sender signs requests. Its URL stays the same. Use it when '
-        'the user changes how a webhook\'s requests should be handled; pass the whole new text.',
+    'Change a webhook\'s description (how to handle its requests; pass the whole new text) and/or its '
+        'signing. The URL stays.',
     {
       'type': 'object',
       'properties': {
         'name': {'type': 'string'},
-        'description': {'type': 'string', 'description': 'The new description, replacing the old one.'},
-        ..._signingProps,
+        'description': {'type': 'string'},
+        'signing_scheme': {
+          'type': 'string',
+          'enum': ['svix', 'hmac-sha256', 'none'],
+          'description': 'As in webhook_create.',
+        },
+        'signing_secret': {'type': 'string'},
+        'signing_header': {'type': 'string'},
       },
       'required': ['name'],
     },
@@ -77,8 +76,8 @@ class WebhookTools extends ToolProvider {
 
   static const _rotateTool = McpTool(
     'webhook_rotate',
-    'Give a webhook a new secret URL: the old one stops working at once. Use it when its URL may have '
-        'leaked; the user must then set the new URL in the sender.',
+    'New secret URL for a webhook (e.g. leaked); the old one stops at once. The user must set the new '
+        'one in the sender.',
     {
       'type': 'object',
       'properties': {
@@ -90,12 +89,12 @@ class WebhookTools extends ToolProvider {
 
   static const _pauseTool = McpTool(
     'webhook_pause',
-    'Stop handing webhook requests to you for a while (a flood, or the user wants quiet): they are kept '
-        'in the inbox and you get one line about them when the pause ends. minutes 0 resumes now.',
+    'Hold webhook requests for a while (a flood, or quiet wanted): kept in the inbox, one line about '
+        'them when it ends. minutes 0 resumes.',
     {
       'type': 'object',
       'properties': {
-        'minutes': {'type': 'integer', 'description': 'How long, up to 1440 (a day).'},
+        'minutes': {'type': 'integer', 'description': 'Up to 1440.'},
       },
       'required': ['minutes'],
     },

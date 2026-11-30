@@ -303,17 +303,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   static const _snapshotTool = McpTool(
     'snapshot',
-    'Capture how Minerva\'s own display looks right now, as an image. Use it to check a view '
-        'you just showed (layout, fit, readability). For the rest of the Mac use screen.',
+    'Image of Minerva\'s own display now, to check a view you showed (layout, fit). For the rest '
+        'of the Mac: screen.',
     {'type': 'object', 'properties': {}},
   );
 
   static const _windowTool = McpTool(
     'minerva_window',
-    'Minerva\'s own window on the Mac. It shrinks to the orb on its own when you act on '
-        'other apps; meanwhile show and html pop up as a widget over them (at: where) and the '
-        'window stays the orb, while form and video bring it back. orb: shrink it now; '
-        'full: bring it back without showing anything.',
+    'Minerva\'s window. It shrinks to the orb by itself when you act on other apps (show and html '
+        'then pop up as widgets; form and video bring it back). orb: shrink now; full: bring it back.',
     {
       'type': 'object',
       'properties': {
@@ -328,8 +326,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   static final _languageTool = McpTool(
     'set_language',
-    'Minerva\'s language: the screen texts and the voice that reads your replies. system follows '
-        'the Mac\'s language. Only when the user asks to change it for good.',
+    'Minerva\'s language (screen texts and voice); system: the Mac\'s. Only when the user asks to '
+        'change it for good.',
     {
       'type': 'object',
       'properties': {
@@ -364,16 +362,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// All the display's tools: a turn started by a webhook can use them ([Untrusted.webhookTools]).
   static final _displayTools = {for (final t in DisplayController.toolSpecs) t.name};
 
+  /// Every tool the brain gets from Minerva's MCP server: the display's, the app's own and
+  /// [providers]'.
+  static List<McpTool> brainTools(List<ToolProvider> providers) => [
+        for (final t in DisplayController.toolSpecs) McpTool(t.name, t.description, t.inputSchema),
+        _snapshotTool,
+        _windowTool,
+        _languageTool,
+        VaultTools.requestTool,
+        for (final p in providers) ...p.tools,
+      ];
+
   /// Every tool the brain has from Minerva, to check the lists of voice_level_tools.
-  Set<String> get _toolNames => {
-        ..._displayTools,
-        _snapshotTool.name,
-        _windowTool.name,
-        _languageTool.name,
-        VaultTools.requestTool.name,
-        for (final p in providers)
-          for (final t in p.tools) t.name,
-      };
+  Set<String> get _toolNames => {for (final t in brainTools(providers)) t.name};
 
   /// The turn in progress was started by a webhook or an email (third-party text): tools outside
   /// [Untrusted.webhookTools] and the display wait for the user.
@@ -598,14 +599,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: speechLanguage);
       _listener = await Listener.start(vadModel: models.vad, parakeetDir: models.parakeet);
       _mcp = DisplayMcpServer(
-        tools: [
-          for (final t in DisplayController.toolSpecs) McpTool(t.name, t.description, t.inputSchema),
-          _snapshotTool,
-          _windowTool,
-          _languageTool,
-          VaultTools.requestTool,
-          for (final p in providers) ...p.tools,
-        ],
+        tools: brainTools(providers),
         // Nothing the brain gets back carries a stored secret.
         handler: (name, args) async => vault.scrubResult(await _handleTool(name, args)),
         onCall: (name) => _setActivity(''),

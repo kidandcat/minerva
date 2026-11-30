@@ -52,15 +52,14 @@ class VaultTools extends ToolProvider {
 
   static const requestTool = McpTool(
     'vault_request',
-    'Ask the user for a credential with a form on the display; it goes straight into Minerva\'s '
-        'encrypted vault and you never see the values. Returns at once; then you get "[display] '
-        'saved credential <name>" or "[display] credential request <name> cancelled". Asking again '
-        'for an existing name updates the fields given.',
+    'Ask the user for a credential with a form on the display; it goes into the encrypted vault, '
+        'you never see the values. Returns at once; then "[display] saved credential <name>" or '
+        '"... cancelled". An existing name gets the fields given updated.',
     {
       'type': 'object',
       'properties': {
         'name': {'type': 'string', 'description': 'Slug, e.g. github.'},
-        'description': {'type': 'string', 'description': 'What it is for, shown to the user.'},
+        'description': {'type': 'string', 'description': 'Shown to the user.'},
         'fields': {
           'type': 'array',
           'items': {
@@ -68,7 +67,7 @@ class VaultTools extends ToolProvider {
             'properties': {
               'name': {'type': 'string', 'description': 'e.g. username, password, token.'},
               'label': {'type': 'string'},
-              'secret': {'type': 'boolean', 'description': 'Hidden while typed and scrubbed from results.'},
+              'secret': {'type': 'boolean', 'description': 'Hidden and scrubbed.'},
             },
             'required': ['name'],
           },

@@ -28,55 +28,39 @@ class McpTools extends ToolProvider {
 
   static const _addTool = McpTool(
     'mcp_add',
-    'Add an external MCP server (or replace the one with the same name) so you can use its tools '
-        'through mcp_tools and mcp_call, at once and in every later conversation and worker. Give '
-        'either command (a local stdio server, e.g. command "npx", args ["-y", "some-mcp"]) or url (a '
-        'streamable HTTP server). Secrets go as {{vault:name.field}} placeholders in env, headers, args or url '
-        '(check vault_list; ask with vault_request when missing): Minerva fills them in when it '
-        'connects. It connects right away and returns the tools, or why it failed (the server stays '
-        'saved: fix it by adding it again with the same name). An HTTP server that needs an OAuth '
-        'login (no Authorization header given) gets one: Minerva registers itself with the server, '
-        'opens the sign-in page in the default browser and says so; once the user signs in there you '
-        'get a "[mcp]" message with its tools. The tokens are kept encrypted in the vault and renew by '
-        'themselves; a new sign-in is asked for only when renewing fails. Re-adding a server with the '
-        'same URL keeps its sign-in.',
+    'Add (or replace by name) an external MCP server, for mcp_tools and mcp_call now and later, '
+        'workers too. Give command (stdio, e.g. "npx", args ["-y", "some-mcp"]) or url (HTTP). Secrets '
+        'as {{vault:name.field}} in env, headers, args or url. Returns its tools or why it failed (it '
+        'stays saved: add it again to fix). HTTP with OAuth (no Authorization header): Minerva opens '
+        'the sign-in in the browser and says so; you get a "[mcp]" message once signed in. '
+        'Re-adding the same URL keeps the sign-in.',
     {
       'type': 'object',
       'properties': {
-        'name': {'type': 'string', 'description': 'Short slug: letters, digits, _ or -.'},
-        'description': {'type': 'string', 'description': 'What it is for (shown in mcp_list).'},
-        'command': {'type': 'string', 'description': 'stdio: the command to run.'},
+        'name': {'type': 'string', 'description': 'Slug: letters, digits, _ or -.'},
+        'description': {'type': 'string'},
+        'command': {'type': 'string'},
         'args': {
           'type': 'array',
           'items': {'type': 'string'},
-          'description': 'stdio: its arguments.',
         },
         'env': {
           'type': 'object',
           'additionalProperties': {'type': 'string'},
-          'description': 'stdio: extra environment variables.',
         },
-        'cwd': {'type': 'string', 'description': 'stdio: working directory (default: home).'},
-        'url': {'type': 'string', 'description': 'HTTP: the server URL.'},
+        'cwd': {'type': 'string', 'description': 'Default: home.'},
+        'url': {'type': 'string'},
         'headers': {
           'type': 'object',
           'additionalProperties': {'type': 'string'},
-          'description': 'HTTP: request headers, e.g. {"Authorization": "Bearer {{vault:name.field}}"} for a static '
-              'token (no OAuth then).',
+          'description': 'e.g. {"Authorization": "Bearer {{vault:name.field}}"} (no OAuth then).',
         },
         'oauth_client_id': {
           'type': 'string',
-          'description': 'HTTP OAuth, rarely needed: a client registered by hand at the authorization server, '
-              'for servers without dynamic registration (redirect URI http://127.0.0.1:28418/callback).',
+          'description': 'Rarely: a hand-registered client (redirect http://127.0.0.1:28418/callback).',
         },
-        'oauth_client_secret': {
-          'type': 'string',
-          'description': 'HTTP OAuth: that client\'s secret, as a vault placeholder.',
-        },
-        'oauth_scope': {
-          'type': 'string',
-          'description': 'HTTP OAuth: the scopes to ask for (default: what the server asks for).',
-        },
+        'oauth_client_secret': {'type': 'string', 'description': 'As a vault placeholder.'},
+        'oauth_scope': {'type': 'string', 'description': 'Default: what the server asks for.'},
       },
       'required': ['name'],
     },
@@ -84,8 +68,7 @@ class McpTools extends ToolProvider {
 
   static const _removeTool = McpTool(
     'mcp_remove',
-    'Remove an external MCP server: its connection is closed and its tools are gone. An OAuth sign-in '
-        'is deleted from the vault and its tokens revoked at the server.',
+    'Remove an external MCP server; its OAuth sign-in is deleted and revoked.',
     {
       'type': 'object',
       'properties': {
@@ -97,22 +80,21 @@ class McpTools extends ToolProvider {
 
   static const _listTool = McpTool(
     'mcp_list',
-    'The external MCP servers Minerva has: name, description, how it runs (placeholders as saved), '
-        'its OAuth sign-in state when it has one, and its tools once connected (or why it failed).',
+    'External MCP servers: name, description, how it runs, OAuth state, and its tools (or why it '
+        'failed).',
     {'type': 'object', 'properties': {}},
   );
 
   static const _toolsTool = McpTool(
     'mcp_tools',
-    'The tools of an external MCP server with their descriptions and input schemas (connects to it '
-        'first if needed; a server whose OAuth sign-in is missing or lost opens the sign-in page in the '
-        'browser and says so). Pass tool for just one. Read this before mcp_call.',
+    'An external MCP server\'s tools with their input schemas (read before mcp_call; a lost OAuth '
+        'sign-in opens the browser and says so). tool: just that one.',
     {
       'type': 'object',
       'properties': {
         'server': {'type': 'string'},
-        'tool': {'type': 'string', 'description': 'Only this tool.'},
-        'refresh': {'type': 'boolean', 'description': 'Ask the server again for its tools.'},
+        'tool': {'type': 'string'},
+        'refresh': {'type': 'boolean', 'description': 'Ask the server again.'},
       },
       'required': ['server'],
     },
@@ -120,10 +102,8 @@ class McpTools extends ToolProvider {
 
   static const _callTool = McpTool(
     'mcp_call',
-    'Call a tool of an external MCP server. arguments follows the tool\'s input schema (see '
-        'mcp_tools); {{vault:name.field}} placeholders in its strings are filled in. Runs at once. OAuth tokens '
-        'renew by themselves; when the sign-in is lost it opens the sign-in page in the browser and '
-        'says so.',
+    'Call an external MCP server\'s tool. arguments: per its schema (mcp_tools); {{vault:name.field}} '
+        'placeholders are filled in. A lost OAuth sign-in opens the browser and says so.',
     {
       'type': 'object',
       'properties': {

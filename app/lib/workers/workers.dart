@@ -174,42 +174,31 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
   static const _providerProperty = {
     'type': 'string',
     'enum': ['claude', 'antigravity'],
-    'description': 'Optional, only when the user asks for a provider or a model (e.g. "con Gemini", "con '
-        'Antigravity"): claude (Claude Code) or antigravity (Google Antigravity CLI, Gemini models, on '
-        'the user\'s subscription). Left out: the provider of model, else the workers\' settings.',
+    'description': 'Only if asked ("con Gemini"): antigravity runs Gemini.',
   };
 
   static const _modelProperty = {
     'type': 'string',
-    'description': 'Optional, only when the user explicitly asks for a model (e.g. "con Fable", "con '
-        'Gemini Neon"). Claude: fable, opus, sonnet or haiku (the latest of each), or a full id such as '
-        'claude-fable-5-1, claude-opus-5-5, claude-sonnet-5-5 or claude-haiku-5-5. Antigravity: a Gemini '
-        'id such as gemini-4-neon-high, gemini-4-neon-xhigh, gemini-4-carbon-high, gemini-4-argon-high, '
-        'gemini-4-hydrogen-high or gemini-3.8-flash-high (the suffix is the thinking level: low, medium, '
-        'high, xhigh where the model has it), or a short name such as "gemini neon" or "gemini flash" '
-        '(at high). Otherwise leave it out: the worker runs on the workers\' model in settings (with '
-        'provider alone, on that provider\'s).',
+    'description': 'Only if asked ("con Fable"): fable, opus, sonnet, haiku, a Claude id, a Gemini id '
+        'with its thinking level (gemini-4-neon-xhigh, gemini-3.8-flash-high) or "gemini neon".',
   };
 
   @override
   final List<McpTool> tools = const [
     McpTool(
       'start_worker',
-      'Start a background worker for long work (research, coding, many steps, anything over a '
-          'minute or two). It is a separate AI session with commands, files, the web and read-only '
-          'memories, but no display and no mouse or keyboard. Give it a complete, self-contained '
-          'task: goal, context, constraints and what a finished result looks like. Returns its id. '
-          'When it finishes you get a "[worker" message with its report. Starting it takes Minerva '
-          'back to its idle screen (the view on screen is cleared).',
+      'Start a background worker for long work (research, coding, many steps, over a minute or '
+          'two): a separate AI session with commands, files, the web and read-only memories, no '
+          'display, mouse or keyboard. Give a complete task: goal, context, constraints, what done '
+          'looks like. Returns its id; its report comes as a "[worker" message. Clears the display.',
       {
         'type': 'object',
         'properties': {
-          'title': {'type': 'string', 'description': 'A few words, in the user\'s language, for the user.'},
+          'title': {'type': 'string', 'description': 'A few words in the user\'s language.'},
           'task': {'type': 'string'},
           'project': {
             'type': 'string',
-            'description': 'Optional: a project\'s name or a folder path. The worker starts in that '
-                'folder with its README.md as context.',
+            'description': 'A project\'s name or a folder: the worker starts there, with its README.md.',
           },
           'provider': _providerProperty,
           'model': _modelProperty,
@@ -219,13 +208,12 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
     ),
     McpTool(
       'list_workers',
-      'List running workers and the latest finished ones (id, title, status, provider and model, last '
-          'progress note).',
+      'Running and recent workers: id, title, status, model, last progress note.',
       {'type': 'object', 'properties': {}},
     ),
     McpTool(
       'worker_status',
-      'Status, provider and model, latest progress note and (when finished) the full report of a worker.',
+      'A worker\'s status, model, last progress note and (once finished) full report.',
       {
         'type': 'object',
         'properties': {
@@ -236,10 +224,9 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
     ),
     McpTool(
       'message_worker',
-      'Send a follow-up to a worker: new instructions while it runs, or more work after it '
-          'finished (it keeps its whole context). With provider and/or model, a finished worker goes '
-          'on on that model (on another provider it starts over there from its task, report and this '
-          'message).',
+      'Send a worker new instructions while it runs, or more work once finished (it keeps its '
+          'context). provider/model move a finished worker there (another provider starts over from '
+          'its task, report and this text).',
       {
         'type': 'object',
         'properties': {

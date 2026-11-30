@@ -38,8 +38,8 @@ class ComputerTools extends ToolProvider {
   AxTree? _tree;
   bool _askedPermissions = false;
 
-  static const _index = {'type': 'integer', 'description': 'Element [n] from the last ui_tree.'};
-  static const _px = {'type': 'number', 'description': 'Pixel in the last screen image.'};
+  static const _index = {'type': 'integer'};
+  static const _px = {'type': 'number'};
 
   @override
   final List<McpTool> tools = const [
@@ -62,9 +62,9 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'ui_tree',
-      'Accessibility tree of the focused window of the app in front (or pid): lines '
-          '`[n] Role "label" = "value" (x,y w×h)`. Target elements by index n in click/type_text '
-          '(preferred over pixels). Indexes are valid until the next ui_tree.',
+      'Accessibility tree of the front app\'s focused window (or pid): lines `[n] Role "label" = '
+          '"value" (x,y w×h)`; n is the index for click/type_text (better than pixels) until the next '
+          'ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -74,8 +74,7 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'click',
-      'Click element index (buttons/links are pressed directly), or pixel x,y of the last screen '
-          'image.',
+      'Click element index (buttons/links are pressed directly) or pixel x,y of the last screen.',
       {
         'type': 'object',
         'properties': {
@@ -117,8 +116,8 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'scroll',
-      'Scroll by lines: dy>0 down, dx>0 right. x,y: pixel of the last screen image to scroll over '
-          '(default: where the pointer is).',
+      'Scroll by lines: dy>0 down, dx>0 right, over pixel x,y of the last screen (default: the '
+          'pointer).',
       {
         'type': 'object',
         'properties': {

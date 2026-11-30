@@ -12,9 +12,8 @@ class HistoryTools extends ToolProvider {
   final List<McpTool> tools = const [
     McpTool(
       'search_history',
-      'Search every past conversation with the user (also what was compacted out of your context). '
-          'query: words to find (any word matches, best first); without query, the latest messages. '
-          'around: a message id to read the conversation around it.',
+      'Search all past conversations (also what was compacted away): any word of query, best first; '
+          'none: the latest messages. around: a message id to read around.',
       {
         'type': 'object',
         'properties': {

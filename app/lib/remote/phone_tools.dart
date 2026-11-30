@@ -24,16 +24,16 @@ class PhoneTools extends ToolProvider {
 
   static const _actions = {'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe', 'phone_open'};
 
-  static const _index = {'type': 'integer', 'description': 'Element [n] from the last phone_ui_tree.'};
-  static const _px = {'type': 'number', 'description': 'Pixel of the phone_screen image (phone_ui_tree uses the same).'};
+  static const _index = {'type': 'integer'};
+  static const _px = {'type': 'number'};
 
   @override
   final List<McpTool> tools = const [
     McpTool(
       'phone_ui_tree',
-      'Phone only (while the user is on the phone): the UI of the app in front on the phone, lines '
-          '`[n] Role "label" = "value" flags (x,y w×h)`. Target elements by index n in phone_click/'
-          'phone_type/phone_scroll. all: every window on screen (keyboard, system bars, dialogs).',
+      'Phone only (while the user is on it): UI of the app in front, lines `[n] Role "label" = '
+          '"value" flags (x,y w×h)`; n is the index for phone_click/type/scroll. all: every window '
+          '(keyboard, bars, dialogs).',
       {
         'type': 'object',
         'properties': {
@@ -43,8 +43,7 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_click',
-      'Phone only: tap element index (preferred), or pixel x,y of the phone_screen image. long: '
-          'long-press.',
+      'Phone only: tap element index (preferred) or pixel x,y. long: long-press.',
       {
         'type': 'object',
         'properties': {
@@ -57,8 +56,8 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_type',
-      'Phone only: put text in element index, or in the focused field. It replaces the field\'s '
-          'text unless append. A final "\\n" presses the keyboard\'s enter/search/send. '
+      'Phone only: set the text of element index or the focused field (append adds). A final "\\n" '
+          'presses enter/send. '
           '{{vault:name.field}} placeholders are filled in.',
       {
         'type': 'object',
@@ -86,8 +85,7 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_scroll',
-      'Phone only: scroll element index (or the list around it), or swipe the screen (around x,y). '
-          'direction: the way to go, down shows what is below.',
+      'Phone only: scroll element index (or its list), or around x,y. down shows what is below.',
       {
         'type': 'object',
         'properties': {
@@ -104,7 +102,7 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_swipe',
-      'Phone only: swipe from x1,y1 to x2,y2 (pixels of the phone_screen image) in ms (default 300).',
+      'Phone only: swipe from x1,y1 to x2,y2 in ms (default 300).',
       {
         'type': 'object',
         'properties': {
@@ -119,13 +117,13 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_screen',
-      'Phone only: screenshot of the phone. x,y you pass to the phone tools are pixels of it.',
+      'Phone only: screenshot. x,y of the phone tools (and phone_ui_tree) are its pixels.',
       {'type': 'object', 'properties': {}},
     ),
     McpTool(
       'phone_open',
-      'Phone only: open an app (name or package), a URL or URI (https:, tel:, mailto:, geo:, '
-          'intent:...), or an intent (action such as VIEW, SEND or DIAL, data, package, extras).',
+      'Phone only: open an app (name or package), a URI (https:, tel:, mailto:, geo:...) or an '
+          'intent (action VIEW/SEND/DIAL..., data, package, extras).',
       {
         'type': 'object',
         'properties': {

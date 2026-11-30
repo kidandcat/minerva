@@ -27,15 +27,14 @@ class SkillTools extends ToolProvider {
 
   static const _save = McpTool(
     'save_skill',
-    'Create or replace a skill: a reusable procedure for a kind of task (generic steps, no one-off '
-        'details or secrets). Save one when the user asks, or after working out a procedure worth '
-        'repeating.',
+    'Create or replace a skill: a reusable procedure for a kind of task (generic, no one-off details '
+        'or secrets), when asked or after working one out.',
     {
       'type': 'object',
       'properties': {
         'name': {'type': 'string', 'description': 'Short kebab-case name.'},
-        'description': {'type': 'string', 'description': 'One sentence: what it does and when to use it.'},
-        'body': {'type': 'string', 'description': 'The procedure, in markdown.'},
+        'description': {'type': 'string', 'description': 'What it does and when to use it.'},
+        'body': {'type': 'string', 'description': 'Markdown.'},
       },
       'required': ['name', 'description', 'body'],
     },

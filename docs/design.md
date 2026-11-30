@@ -146,6 +146,16 @@ the user's own `agy`, signed in with their Google account, the way OpenBot (Copi
   the first one). `DisplayMcpServer.portableSchema` gives every such array `items: {}` before
   listing a tool, so no tool can break Antigravity again; untyped values (`data: {}`) and
   `additionalProperties` are accepted as they are (checked with agy 1.5.19 on 2026-11-29).
+- Tool budget: agy gives the skills, workflows, subagents and MCP tools of a session one shared
+  budget of 20,000 tokens (`customization-token-budget`, a server-side flag; user overrides need
+  developer mode). Over it, it drops the largest MCP tools first, silently: the model never gets
+  them, and `alwaysLoad` does not exempt them. With agy 1.5.20 and the plugins installed on the Mac
+  (flutter, gemini-api, chrome-devtools), Minerva's tools fit up to about 31,000 bytes of compact
+  JSON (name, description, schema: agy's `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json`);
+  at 38,000 it dropped `mcp_add`, `show`, `start_worker` and `html`. The descriptions were cut to
+  28,000 bytes, and `test/mcp/tool_budget_test.dart` keeps the brain's and a worker's tools under
+  28,000 bytes in all and 1,700 per tool (verified with the real agy on 2026-11-30: all 73 load,
+  with about 3,000 bytes to spare). A new tool that breaks the cap needs others made shorter.
 - API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
   (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
   chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota

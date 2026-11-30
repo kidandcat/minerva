@@ -1,0 +1,118 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/assistant.dart';
+import 'package:minerva/camera/camera_tools.dart';
+import 'package:minerva/computer/computer_tools.dart';
+import 'package:minerva/mcp/display_mcp_server.dart';
+import 'package:minerva/mcp/external_mcp.dart';
+import 'package:minerva/mcp/mcp_tools.dart';
+import 'package:minerva/projects/projects.dart';
+import 'package:minerva/remote/phone_tools.dart';
+import 'package:minerva/routines/routines.dart';
+import 'package:minerva/store/secrets.dart';
+import 'package:minerva/store/store.dart';
+import 'package:minerva/telegram/telegram.dart';
+import 'package:minerva/telegram/telegram_tools.dart';
+import 'package:minerva/tools/command_tools.dart';
+import 'package:minerva/tools/history_tools.dart';
+import 'package:minerva/tools/memory_tools.dart';
+import 'package:minerva/tools/skill_tools.dart';
+import 'package:minerva/vault/vault.dart';
+import 'package:minerva/vault/vault_tools.dart';
+import 'package:minerva/voice/voice_levels.dart';
+import 'package:minerva/voice/voice_profile.dart';
+import 'package:minerva/voice/voice_speakers.dart';
+import 'package:minerva/voice/voice_tools.dart';
+import 'package:minerva/webhooks/webhook_tools.dart';
+import 'package:minerva/webhooks/webhooks.dart';
+import 'package:minerva/workers/workers.dart';
+
+/// Bytes of [t] as Antigravity keeps it (its `<tool>.json`): compact JSON of name, description and
+/// the schema the brain gets.
+int _size(McpTool t) => utf8
+    .encode(jsonEncode({
+      'name': t.name,
+      'description': t.description,
+      'parameters': DisplayMcpServer.portableSchema(t.inputSchema),
+    }))
+    .length;
+
+void main() {
+  late Directory tmp;
+  late List<McpTool> brain;
+  late List<McpTool> worker;
+
+  setUpAll(() async {
+    tmp = Directory.systemTemp.createTempSync('minerva-tool-budget');
+    final store = Store.memory(tmp.path);
+    final vault = await Vault.open('${tmp.path}/vault', keys: MemorySecrets());
+    final mcp = ExternalMcp('${tmp.path}/mcp_servers.json', fill: vault.substitute);
+    final projects = Projects('${tmp.path}/projects');
+    final hostTools = [
+      CommandTools(vault: vault),
+      MemoryTools(store, readOnly: true),
+      HistoryTools(store),
+      SkillTools('${tmp.path}/skills', readOnly: true),
+      VaultTools(vault, readOnly: true),
+      McpTools(mcp, readOnly: true),
+    ];
+    final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {});
+    brain = Assistant.brainTools([
+      CommandTools(vault: vault),
+      ComputerTools(vault: vault),
+      VaultTools(vault),
+      McpTools(mcp),
+      MemoryTools(store),
+      HistoryTools(store),
+      SkillTools('${tmp.path}/skills'),
+      workers,
+      Routines(store: store, notify: (_) {}, projects: projects),
+      WebhookTools(Webhooks(relay: 'wss://example.com', dir: '${tmp.path}/webhooks', onWebhook: (_) {})),
+      TelegramTools(Telegram(token: () => null, chatId: () => null, dir: '${tmp.path}/telegram', onMessage: (_) {})),
+      CameraTools(onPhone: () => false, phone: (_) async => null),
+      PhoneTools(phone: () => null),
+      VoiceTools(
+        speakers: VoiceSpeakers('${tmp.path}/voice_speakers.json', model: 'm'),
+        levels: VoiceLevels(get: store.get, set: store.set),
+        owner: VoiceProfile('${tmp.path}/voice_profile.json', model: 'm'),
+        knownTools: () => const {},
+      ),
+    ]);
+    worker = [for (final p in hostTools) ...p.tools];
+  });
+
+  tearDownAll(() => tmp.deleteSync(recursive: true));
+
+  // Antigravity (agy) shares one budget of 20,000 tokens among the skills, workflows, subagents
+  // and MCP tools of a session; over it, it drops the largest tools first and the model never gets
+  // them (no error, no setting: it is a server-side flag, and alwaysLoad does not exempt a tool).
+  // With agy 1.5.20 and the plugins installed here, Minerva's tools fit up to about 31,000 bytes
+  // in all: at 38,000 it dropped mcp_add, show, start_worker and html. The caps keep a margin for
+  // more skills or plugins; a new tool that breaks them needs others made shorter.
+  const totalCap = 28000;
+  const toolCap = 1700;
+
+  test('all the brain\'s tools fit in Antigravity\'s budget, with a margin', () {
+    final sizes = {for (final t in brain) t.name: _size(t)};
+    final total = sizes.values.fold(0, (a, b) => a + b);
+    final largest = (sizes.entries.toList()..sort((a, b) => b.value - a.value)).take(12);
+    printOnFailure('total $total bytes in ${sizes.length} tools; largest: '
+        '${largest.map((e) => '${e.key} ${e.value}').join(', ')}');
+    expect(total, lessThanOrEqualTo(totalCap));
+    expect({for (final e in sizes.entries) if (e.value > toolCap) e.key: e.value}, isEmpty);
+  });
+
+  test('so do a worker\'s', () {
+    final total = worker.fold(0, (a, t) => a + _size(t));
+    expect(total, lessThanOrEqualTo(totalCap));
+    expect([for (final t in worker) if (_size(t) > toolCap) t.name], isEmpty);
+  });
+
+  test('the brain has every tool once', () {
+    final names = [for (final t in brain) t.name];
+    expect(names.toSet(), hasLength(names.length));
+    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker']));
+  });
+}

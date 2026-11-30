@@ -22,23 +22,21 @@ class TelegramTools extends ToolProvider {
 
   static const _sendFileTool = McpTool(
     'telegram_send_file',
-    'Send the user a file or photo on Telegram (their chat with Minerva\'s bot). Images (jpg, png, '
-        'webp, heic) go as photos, anything else (or images over 10 MB) as documents; at most 50 MB '
-        'each. Several paths are sent as albums of up to 10.',
+    'Send the user files on Telegram (Minerva\'s bot chat). Images go as photos, the rest (or over '
+        '10 MB) as documents; 50 MB max each; several go as albums of up to 10.',
     {
       'type': 'object',
       'properties': {
-        'path': {'type': 'string', 'description': 'The file (absolute or relative to home).'},
+        'path': {'type': 'string', 'description': 'Absolute or relative to home.'},
         'more_paths': {
           'type': 'array',
           'items': {'type': 'string'},
-          'description': 'More files, sent together with path as an album.',
         },
-        'caption': {'type': 'string', 'description': 'Text shown under the file (plain text).'},
+        'caption': {'type': 'string'},
         'as': {
           'type': 'string',
           'enum': ['photo', 'document'],
-          'description': 'photo (compressed, shown inline) or document (the original file). Default: by type.',
+          'description': 'document: the original file. Default: by type.',
         },
       },
       'required': ['path'],

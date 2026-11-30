@@ -17,10 +17,9 @@ class MemoryTools extends ToolProvider {
 
   static const _remember = McpTool(
     'remember',
-    'Save a lasting memory about the user or their world (a preference, a fact, a decision), in one '
-        'short self-contained sentence. Pass id to correct an existing memory instead of adding a '
-        'duplicate. essential: true only for facts needed in almost every conversation (they go in '
-        'your system prompt; keep them few).',
+    'Save a lasting memory about the user or their world in one short, self-contained sentence; '
+        'id corrects one (no duplicates). essential: only for facts needed in almost every '
+        'conversation (they go in your system prompt; keep them few).',
     {
       'type': 'object',
       'properties': {

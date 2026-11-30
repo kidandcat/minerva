@@ -41,10 +41,13 @@ class Routines extends ToolProvider {
   static const historyLimit = 100;
 
   static const _scheduleSchema = {
+    'description': '{"type":"once","at":"2026-11-24T08:30"} (local), {"type":"daily","time":"08:30",'
+        '"days":[1,5]} (1=Monday, none = every day) or {"type":"interval","minutes":60}.',
+    ..._scheduleFields,
+  };
+
+  static const _scheduleFields = {
     'type': 'object',
-    'description': 'One of: {"type":"once","at":"2026-11-24T08:30"} (local time); '
-        '{"type":"daily","time":"08:30","days":[1,2,3,4,5]} (days 1=Monday … 7=Sunday, omit for '
-        'every day); {"type":"interval","minutes":60}.',
     'properties': {
       'type': {
         'type': 'string',
@@ -63,24 +66,21 @@ class Routines extends ToolProvider {
 
   static const _projectProperty = {
     'type': 'string',
-    'description': 'Optional: a project\'s folder name (see Projects). Each run then starts a background worker '
-        'in that project, with the prompt as its task and the name as its title, instead of a "[routine" '
-        'message to you; its report comes to you as a "[worker" message started by the routine. Write the '
-        'prompt as a complete task for the worker.',
+    'description': 'A project\'s folder name: each run starts a worker there (prompt = its complete '
+        'task) instead of messaging you; you get its "[worker" report.',
   };
 
   @override
   final List<McpTool> tools = const [
     McpTool(
       'create_routine',
-      'Create a reminder or a routine: at the scheduled time you receive a "[routine" message with '
-          'the prompt and act on it (say a reminder aloud, check something, start a worker...). '
-          'Write the prompt as an instruction to yourself, with everything needed. Runs that fall due '
-          'while Minerva is closed or the Mac sleeps come later as a "[routine missed" message.',
+      'Create a reminder or routine: on time you get a "[routine" message with the prompt (an '
+          'instruction to yourself, with everything needed) and act on it. Runs due while Minerva '
+          'was closed or asleep come later as "[routine missed".',
       {
         'type': 'object',
         'properties': {
-          'name': {'type': 'string', 'description': 'A few words, in the user\'s language, for the user.'},
+          'name': {'type': 'string', 'description': 'A few words in the user\'s language.'},
           'prompt': {'type': 'string'},
           'schedule': _scheduleSchema,
           'project': _projectProperty,
@@ -90,9 +90,8 @@ class Routines extends ToolProvider {
     ),
     McpTool(
       'list_routines',
-      'List routines and reminders with their schedule, next run and last run (ran, missed or '
-          'skipped), and the missed runs still waiting to be run or skipped. With id: that routine\'s '
-          'run history.',
+      'Routines and reminders: schedule, next and last run, missed runs still pending. With id: '
+          'its run history.',
       {
         'type': 'object',
         'properties': {
@@ -102,10 +101,8 @@ class Routines extends ToolProvider {
     ),
     McpTool(
       'log_routine_run',
-      'Record what you did with a routine run (its run number is in the "[routine" message). '
-          'Required after a "[routine missed" message, for each run: status ran (you did it now) or '
-          'skipped (it no longer makes sense); for a routine with a project, ran starts its worker now. '
-          'Optional after an on-time run, to note a result or a failure.',
+      'Record a routine run (number in its message). Required for each "[routine missed" run: ran '
+          '(done now; starts a project\'s worker) or skipped. Optional on time.',
       {
         'type': 'object',
         'properties': {
@@ -114,23 +111,22 @@ class Routines extends ToolProvider {
             'type': 'string',
             'enum': ['ran', 'skipped'],
           },
-          'result': {'type': 'string', 'description': 'A short note: what came of it, or why it was skipped.'},
+          'result': {'type': 'string', 'description': 'Short note.'},
         },
         'required': ['run', 'status'],
       },
     ),
     McpTool(
       'update_routine',
-      'Change a routine: name, prompt, schedule, project ("" removes it: it comes to you again), or '
-          'enabled (false pauses it).',
+      'Change a routine; enabled false pauses it.',
       {
         'type': 'object',
         'properties': {
           'id': {'type': 'integer'},
           'name': {'type': 'string'},
           'prompt': {'type': 'string'},
-          'schedule': _scheduleSchema,
-          'project': _projectProperty,
+          'schedule': {'description': 'As in create_routine.', ..._scheduleFields},
+          'project': {'type': 'string', 'description': 'As in create_routine; "" removes it.'},
           'enabled': {'type': 'boolean'},
         },
         'required': ['id'],

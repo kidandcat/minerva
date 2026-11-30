@@ -30,9 +30,8 @@ class CommandTools extends ToolProvider {
   final List<McpTool> tools = const [
     McpTool(
       'run_command',
-      'Run a zsh command on the user\'s Mac (login shell, cwd = home unless given). Returns exit '
-          'code and output (truncated). Runs at once. Not for long-running servers. '
-          '{{vault:name.field}} placeholders are filled in (see vault_list).',
+      'Run a zsh command on the Mac (login shell, cwd home by default): exit code and output '
+          '(truncated). Not for servers. {{vault:name.field}} placeholders are filled in.',
       {
         'type': 'object',
         'properties': {
@@ -45,8 +44,8 @@ class CommandTools extends ToolProvider {
     ),
     McpTool(
       'read_file',
-      'Read a text file (path absolute or relative to home). offset/limit in lines. On an image '
-          '(png, jpg, gif, webp, heic) it returns the image, to look at.',
+      'Read a text file (path absolute or relative to home; offset/limit in lines), or look at an '
+          'image.',
       {
         'type': 'object',
         'properties': {
