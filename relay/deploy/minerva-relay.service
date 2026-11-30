@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=minerva-relay
 Group=minerva-relay
+# Self-hosting: add -tunnel-domain <your domain> (webhook hosts are <id>.<domain>; the default is the public relay's).
 ExecStart=/opt/minerva-relay/minerva-relay -addr 127.0.0.1:8094 -tls-addr 127.0.0.1:8444
 Restart=always
 RestartSec=3

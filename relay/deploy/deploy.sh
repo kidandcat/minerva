@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the relay and installs it on the VPS as a systemd service (first run also creates the
 # user and the unit). Caddy and Gatus are configured once by hand: see Caddyfile.snippet.
-# Usage: deploy/deploy.sh [ssh-host]   (default: vps2)
+# Usage: deploy/deploy.sh <ssh-host>   (a host from ~/.ssh/config, or user@server)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-host="${1:-vps2}"
+host="${1:?usage: deploy/deploy.sh <ssh-host>}"
 go test ./...
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/minerva-relay .
 scp -q /tmp/minerva-relay deploy/minerva-relay.service "$host":/tmp/

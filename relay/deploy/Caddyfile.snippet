@@ -1,8 +1,9 @@
-minerva.kidandcat.com {
+# Replace relay.example.com with your relay's domain (the public relay, minerva.kidandcat.com, runs this).
+relay.example.com {
 	reverse_proxy 127.0.0.1:8094
 }
 
-# Webhooks for the desktops (relay/passthrough.go): TLS to <id>.minerva.kidandcat.com must reach
+# Webhooks for the desktops (relay/passthrough.go): TLS to <id>.relay.example.com must reach
 # the relay still encrypted, so Caddy cannot reverse_proxy it. Caddy keeps :443 and hands those
 # names, by SNI and without terminating TLS, to the relay's -tls-addr. This needs Caddy built
 # with the layer4 module (github.com/mholt/caddy-l4):
@@ -13,7 +14,7 @@ minerva.kidandcat.com {
 # 	servers :443 {
 # 		listener_wrappers {
 # 			layer4 {
-# 				@minerva_webhooks tls sni *.minerva.kidandcat.com
+# 				@minerva_webhooks tls sni *.relay.example.com
 # 				route @minerva_webhooks {
 # 					proxy 127.0.0.1:8444
 # 				}

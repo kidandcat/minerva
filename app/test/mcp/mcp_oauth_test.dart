@@ -228,12 +228,12 @@ void main() {
 
   test('a server that answers 401 gets a browser sign-in, then its tools work and the tokens are sealed in the vault',
       () async {
-    final added = await tools.call('mcp_add', {'name': 'melso', 'url': server.mcpUrl});
+    final added = await tools.call('mcp_add', {'name': 'acme', 'url': server.mcpUrl});
     expect(added.isError, isFalse, reason: added.text);
     expect(added.text, contains('needs an OAuth sign-in'));
     expect(added.text, contains('${server.base}/authorize?'));
 
-    expect(await nextNotice(), '[mcp] Signed in to the MCP server melso; its 1 tools are ready: whoami.');
+    expect(await nextNotice(), '[mcp] Signed in to the MCP server acme; its 1 tools are ready: whoami.');
     expect(pages.single, contains('Signed in'));
     expect(pages.single, isNot(contains('the-code')));
 
@@ -245,7 +245,7 @@ void main() {
     expect((reg['redirect_uris'] as List).single, endsWith('/callback'));
     expect(opened.single.queryParameters['code_challenge_method'], 'S256');
 
-    final r = await tools.call('mcp_call', {'server': 'melso', 'tool': 'whoami'});
+    final r = await tools.call('mcp_call', {'server': 'acme', 'tool': 'whoami'});
     expect(r.text, 'you are signed in');
 
     final listed = (await tools.call('mcp_list', {})).text;
@@ -253,10 +253,10 @@ void main() {
     expect(listed, contains('connected, 1 tools: whoami'));
 
     // In the vault as secret fields (scrubbed from results), never in the servers file nor in plain.
-    final cred = vault[VaultOAuthStore.credentialName('melso')]!;
+    final cred = vault[VaultOAuthStore.credentialName('acme')]!;
     expect({for (final f in cred.fields) f.name: f.secret},
         {'meta': false, 'client_id': false, 'access_token': true, 'refresh_token': true});
-    expect(vault.scrub('token ${server.access}'), 'token {{' 'vault:mcp-oauth-melso.access_token}}');
+    expect(vault.scrub('token ${server.access}'), 'token {{' 'vault:mcp-oauth-acme.access_token}}');
     expect(File('${dir.path}/mcp_servers.json').readAsStringSync(), isNot(contains('token-')));
     expect(utf8.decode(File('${dir.path}/vault/vault.bin').readAsBytesSync(), allowMalformed: true),
         isNot(contains('token-')));
@@ -265,46 +265,46 @@ void main() {
     final again = ExternalMcp('${dir.path}/mcp_servers.json',
         fill: vault.substitute, oauth: McpOAuth(VaultOAuthStore(await Vault.open('${dir.path}/vault'))));
     await again.load();
-    expect((await again.tools('melso')).single.name, 'whoami');
+    expect((await again.tools('acme')).single.name, 'whoami');
     await again.closeAll();
     expect(opened, hasLength(1));
   });
 
   test('an expiring token renews by itself, a revoked one renews on the 401, and a lost sign-in asks again',
       () async {
-    await tools.call('mcp_add', {'name': 'melso', 'url': server.mcpUrl});
+    await tools.call('mcp_add', {'name': 'acme', 'url': server.mcpUrl});
     await nextNotice();
     expect(server.grants, ['authorization_code']);
 
     // About to expire: renewed before the request, with the rotated refresh token.
     now = now.add(const Duration(minutes: 59, seconds: 30));
-    expect((await tools.call('mcp_call', {'server': 'melso', 'tool': 'whoami'})).text, 'you are signed in');
+    expect((await tools.call('mcp_call', {'server': 'acme', 'tool': 'whoami'})).text, 'you are signed in');
     expect(server.grants, ['authorization_code', 'refresh_token']);
     expect(server.access, endsWith('-2-xyz'));
 
     // Revoked early: the 401 renews it once and the call goes through.
     server.revokeAccess();
-    expect((await tools.call('mcp_call', {'server': 'melso', 'tool': 'whoami'})).text, 'you are signed in');
+    expect((await tools.call('mcp_call', {'server': 'acme', 'tool': 'whoami'})).text, 'you are signed in');
     expect(server.grants.last, 'refresh_token');
     expect(opened, hasLength(1));
 
     // Everything revoked: renewing fails, so it signs in again in the browser.
     server.revokeAll();
-    final r = await tools.call('mcp_call', {'server': 'melso', 'tool': 'whoami'});
+    final r = await tools.call('mcp_call', {'server': 'acme', 'tool': 'whoami'});
     expect(r.isError, isTrue);
     expect(r.text, contains('needs an OAuth sign-in'));
-    expect(await nextNotice(), contains('Signed in to the MCP server melso'));
+    expect(await nextNotice(), contains('Signed in to the MCP server acme'));
     expect(opened, hasLength(2));
     expect(server.registrations, hasLength(2), reason: 'a new loopback port registers again');
-    expect((await tools.call('mcp_call', {'server': 'melso', 'tool': 'whoami'})).text, 'you are signed in');
+    expect((await tools.call('mcp_call', {'server': 'acme', 'tool': 'whoami'})).text, 'you are signed in');
   });
 
   test('removing the server deletes its sign-in for good and revokes its tokens', () async {
-    await tools.call('mcp_add', {'name': 'melso', 'url': server.mcpUrl});
+    await tools.call('mcp_add', {'name': 'acme', 'url': server.mcpUrl});
     await nextNotice();
     final refresh = server.refresh, access = server.access;
-    expect((await tools.call('mcp_remove', {'name': 'melso'})).text, 'removed MCP server melso');
-    expect(vault[VaultOAuthStore.credentialName('melso')], isNull);
+    expect((await tools.call('mcp_remove', {'name': 'acme'})).text, 'removed MCP server acme');
+    expect(vault[VaultOAuthStore.credentialName('acme')], isNull);
     expect(vault.trash, isEmpty);
     for (var i = 0; i < 100 && server.revoked.length < 2; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -317,28 +317,28 @@ void main() {
     final refusing = McpOAuth(VaultOAuthStore(vault), preferredPort: 0, openBrowser: (l) async => link.complete(l));
     final failures = <String>[];
     final m = ExternalMcp('${dir.path}/other.json', fill: vault.substitute, oauth: refusing, onSignIn: failures.add);
-    await m.add(ExternalMcpServer(name: 'melso', url: server.mcpUrl));
-    await expectLater(m.tools('melso'), throwsA(isA<StateError>()));
+    await m.add(ExternalMcpServer(name: 'acme', url: server.mcpUrl));
+    await expectLater(m.tools('acme'), throwsA(isA<StateError>()));
     final l = await link.future;
     final redirect = Uri.parse(l.queryParameters['redirect_uri']!);
     final client = HttpClient();
     Future<String> visit(Map<String, String> q) async =>
         utf8.decodeStream(await (await client.getUrl(redirect.replace(queryParameters: q))).close());
     expect(await visit({'code': 'x', 'state': 'forged'}), contains('not waiting for this sign-in'));
-    expect(m.authOf('melso'), startsWith('sign-in waiting in the browser'));
+    expect(m.authOf('acme'), startsWith('sign-in waiting in the browser'));
     expect(await visit({'error': 'access_denied', 'state': l.queryParameters['state']!, 'iss': server.base}), contains('cancelled'));
     client.close();
     for (var i = 0; i < 100 && failures.isEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(failures.single, contains('failed: the sign-in was refused (access_denied)'));
-    expect(m.authOf('melso'), contains('sign-in needed'));
+    expect(m.authOf('acme'), contains('sign-in needed'));
     await m.closeAll();
   });
 
   test('an authorization server without dynamic registration needs a client id', () async {
     server.dynamicRegistration = false;
-    final r = await tools.call('mcp_add', {'name': 'melso', 'url': server.mcpUrl});
+    final r = await tools.call('mcp_add', {'name': 'acme', 'url': server.mcpUrl});
     expect(r.isError, isTrue);
     expect(r.text, contains('no dynamic client registration'));
     expect(opened, isEmpty);

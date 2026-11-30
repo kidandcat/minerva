@@ -49,7 +49,7 @@ void main() {
 
     test('the brain is told the levels and the tags', () {
       final p = levels.promptSection();
-      expect(p, contains('[speaker: Olga, level 1, 0.78]'));
+      expect(p, contains('[speaker: Ana, level 1, 0.78]'));
       expect(p, contains('fingerprint'));
       expect(p, contains('voice_level'));
       expect(p, contains('create_routine'));
@@ -77,7 +77,7 @@ void main() {
       tmp.deleteSync(recursive: true);
     });
 
-    test('"esa voz es Olga, nivel 2": names and levels the voice heard last', () async {
+    test('"that voice is Ana, level 2": names and levels the voice heard last', () async {
       speakers.learn(vec(1), now.subtract(const Duration(minutes: 30)));
       speakers.learn(vec(2), now.subtract(const Duration(minutes: 1)));
       var list = (await tools.call('voice_list', {})).text;
@@ -86,18 +86,18 @@ void main() {
       expect(list, contains('(1 min ago)'));
       expect(list.indexOf('- 2:'), lessThan(list.indexOf('- 1:')), reason: 'newest first');
 
-      expect((await tools.call('voice_name', {'voice': 'last', 'name': 'Olga'})).text, 'ok: voice 2 is now Olga (level 0)');
-      expect((await tools.call('voice_level', {'voice': 'Olga', 'level': 2})).text, 'ok: Olga is level 2');
+      expect((await tools.call('voice_name', {'voice': 'last', 'name': 'Ana'})).text, 'ok: voice 2 is now Ana (level 0)');
+      expect((await tools.call('voice_level', {'voice': 'Ana', 'level': 2})).text, 'ok: Ana is level 2');
       expect(speakers.find('2')!.level, 2);
-      expect((await tools.call('voice_level', {'voice': 'olga', 'level': 5})).isError, isTrue);
-      expect((await tools.call('voice_name', {'voice': '1', 'name': 'olga'})).isError, isTrue);
+      expect((await tools.call('voice_level', {'voice': 'ana', 'level': 5})).isError, isTrue);
+      expect((await tools.call('voice_name', {'voice': '1', 'name': 'ana'})).isError, isTrue);
       expect((await tools.call('voice_level', {'voice': 'nadie', 'level': 1})).text, contains('no voice profile "nadie"'));
 
-      expect((await tools.call('voice_merge', {'voice': '1', 'into': 'Olga'})).text,
-          'ok: voice 1 merged into Olga (level 2, 2 samples)');
+      expect((await tools.call('voice_merge', {'voice': '1', 'into': 'Ana'})).text,
+          'ok: voice 1 merged into Ana (level 2, 2 samples)');
       list = (await tools.call('voice_list', {})).text;
       expect(list, isNot(contains('- 1:')));
-      expect((await tools.call('voice_delete', {'voice': 'Olga'})).text, 'ok: deleted Olga');
+      expect((await tools.call('voice_delete', {'voice': 'Ana'})).text, 'ok: deleted Ana');
       expect((await tools.call('voice_list', {})).text, contains('No other voices yet.'));
     });
 

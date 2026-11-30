@@ -34,7 +34,7 @@ class VoiceTools extends ToolProvider {
 
   static const _name = McpTool(
     'voice_name',
-    'Name a voice profile when the owner says whose it is ("esa voz es Olga"); "" unnames it.',
+    'Name a voice profile when the owner says whose it is ("that voice is Ana"); "" unnames it.',
     {
       'type': 'object',
       'properties': {'voice': _voice, 'name': {'type': 'string'}},

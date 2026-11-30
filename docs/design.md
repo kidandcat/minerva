@@ -1,6 +1,7 @@
 # Minerva — design (v0)
 
-Status: draft, 2026-11-22. Numbers measured on an Apple M1 Pro (16 GB), macOS 26.6.2.
+Status: living document; it describes what is built. Numbers measured on an Apple M1 Pro (16 GB),
+macOS 26.6.2. Release history: [CHANGELOG.md](../CHANGELOG.md).
 
 ## 1. What it is
 
@@ -116,8 +117,7 @@ Checked locally with Claude Code **2.1.302**.
 
 Checked locally with the Antigravity CLI (`agy`) **1.5.16** on 2026-11-25. It must run on the user's
 **Antigravity subscription**, never the Gemini API or Gemini CLI with an API key, so Minerva drives
-the user's own `agy`, signed in with their Google account, the way OpenBot (CopilotKit) does
-(read from its installed app bundle).
+the user's own `agy`, signed in with their Google account.
 
 - `agy acp` serves the **Agent Client Protocol**: JSON-RPC 2.0 over stdio, one JSON per line. It is
   spawned with the login shell's environment plus `AGY_CLI_DISABLE_AUTO_UPDATE=true`. Auth is `agy`'s
@@ -210,8 +210,7 @@ account); Minerva never passes an API key.
 
 ### 3.1.3 Several subscriptions: ordered fallback
 
-Like OpenBot, which lets the user connect several subscriptions and keeps a fallback list, Minerva can
-use all three providers at once. The conversation and the workers each have a preferred choice
+Minerva can use all three providers at once, with a fallback list. The conversation and the workers each have a preferred choice
 (provider, model, effort, speed) and an ordered list of **fallbacks**, one per provider (a limit is the
 account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks`.
 
@@ -270,7 +269,7 @@ i.e. we would have to ship espeak-ng (GPL-3.0) ourselves. Supertonic does not ne
 
 Notes:
 - STT tests used macOS `say` (voice Mónica) as input; Parakeet misheard "bisiesto" once in the e2e
-  run. Real-voice accuracy still has to be checked with Jairo's voice.
+  run. Real-voice accuracy still has to be checked with the owner's voice.
 - Intelligibility of every TTS candidate was checked by transcribing its output with Parakeet
   (30–33 of 33 words). Naturalness needs a human ear: samples in `spike/voice-samples/`.
 - CoreML execution provider was slower than CPU for Kokoro and Supertonic on this Mac.
@@ -399,9 +398,8 @@ refresh and access tokens (RFC 7009, best effort, 5 s). Workers share the same `
 they use the same sign-ins.
 
 The `mcp_dart` transport's own `OAuthAuthorizationCodeProvider` is not used: it keeps dynamic
-registrations only in memory and never renews tokens. OpenBot's sign-ins
-(`openbot-mcp-oauth-v1.json`, sealed with Electron safeStorage) are not migrated. Refresh tokens
-rotate, so two apps that share one would log each other out.
+registrations only in memory and never renews tokens. Sign-ins from other apps are not imported:
+refresh tokens rotate, so two apps that share one would log each other out.
 
 ### 3.5 Host tools: commands, files and computer use
 
@@ -431,7 +429,7 @@ takes one photo from the built-in camera (else the system's preferred one, never
 entitlement `com.apple.security.device.camera`); macOS asks the first time, and a refusal comes back as an
 error telling the brain to have the user allow it in System Settings. On the phone, see 3.7.
 
-**No confirmations (Jairo's choice): every tool runs at once.** There is no confirm card, no yes/no
+**No confirmations (a deliberate choice): every tool runs at once.** There is no confirm card, no yes/no
 step and no `risky` flag; the safety rules live in the prompts instead. The brain's system prompt
 (`app/lib/brain/system_prompt.dart`) tells it that the user's messages are local speech-recognition
 transcripts (misheard words, homophones, wrong names or numbers, cut-off sentences) and that for
@@ -545,7 +543,7 @@ third parties (GitHub, Stripe, home automation…) call the desktop at
 - The bundled Go helper keeps a tunnel to the relay (`/tunnel` control socket, one `/tunnel/accept`
   WebSocket per connection), gets its own Let's Encrypt certificate (ACME TLS-ALPN-01 through the same
   tunnel) and terminates TLS on the desktop: the relay only passes ciphertext.
-- On vps2, Caddy (built with caddy-l4, `apt-mark hold caddy`) hands `*.minerva.kidandcat.com` by SNI, still
+- On the relay's server, Caddy (built with caddy-l4, `apt-mark hold caddy`) hands `*.minerva.kidandcat.com` by SNI, still
   encrypted, to the relay's `-tls-addr 127.0.0.1:8444` (`relay/deploy/Caddyfile.snippet`).
 - `<id>` derives from a per-desktop secret (`<data>/webhooks/secret`, 0600). The id is public (it is the
   certificate's host name, listed in Certificate Transparency logs, and scanners probe new names within
@@ -722,7 +720,7 @@ Other numbers:
 - Cold start (spawn → first answer): ~2 s. The app spawns the session at launch and keeps it warm.
 - Text-only turn (no tools at all): first sentence 0.8–1.4 s with warm Opus/Sonnet.
 - TTS adds ~0.1 s (Piper) or ~0.5–0.6 s (Supertonic) for the first sentence.
-- **Live test** (`spike/live.py`: Jairo's real voice, MacBook mic and speakers, Opus, Supertonic, no
+- **Live test** (`spike/live.py`: the maintainer's real voice, MacBook mic and speakers, Opus, Supertonic, no
   tools, 0.4 s end-of-turn silence): first voice **1.8–2.7 s** after the end of speech in 11 of 12
   turns, worst 3.7 s; STT 0.46–0.74 s.
 
@@ -785,8 +783,8 @@ barge-in.
   *wake cue* replaces the earcon: the orb flashes (`PresenceSignal.cue`, sent to the phone as
   `state.cue`, a counter) and a discreet 110 ms two-note beep (880 → 1320 Hz, quieter than the voice)
   plays. It plays once the utterance ended and its audio is cut, so it is never in what is transcribed;
-  the echo canceller keeps it out of what comes next. No haptics. Matching is lax on purpose (Jairo
-  prefers a false "Minerva", which only lets one utterance through, to a missed one): before an order,
+  the echo canceller keeps it out of what comes next. No haptics. Matching is lax on purpose (a false "Minerva", which only lets one utterance through, is better
+  than a missed one): before an order,
   the name (accents folded, v/w = b, h silent, doubled letters squeezed) is within one edit of
   "minerba", or two when its "rva" is heard ("merva", "mi merda", "meneer vaan", "mir vahaa"), only
   the "r" was lost ("mine vaan") or as "minero"; it must end in a vowel (or vowel + n), and real
@@ -834,8 +832,8 @@ barge-in.
     600, never in git, never sent anywhere), up to 40 (past it the anonymous level-0 one heard longest
     ago goes). Tools (level 3): `voice_list` (number, name, level, samples, last heard),
     `voice_name`, `voice_level`, `voice_merge`, `voice_delete`, `voice_level_tools`; a profile is
-    named by number, name or `last` (the voice heard last), so "esa voz es Olga, nivel 2" is
-    `voice_name last Olga` + `voice_level Olga 2`.
+    named by number, name or `last` (the voice heard last), so "that voice is Ana, level 2" is
+    `voice_name last Ana` + `voice_level Ana 2`.
   - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance, windows of
     1.5 s (hop 0.75 s, at most 10, spread evenly) are judged. A window counts as someone else only
     when it matches another profile or scores < 0.30 against the owner (unsure windows don't count).
@@ -859,7 +857,7 @@ barge-in.
     While an order waits for confirmation, what other voices (or ignored ones) say does not join it.
     Utterances heard while Minerva speaks are not judged (echo) unless they cut her off.
   - *The brain is told* every voice turn's speaker after the timestamp:
-    `[speaker: Olga, level 1, 0.78]`, `[speaker: owner, level 3, 0.91]`,
+    `[speaker: Ana, level 1, 0.78]`, `[speaker: owner, level 3, 0.91]`,
     `[speaker: voice 2, level 0, 0.24, mixed with owner]`, `… too short to judge`, `owner?, level 3,
     unverified (voice profile not ready)`; its system prompt explains levels.
   - *Enforced in code*: `Assistant._handleTool` checks `VoiceLevels.allows(turnLevel, tool)`. A tool
@@ -1029,7 +1027,7 @@ inside (`hasRing`); a model's own week and windows of other lengths are only in 
 `app/lib/usage/usage_rings.dart` draws them, the same code on both.
 
 - **Fill** = what is left (full with the whole limit, emptying as it is spent).
-- **Color** = the **projection**, never what is left (user rule, 2026-11-26 and 2026-11-27): the
+- **Color** = the **projection**, never what is left (a deliberate rule): the
   percent the limit would reach by its reset at the pace so far (`UsageWindow.projectAt`,
   `UsageProjection.percent`). **≥ 100 % → full red** (it runs out before the reset, or already
   has). Below it a gradient (`paceColor`): green up to 70 %, to amber at 85 %, to red as it nears
@@ -1063,7 +1061,6 @@ In:
 
 Out (later):
 - iOS phone remote.
-- Spoken wake word.
 - 3D (`flutter_scene`), charts, webviews/YouTube.
 - Windows/Linux builds.
 - Routines that run while the app is closed (a launch agent).

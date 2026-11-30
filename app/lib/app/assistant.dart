@@ -731,7 +731,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return _gate.check(seen?.identity, DateTime.now());
   }
 
-  /// How a voice turn's speaker is told to the brain ("Olga, level 1, 0.78"; see
+  /// How a voice turn's speaker is told to the brain ("Ana, level 1, 0.78"; see
   /// [VoiceLevels.promptSection]).
   String _speakerTag(VoiceSighting? seen, int level) {
     if (voiceId != VoiceIdState.ready || !_profile.ready) return 'owner?, level $level, unverified (voice profile not ready)';

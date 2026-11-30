@@ -78,7 +78,7 @@ void main() {
       expect(WakeWord.strip('May I.'), isNull);
     });
 
-    // Jairo's and Olga's real tries at the name on 2026-11-30, said alone (~0.6-1.3 s), that
+    // Real tries at the name by two speakers, said alone (~0.6-1.3 s), that
     // Parakeet wrote as Finnish or English and the wake word ignored; plus "minero" from before.
     test('the name alone, however Parakeet spells it', () {
       for (final alone in [

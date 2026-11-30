@@ -35,20 +35,42 @@ src="${1:-$repo/build/macos/Build/Products/Release/Minerva.app}"
 [[ -d "$src/Contents/MacOS" ]] || { echo "No app at $src (run: flutter build macos --release)" >&2; exit 1; }
 
 # TCC keys Screen Recording and Accessibility on the designated requirement. An ad-hoc signature's
-# requirement is its cdhash, so every rebuild lost both grants. Sign with an Apple Development
-# identity of the team instead, under a requirement that names the team and not the certificate,
-# so it stays the same across builds and across certificate renewals.
-team=5M4PZM9Z6T
+# requirement is its cdhash, so every rebuild loses both grants. With an Apple Development identity
+# the app is signed under a requirement that names the team and not the certificate, so it stays the
+# same across builds and across certificate renewals.
+#   APPLE_TEAM_ID          your team (else read from ~/.config/minerva/apple_team_id, which also
+#                          works from tool/reinstall_detached.sh, run by launchd without your shell)
+#   MINERVA_SIGN_IDENTITY  a codesigning identity (hash or name); its team is read from the certificate
+# Neither set, or no Apple Development identity of that team: ad-hoc signing (works, but macOS asks
+# for Screen Recording and Accessibility again after every reinstall).
+team="${APPLE_TEAM_ID:-}"
+team_file="$HOME/.config/minerva/apple_team_id"
+[[ -z "$team" && -r "$team_file" ]] && team=$(tr -d '[:space:]' < "$team_file")
 identity="${MINERVA_SIGN_IDENTITY:-}"
-if [[ -z "$identity" ]]; then
-  security find-identity -v -p codesigning | grep '"Apple Development:' | while read -r _ hash name; do
-    security find-certificate -c "${${name#\"}%\"}" -p | openssl x509 -noout -subject | grep -qE "OU=$team(,|/|$)" && echo "$hash"
-  done | head -1 | read -r identity || true
+if [[ -n "$identity" && -z "$team" ]]; then
+  team=$(security find-certificate -c "$identity" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null \
+    | sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p' || true)
 fi
-[[ -n "$identity" ]] || { echo "No Apple Development identity of team $team in the keychain" >&2; exit 1; }
-requirement="designated => identifier \"$label\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[subject.OU] = \"$team\""
-
-sign() { codesign --force --timestamp=none --options runtime --sign "$identity" "$@"; }
+if [[ -z "$identity" && -n "$team" ]]; then
+  security find-identity -v -p codesigning | grep '"Apple Development:' | while read -r _ hash name; do
+    security find-certificate -c "${${name#\"}%\"}" -p | openssl x509 -noout -subject | grep -qE "OU ?= ?$team(,|/|$)" && echo "$hash"
+  done | head -1 | read -r identity || true
+  [[ -n "$identity" ]] || echo "No Apple Development identity of team $team in the keychain: signing ad-hoc." >&2
+fi
+if [[ -n "$identity" && -n "$team" ]]; then
+  requirement="designated => identifier \"$label\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[subject.OU] = \"$team\""
+  sign() { codesign --force --timestamp=none --options runtime --sign "$identity" "$@"; }
+  sign_app() { sign --entitlements "$repo/macos/Runner/Release.entitlements" -r="$requirement" "$@"; }
+else
+  if [[ -n "$identity" ]]; then
+    echo "Team of $identity unknown (set APPLE_TEAM_ID): signing with the certificate's own requirement." >&2
+  else
+    [[ -n "$team" ]] || echo "No APPLE_TEAM_ID or MINERVA_SIGN_IDENTITY: signing ad-hoc (Screen Recording and Accessibility must be granted again after each reinstall)." >&2
+    identity=-
+  fi
+  sign() { codesign --force --timestamp=none --options runtime --sign "$identity" "$@"; }
+  sign_app() { sign --entitlements "$repo/macos/Runner/Release.entitlements" "$@"; }
+fi
 
 stop_service
 rm -rf "$dest"
@@ -57,7 +79,7 @@ ditto "$src" "$dest"
 # Inside out: nested code first, then the app with its entitlements.
 for f in "$dest"/Contents/Frameworks/*(N); do sign "$f"; done
 [[ -f "$dest/Contents/MacOS/minerva-webhooks" ]] && sign --identifier "$label.webhooks" "$dest/Contents/MacOS/minerva-webhooks"
-sign --entitlements "$repo/macos/Runner/Release.entitlements" -r="$requirement" "$dest"
+sign_app "$dest"
 codesign --verify --deep --strict "$dest"
 
 mkdir -p "$(dirname "$plist")"

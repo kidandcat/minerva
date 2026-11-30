@@ -38,14 +38,14 @@ void main() {
 
   test('memories: save, update, search, forget, essential budget and prompt', () async {
     final m = MemoryTools(store);
-    expect((await m.call('remember', {'text': 'Jairo prefiere el café solo', 'essential': true})).text,
+    expect((await m.call('remember', {'text': 'Ana prefiere el café solo', 'essential': true})).text,
         'saved memory 1');
     await m.call('remember', {'text': 'El coche es un Golf azul'});
     expect((await m.call('search_memories', {'query': 'cafe'})).text, contains('café solo'));
-    await m.call('remember', {'id': 1, 'text': 'Jairo prefiere el café con leche'});
+    await m.call('remember', {'id': 1, 'text': 'Ana prefiere el café con leche'});
     expect((await m.call('search_memories', {'query': 'café'})).text, contains('con leche'));
     expect((await m.call('search_memories', {'query': 'solo'})).text, 'no memories found');
-    expect(MemoryTools.promptSection(store), contains('[1] Jairo prefiere el café con leche'));
+    expect(MemoryTools.promptSection(store), contains('[1] Ana prefiere el café con leche'));
     expect(MemoryTools.promptSection(store), isNot(contains('Golf')));
     final big = 'x' * MemoryTools.essentialBudget;
     expect((await m.call('remember', {'text': big, 'essential': true})).isError, isTrue);

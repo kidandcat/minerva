@@ -55,7 +55,7 @@ class SpeakerProfile {
 /// The voices that are not the owner's, kept apart from each other as they are heard: each clear
 /// utterance of another voice (well under the owner's score, long enough to judge) goes to the
 /// profile it matches, or starts a new anonymous one. The owner names them and gives each a level
-/// later, by voice ("esa voz es Olga, nivel 2", the voice_* tools). Learned on this Mac only
+/// later, by voice ("that voice is Ana, level 2", the voice_* tools). Learned on this Mac only
 /// (`<dataDir>/voice_speakers.json`, mode 0600; never sent anywhere), from the same embedding model
 /// as the owner's [VoiceProfile] (profiles from another model are dropped).
 class VoiceSpeakers {

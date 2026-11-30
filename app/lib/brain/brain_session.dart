@@ -211,7 +211,7 @@ Future<Map<String, String>> loginEnvironment() async {
     env[entry.substring(0, i)] = entry.substring(i + 1);
   }
   if (env.isEmpty) env.addAll(Platform.environment);
-  env.removeWhere((k, _) => k.startsWith('CLAUDE') || k == 'CLAUDECODE' || k.startsWith('OPENBOT'));
+  env.removeWhere((k, _) => k.startsWith('CLAUDE') || k == 'CLAUDECODE');
   env['PATH'] ??= '/usr/bin:/bin:/usr/sbin:/sbin';
   return env;
 }

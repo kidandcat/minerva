@@ -102,12 +102,12 @@ void main() {
 
     test('a voice closer to another profile than to the owner is that profile, even if near the owner', () {
       enroll();
-      final olga = others.learn(near(0, 0.5, 1), at(0))!;
-      others.rename(olga, 'Olga');
-      others.setLevel(olga, 2);
+      final ana = others.learn(near(0, 0.5, 1), at(0))!;
+      others.rename(ana, 'Ana');
+      others.setLevel(ana, 2);
       final o = id(near(0, 0.5, 1))!;
       expect(o.kind, SpeakerKind.known);
-      expect(o.label, 'Olga');
+      expect(o.label, 'Ana');
       expect(o.level, 2);
     });
 
@@ -187,8 +187,8 @@ void main() {
     test('names are unique; an empty name makes it anonymous again', () {
       final a = others.learn(vec({1: 1}), at(0))!;
       final b = others.learn(vec({2: 1}), at(0))!;
-      expect(others.rename(a, 'Olga'), isNull);
-      expect(others.rename(b, 'olga'), contains('already called'));
+      expect(others.rename(a, 'Ana'), isNull);
+      expect(others.rename(b, 'ana'), contains('already called'));
       expect(b.name, isNull);
       expect(others.rename(a, ''), isNull);
       expect(a.label, 'voice 1');
@@ -198,13 +198,13 @@ void main() {
       final a = others.learn(vec({1: 1}), at(0))!;
       others.learn(vec({1: 1}), at(1), into: a);
       final b = others.learn(vec({2: 1}), at(5))!;
-      others.rename(a, 'Olga');
+      others.rename(a, 'Ana');
       others.setLevel(b, 2);
       others.merge(a, b);
       expect(others.all, [b]);
       expect(b.count, 3);
       expect(b.level, 2);
-      expect(b.name, 'Olga');
+      expect(b.name, 'Ana');
       // The merged mean is between both voices, weighted by samples.
       expect(others.best(vec({1: 1}))!.$2, greaterThan(others.best(vec({2: 1}))!.$2));
       others.delete(b);
@@ -221,14 +221,14 @@ void main() {
 
     test('saved privately and read back, only for the same model', () async {
       final a = others.learn(vec({1: 1}), at(0))!;
-      others.rename(a, 'Olga');
+      others.rename(a, 'Ana');
       others.setLevel(a, 1);
       await others.saved;
       final f = File('${tmp.path}/voice_speakers.json');
       expect(f.statSync().modeString(), 'rw-------');
       final again = VoiceSpeakers(f.path, model: 'm');
       await again.load();
-      expect(again.all.single.name, 'Olga');
+      expect(again.all.single.name, 'Ana');
       expect(again.all.single.level, 1);
       expect(again.best(vec({1: 1}))!.$2, closeTo(1, 1e-6));
       expect(again.learn(vec({2: 1}), at(1))!.id, 2, reason: 'numbers are not reused');
@@ -242,7 +242,7 @@ void main() {
       for (var i = 0; i < VoiceSpeakers.maxProfiles; i++) {
         others.learn(vec({i % 192: 1, (i + 1) % 192: 0.5}), at(i));
       }
-      others.rename(others.find('1')!, 'Olga');
+      others.rename(others.find('1')!, 'Ana');
       final added = others.learn(vec({100: 1}), at(1000))!;
       expect(others.all, hasLength(VoiceSpeakers.maxProfiles));
       expect(others.find('1'), isNotNull);
