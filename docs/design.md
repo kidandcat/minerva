@@ -617,6 +617,16 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   it from the menu bar, Spotlight or Finder. A worker started (`start_worker`) brings Minerva back to its idle
   screen: the view on screen and any widget over other apps are cleared (on the phone too while it is
   connected) and the window comes back from the orb. `screen` leaves Minerva's own windows out.
+- **Idle cursor**: in the full view, once the mouse has rested 3 s over the panel (no hover, drag or
+  press), the cursor hides until it moves again. Dart times it (`IdleCursorHider`,
+  `lib/app/idle_cursor.dart`, around the panel in `overlay_shell.dart`, off while it morphs into the
+  orb or is the orb); the native side (`hideCursor` on `minerva/window`) calls
+  `NSCursor.setHiddenUntilMouseMoves`, only while Minerva is in front, in the full view, with the
+  cursor on a hit rect and no button down. macOS brings the cursor back at the next movement wherever
+  it goes, so nothing has to restore it (a `SystemMouseCursors.none` cursor would stay blank if the
+  mouse left through the click-through part of the window, where Flutter gets no event). It only
+  listens: clicks, drags and the other cursors (resize grip, links) are untouched; the orb, the
+  widgets over other apps and the phone are not affected.
 - The Flutter engine starts headless, before any window is shown. A second launch asks the running
   instance to show its window and exits. App Nap is disabled so routines and the relay keep their timers.
 
@@ -917,8 +927,10 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   the shader cannot be loaded.
 - **Look: a holographic AI core.** From the inside out: a white-hot *nucleus*; a *plasma* ball of
   energy filaments; a *shell* of data points (a sphere of dots in rows, each row turning at its own
-  rate, seen from the front and dimmer through to the back); a *gyroscope* of three tilted orbits
-  with comets that pass behind and in front of the shell; and a slightly tilted *HUD* plane with a
+  rate, seen from the front and dimmer through to the back); one tilted amber ring per running
+  background worker and no other ring around the shell (the three fixed gyroscope orbits with comets
+  that used to circle it read as workers that did not exist, so they were removed on 2026-11-30);
+  and a slightly tilted *HUD* plane with a
   ring of spectrum bars, a tick dial with a radar sweep, a data track, bracket arcs and drifting
   motes. Two colors on near-black (true black on the phone, for OLED screens): violet (`kPresenceAccent`) is Minerva's side, ice blue
   (`kPresenceAccent2`) is the input side.
@@ -926,26 +938,27 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   - *Idle*: everything slow and dim, the nucleus breathes.
   - *Listening*: the user's voice raises the spectrum bars and swells the shell's dot rows, in ice
     blue. In silence the bars rest as a thin dashed ring.
-  - *Thinking*: dot rows spin against each other and fire at random, a scan sweeps the shell, the
-    gyroscope tumbles, chasers run around the HUD and the data track lights up. Everything goes
+  - *Thinking*: dot rows spin against each other and fire at random, a scan sweeps the shell,
+    chasers run around the HUD and the data track lights up. Everything goes
     faster with stream activity (text and tool deltas arriving).
   - *Speaking*: the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
     voice contour blooms around the shell; the bars turn violet.
   - *Muted* (the Mac's sound off or at 0): both colors fade to red.
   - *Wake word mode active*: both colors fade to blue (muted wins over it).
-  - *Background workers*: each running worker gets an amber ring of its own around the shell, on top
-    of the three orbits, with a satellite travelling along it (up to eight; past that newer workers
+  - *Background workers*: each running worker gets an amber ring of its own around the shell,
+    with a satellite travelling along it (up to eight; past that newer workers
     wait for a ring). A new ring grows out of the shell; when its worker ends it flares, widens and
     fades. The rings are spread (headings by the golden section of a half turn, tilts alternating
-    flat and steep) and precess together, so they stay spread. No worker, no ring.
+    flat and steep) and precess together, so they stay spread. No worker, no ring: with none running
+    nothing circles the shell between it and the spectrum bars (tested on the fallback painter).
 - **Compact orb** (corner of a view, the always-on-top orb, the phone remote): the same core with
   fewer, larger dots and only the spectrum bars of the HUD, so it reads at 96 to 180 px.
-- **Uniforms** (159 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
+- **Uniforms** (141 floats; the shader's header lists the indices): `uTime`, `uOrigin` + `uSize` (the
   painted square), `uPx`, `uLevel` (smoothed RMS, 0-1), `uBandsLo`/`uBandsHi` (8 spectrum bands),
   `uState` (idle / listening / thinking / speaking weights), `uAccent`, `uAccent2`, `uSpin`
   (rotation phase that runs faster while busy), `uActivity`, `uCompact`, and the orientation of
   every moving part, computed once per frame in Dart (`PresenceFrame.advance`): the shell's rotation
-  matrix and the inverse screen projection of each orbit and of the HUD plane; per worker ring
+  matrix and the inverse screen projection of the HUD plane; per worker ring
   (`vec4` uniform arrays of eight) its projection, its satellite, how lit it is and its flare; and
   `uVoice` (the voice gauge's fill and visibility) with `uVoiceColor`.
 - **Audio sources**:
@@ -962,8 +975,8 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 - **Transitions**: when `show` arrives, the presence shrinks into a small orb in the status bar
   (it keeps reacting to the voice there) and the view fades in; on `clear` it expands back.
 - **Cost.** The orb is on screen all day, so it is built to be cheap, three ways:
-  - *Analytic shader*: no ray marching and no loops. The shell is one `sqrt`, the orbits and the
-    HUD are 2x2 projections, each part is skipped outside its own radius and all trigonometry that
+  - *Analytic shader*: no ray marching and no loops. The shell is one `sqrt`, the worker rings and
+    the HUD are 2x2 projections, each part is skipped outside its own radius and all trigonometry that
     is constant across a frame is done in Dart.
   - *Small painted area*: the shader runs only on a square around the orb (`PresenceView.orbRect`,
     0.8 of the window's shortest side), not on the whole window. The background is a plain rect.

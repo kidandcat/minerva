@@ -140,6 +140,10 @@ class DesktopWindow extends ChangeNotifier {
     unawaited(_invoke('setOrb', [p.dx, p.dy]));
   }
 
+  /// Hides the mouse cursor until it moves again, if it is over the full view's panel (the native
+  /// side checks; never over the orb or another app).
+  Future<void> hideCursor() => _invoke('hideCursor');
+
   /// Minerva's menu (open, quit), at the mouse.
   Future<void> contextMenu() => _invoke('contextMenu');
 

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:minerva/presence/presence.dart';
 import 'package:minerva/presence/presence_fallback_painter.dart';
+import 'package:flutter/rendering.dart' show PaintingContextCallback;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -211,17 +212,6 @@ void main() {
             expect(dot, closeTo(a == b ? 1 : 0, 1e-9));
           }
         }
-        for (var i = 0; i < PresenceFrame.ringCount; i++) {
-          final ux = frame.ringBasis[i * 6], uy = frame.ringBasis[i * 6 + 1];
-          final vx = frame.ringBasis[i * 6 + 3], vy = frame.ringBasis[i * 6 + 4];
-          final m = frame.ringInverse;
-          // A point (a, b) of the orbit's plane lands on screen at a*u + b*v;
-          // the inverse must bring it back.
-          const a = 0.3, b = -0.8;
-          final x = a * ux + b * vx, y = a * uy + b * vy;
-          expect(m[i * 4] * x + m[i * 4 + 1] * y, closeTo(a, 1e-9));
-          expect(m[i * 4 + 2] * x + m[i * 4 + 3] * y, closeTo(b, 1e-9));
-        }
         for (var k = 0; k < PresenceFrame.workerRings; k++) {
           final b = frame.workerBasis, m = frame.workerInverse;
           final u = [b[k * 6], b[k * 6 + 1], b[k * 6 + 2]];
@@ -245,7 +235,7 @@ void main() {
       frame.dispose();
     });
 
-    test('worker rings point every way and fill the band of the orbits', () {
+    test('worker rings point every way and spread between the shell and the bars', () {
       final frame = PresenceFrame()..advance(3.7, 2);
       // Where each ring's ellipse points on screen (its axis, modulo a half
       // turn), and how far it tilts from the screen.
@@ -365,6 +355,62 @@ void main() {
       await wait(5000);
       expect(lit(), everyElement(isFalse));
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      signal.dispose();
+    });
+  });
+
+  group('rings around the shell', () {
+    /// The fallback painter's ellipses: it draws every ring around the shell, and nothing else, as
+    /// an oval.
+    Matcher rings(int n) => paintsExactlyCountTimes(#drawOval, n);
+
+    PaintingContextCallback paint(PresenceFrame frame, {required bool compact}) =>
+        (context, offset) => PresenceFallbackPainter(frame: frame, accent: kPresenceAccent, compact: compact)
+            .paint(context.canvas, const Size(400, 400));
+
+    for (final compact in [false, true]) {
+      test('compact=$compact: none without workers, one per running or just-ended worker', () {
+        final frame = PresenceFrame();
+        for (final mode in [0, 1, 2, 3]) {
+          frame.state
+            ..fillRange(0, 4, 0)
+            ..[mode] = 1;
+          frame
+            ..level = 0.8
+            ..advance(1.3, 4);
+          expect(paint(frame, compact: compact), rings(0), reason: 'mode $mode, no worker');
+        }
+        frame.work[0] = 1;
+        frame.work[3] = 1;
+        expect(paint(frame, compact: compact), rings(2));
+        // A worker that just ended flares its ring for a moment, then it is gone.
+        frame
+          ..work[3] = 0
+          ..done[3] = 0.6;
+        expect(paint(frame, compact: compact), rings(2));
+        frame.done[3] = 0;
+        expect(paint(frame, compact: compact), rings(1));
+        frame.dispose();
+      });
+    }
+
+    testWidgets('the view of a signal with no workers keeps every ring off', (tester) async {
+      PresenceView.debugResetProgramCache();
+      PresenceView.debugProgramLoader = () async => throw Exception('no shader in tests');
+      final signal = PresenceSignal()..mode = PresenceMode.thinking;
+      await tester.pumpWidget(_host(signal, compact: false));
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final frame = (tester
+              .widget<CustomPaint>(find.descendant(of: find.byType(PresenceView), matching: find.byType(CustomPaint)))
+              .painter! as PresenceFallbackPainter)
+          .frame;
+      expect(frame.work, everyElement(0));
+      expect(frame.done, everyElement(0));
+      expect(paint(frame, compact: false), rings(0));
       await tester.pumpWidget(const SizedBox());
       signal.dispose();
     });

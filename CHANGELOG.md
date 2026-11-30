@@ -7,6 +7,11 @@ UTC. The full history is in the git log.
 
 ### Changed
 
+- The mouse cursor hides after resting 3 seconds over Minerva's full view and comes back as soon as
+  it moves. Clicks, the orb and other apps are not affected.
+- The orb no longer draws three fixed rings (the gyroscope orbits with comets) around the shell: they
+  looked like background workers that did not exist. Only real workers get a ring now.
+
 - The project cards at the left of the orb get denser when there are many: full cards while they fit,
   then two-line cards (name, status and time, one line of what is going on), then one-line rows, so
   10–25 projects fit instead of 6. A running worker's card always keeps its two lines.

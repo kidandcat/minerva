@@ -6,9 +6,9 @@ import 'presence_view.dart';
 
 /// Canvas-only version of the presence (used when the fragment shader cannot
 /// be loaded). Same layout and inputs as the shader, far fewer details: the
-/// glowing nucleus, the shell's outline, the three gyroscope orbits with their
-/// comets, a ring and a satellite per running worker, the ring of spectrum bars
-/// and the voice gauge.
+/// glowing nucleus, the shell's outline, a ring and a satellite per running
+/// worker (and no other ring around the shell), the ring of spectrum bars and
+/// the voice gauge.
 class PresenceFallbackPainter extends CustomPainter {
   PresenceFallbackPainter({
     required this.frame,
@@ -87,28 +87,10 @@ class PresenceFallbackPainter extends CustomPainter {
       canvas.drawCircle(c, shellR * (0.2 + 0.8 * f), stroke);
     }
 
-    // Gyroscope: each orbit is a circle in a tilted plane, so an ellipse here.
+    // Workers: an amber ring each (a circle in a tilted plane, so an ellipse
+    // here), which flares when its worker ends, and the satellite at -u (screen
+    // y points down, the plane's up), where the shader puts it.
     final fill = Paint()..isAntiAlias = true;
-    for (var i = 0; i < PresenceFrame.ringCount; i++) {
-      final ux = frame.ringBasis[i * 6], uy = frame.ringBasis[i * 6 + 1];
-      final radius =
-          unit * ((compact ? 1.21 : 1.25) + (compact ? 0.105 : 0.12) * i);
-      final ringColor = Color.lerp(accent, accent2, i == 1 ? 0.85 : 0.12)!;
-      stroke
-        ..strokeWidth = math.max(1.0, minStroke)
-        ..color = ringColor.withValues(alpha: 0.4 + 0.25 * think);
-      _ellipse(canvas, c, frame.ringBasis, i, radius, stroke);
-      // The comet's head sits at -u (screen y points down, the plane's up).
-      fill.color = Color.lerp(ringColor, _white, 0.7)!;
-      canvas.drawCircle(
-        c + Offset(-ux, uy) * radius,
-        math.max(unit * 0.03, 1.5),
-        fill,
-      );
-    }
-
-    // Workers: an amber ring each, which flares when its worker ends, and the
-    // satellite at -u, where the shader puts it.
     for (var k = 0; k < PresenceFrame.workerRings; k++) {
       final work = frame.work[k], done = frame.done[k];
       if (work + done <= 0.002) continue;

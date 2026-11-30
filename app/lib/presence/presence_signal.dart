@@ -132,7 +132,7 @@ class PresenceSignal extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Most background workers the gyroscope shows, one ring each. Past it the
+  /// Most background workers the orb shows, one ring each. Past it the
   /// orb is full: newer workers wait, unseen, for a ring to free up.
   static const int maxWorkers = 8;
 

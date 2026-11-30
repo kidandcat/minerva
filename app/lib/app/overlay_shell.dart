@@ -9,6 +9,7 @@ import '../display/display.dart';
 import '../presence/presence.dart';
 import 'assistant.dart';
 import 'desktop_window.dart';
+import 'idle_cursor.dart';
 import 'main_view.dart';
 
 /// Everything Minerva draws on the desktop window, which covers the whole main screen,
@@ -244,30 +245,34 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                         clipper: _RRectClip(clip),
                         // Still, the panel's shadow shows.
                         clipBehavior: t == 0 ? Clip.none : Clip.antiAlias,
-                        child: _Panel(
-                          onMove: (d) => setState(() => _panel = _fit(panel.shift(d), usable)),
-                          onResize: (d) => setState(() => _panel = _fit(
-                                Rect.fromLTWH(
-                                  panel.left,
-                                  panel.top,
-                                  math.max(_minPanel.width, panel.width + d.dx),
-                                  math.max(_minPanel.height, panel.height + d.dy),
-                                ),
-                                usable,
-                              )),
-                          onDone: () {
-                            final p = _panel;
-                            if (p != null) _window.setPanel(p);
-                          },
-                          onClose: () => unawaited(_window.hide()),
-                          child: MediaQuery(
-                            data: mq.copyWith(
-                              size: Size(panel.width, panel.height - _bar),
-                              padding: EdgeInsets.zero,
-                              viewPadding: EdgeInsets.zero,
-                              viewInsets: EdgeInsets.zero,
+                        child: IdleCursorHider(
+                          enabled: t == 0 && !orbMode && _window.open,
+                          onIdle: () => unawaited(_window.hideCursor()),
+                          child: _Panel(
+                            onMove: (d) => setState(() => _panel = _fit(panel.shift(d), usable)),
+                            onResize: (d) => setState(() => _panel = _fit(
+                                  Rect.fromLTWH(
+                                    panel.left,
+                                    panel.top,
+                                    math.max(_minPanel.width, panel.width + d.dx),
+                                    math.max(_minPanel.height, panel.height + d.dy),
+                                  ),
+                                  usable,
+                                )),
+                            onDone: () {
+                              final p = _panel;
+                              if (p != null) _window.setPanel(p);
+                            },
+                            onClose: () => unawaited(_window.hide()),
+                            child: MediaQuery(
+                              data: mq.copyWith(
+                                size: Size(panel.width, panel.height - _bar),
+                                padding: EdgeInsets.zero,
+                                viewPadding: EdgeInsets.zero,
+                                viewInsets: EdgeInsets.zero,
+                              ),
+                              child: widget.child,
                             ),
-                            child: widget.child,
                           ),
                         ),
                       ),

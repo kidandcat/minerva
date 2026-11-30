@@ -41,7 +41,7 @@ const Color kPresenceVoiceUnsure = Color(0xFFE2D6FF);
 const Color kPresenceVoiceForeign = kPresenceMutedAccent2;
 
 /// Colour of the running background workers: amber, apart from both accents
-/// and the muted reds, so a worker never reads as one of the idle comets.
+/// and the muted reds, so a worker's ring never reads as part of the idle orb.
 /// shaders/presence.frag has it as WORK.
 const Color kPresenceWorkerAccent = Color(0xFFFFAE42);
 
@@ -55,18 +55,10 @@ class PresenceFrame extends ChangeNotifier {
   /// most three decimals (see the shader's header).
   static const double wrap = 2000 * math.pi;
 
-  /// Number of orbits in the gyroscope.
-  static const int ringCount = 3;
-
-  // Per orbit: resting tilt away from the viewer (radians), starting heading,
-  // and how fast it precesses, nods and runs its comet (per unit of spin).
-  static const List<double> _ringTilt = [1.10, 0.86, 1.00];
-  static const List<double> _ringYaw = [0.5, 2.5, 4.3];
-  static const List<double> _ringPrecession = [0.05, -0.036, 0.06];
-  static const List<double> _ringComet = [0.30, -0.21, 0.16];
-
-  /// Most rings for background workers, one per running worker, on top of the
-  /// three orbits (see [PresenceSignal.maxWorkers]).
+  /// Most rings around the shell, one per running background worker (see
+  /// [PresenceSignal.maxWorkers]); with no worker there is no ring.
+  /// (The three fixed gyroscope orbits with comets that used to circle the
+  /// shell are gone: they read as workers that did not exist.)
   static const int workerRings = PresenceSignal.maxWorkers;
 
   // Per worker ring: resting tilt and heading, and how fast (radians a second)
@@ -79,8 +71,9 @@ class PresenceFrame extends ChangeNotifier {
   static final List<double> _workerYaw = [for (var k = 0; k < workerRings; k++) 0.9 + k * 1.2];
   static const List<double> _workerSpeed = [0.45, -0.5, 0.55, -0.45, 0.5, -0.55, 0.45, -0.5];
 
-  /// Radius of worker ring [k] at rest, in shell radii: spread over the band of
-  /// the three orbits, the first ring mid-band and the next ones in the gaps.
+  /// Radius of worker ring [k] at rest, in shell radii: spread over the band
+  /// between the shell and the spectrum bars, the first ring mid-band and the
+  /// next ones in the gaps.
   static double workerRadius(int k, {required bool compact}) {
     final f = (0.5 + k * 0.618) % 1;
     return compact ? 1.10 + 0.32 * f : 1.13 + 0.44 * f;
@@ -110,19 +103,12 @@ class PresenceFrame extends ChangeNotifier {
   /// Rows of the shell's rotation matrix (view space -> the shell's own).
   final Float64List rotation = Float64List(9);
 
-  /// Per orbit, two unit vectors spanning its plane (6 values: u.xyz, v.xyz),
-  /// already turned so the comet's head sits at `-u`.
-  final Float64List ringBasis = Float64List(ringCount * 6);
-
-  /// Per orbit, the inverse of its plane's 2x2 screen projection (4 values:
-  /// rows for the plane's two coordinates).
-  final Float64List ringInverse = Float64List(ringCount * 4);
-
-  /// The same inverse projection for the HUD plane.
+  /// The inverse of the HUD plane's 2x2 screen projection (rows for the
+  /// plane's two coordinates).
   final Float64List hudInverse = Float64List(4);
 
-  /// Per worker ring, the same two vectors as [ringBasis], turned so the
-  /// worker's satellite sits at `-u`.
+  /// Per worker ring, two unit vectors spanning its plane (6 values: u.xyz,
+  /// v.xyz), turned so the worker's satellite sits at `-u`.
   final Float64List workerBasis = Float64List(workerRings * 6);
 
   /// The voice gauge: how far the bracket arcs are filled (0..1, a third per arc, rising from 0
@@ -138,7 +124,8 @@ class PresenceFrame extends ChangeNotifier {
           ? kPresenceVoiceUnsure
           : kPresenceVoiceForeign;
 
-  /// Per worker ring, the inverse projection, as [ringInverse].
+  /// Per worker ring, the inverse of its plane's 2x2 screen projection (4
+  /// values, as [hudInverse]).
   final Float64List workerInverse = Float64List(workerRings * 4);
 
   /// Per worker ring, how much its worker is there (0..1, eased): 0 means no
@@ -191,16 +178,6 @@ class PresenceFrame extends ChangeNotifier {
       ..[7] = -cy * sp
       ..[8] = cy * cp;
 
-    for (var i = 0; i < ringCount; i++) {
-      _plane(
-        ringBasis,
-        ringInverse,
-        i,
-        tilt: _ringTilt[i] + 0.17 * math.sin(spin * 0.023 * (i + 1) + i * 2.1),
-        heading: _ringYaw[i] + time * 0.03 + spin * _ringPrecession[i],
-        phase: spin * _ringComet[i],
-      );
-    }
     for (var k = 0; k < workerRings; k++) {
       _plane(
         workerBasis,
@@ -231,7 +208,7 @@ class PresenceFrame extends ChangeNotifier {
   }
 
   /// Writes plane [i]'s basis and inverse projection into [basis] and
-  /// [inverse], for an orbit tilted [tilt] away from the viewer, its axis
+  /// [inverse], for a ring tilted [tilt] away from the viewer, its axis
   /// heading [heading] and its own angle turned by [phase].
   static void _plane(
     Float64List basis,
@@ -243,7 +220,7 @@ class PresenceFrame extends ChangeNotifier {
   }) {
     final st = math.sin(tilt), ct = math.cos(tilt);
     final sh = math.sin(heading), ch = math.cos(heading);
-    // u0 is the line where the orbit's plane crosses the screen, v0 the
+    // u0 is the line where the ring's plane crosses the screen, v0 the
     // direction that leans away from it; (u, v) is that pair turned by the
     // phase.
     final c = math.cos(phase), s = math.sin(phase);
@@ -655,7 +632,7 @@ class _ShaderPainter extends CustomPainter {
   }) : super(repaint: frame);
 
   /// Number of float uniforms in shaders/presence.frag.
-  static const int floatCount = 159;
+  static const int floatCount = 141;
 
   final PresenceFrame frame;
   final ui.FragmentShader shader;
@@ -703,14 +680,6 @@ class _ShaderPainter extends CustomPainter {
     put(compact ? 1 : 0);
     for (var n = 0; n < 9; n++) {
       put(frame.rotation[n]);
-    }
-    for (var r = 0; r < PresenceFrame.ringCount; r++) {
-      for (var n = 0; n < 4; n++) {
-        put(frame.ringInverse[r * 4 + n]);
-      }
-      // Depth of a point of the plane: the z of its two basis vectors.
-      put(frame.ringBasis[r * 6 + 2]);
-      put(frame.ringBasis[r * 6 + 5]);
     }
     for (var n = 0; n < 4; n++) {
       put(frame.hudInverse[n]);

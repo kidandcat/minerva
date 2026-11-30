@@ -184,6 +184,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           NSStringFromPoint(NSPoint(x: p[0].doubleValue, y: p[1].doubleValue)), forKey: Self.orbKey)
       }
       result(nil)
+    case "hideCursor":
+      hideCursorUntilMouseMoves()
+      result(nil)
     case "contextMenu":
       contextMenu?.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
       result(nil)
@@ -313,6 +316,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       ignore = !hitRects.contains { $0.contains(p) }
     }
     if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
+  }
+
+  /// The cursor rested over the full view's panel (Dart's IdleCursorHider): hidden until the mouse
+  /// moves, so it comes back by itself wherever it goes. Only while Minerva is in front, in the full
+  /// view, with the cursor on something it drew.
+  private func hideCursorUntilMouseMoves() {
+    guard userOpen, !overlay, isVisible, NSApp.isActive, passThroughHolds == 0,
+      NSEvent.pressedMouseButtons == 0
+    else { return }
+    let m = NSEvent.mouseLocation
+    let p = NSPoint(x: m.x - frame.minX, y: frame.maxY - m.y)
+    guard hitRects.contains(where: { $0.contains(p) }) else { return }
+    NSCursor.setHiddenUntilMouseMoves(true)
   }
 
   override var canBecomeKey: Bool { true }
