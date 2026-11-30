@@ -7,6 +7,9 @@ UTC. The full history is in the git log.
 
 ### Changed
 
+- The project cards at the left of the orb get denser when there are many: full cards while they fit,
+  then two-line cards (name, status and time, one line of what is going on), then one-line rows, so
+  10–25 projects fit instead of 6. A running worker's card always keeps its two lines.
 - Idle compaction runs after 4 quiet minutes instead of 5, so `/compact` reads the conversation while
   Anthropic's 5-minute prompt cache is still warm instead of paying a full cold read. When something is
   still going on it retries every 5 s until 15 s before the cache expires, then waits for new activity.

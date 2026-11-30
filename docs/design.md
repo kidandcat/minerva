@@ -988,6 +988,20 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 - **One view at a time**: every `show`, `form`, `video` or `html` replaces what is on screen; there
   is no history of previous views.
 - **No scrolling**: one view = one screen; views are kept short.
+- **Side columns**: while nothing is shown, cards float at the orb's sides, the workers on the right
+  and the projects on the left (`ProjectsPanel`, up to 30, the most recently active first). The
+  project cards are never scrolled; they get denser until all of them fit the height
+  (`ProjectsPanel.layout`, picking the roomiest that fits):
+  - `full` (~90–110 px, 8 px apart): name, the latest worker's status and time, its title and latest
+    note (2 lines); without a worker, the README's first line (2 lines) and when the folder changed.
+  - `snug` (~50 px, 6 apart): name with the status icon and time on the right, one line under it
+    (the worker's note, else its title, else the README line).
+  - `line` (~30 px, 4 apart): just the name, the status icon and the time. A running worker's card
+    never goes below `snug`, so what it is at stays readable.
+  Only when even one-line rows don't fit are the least recent left out (whole cards, never cut). A
+  card's height is counted from fixed font sizes and line heights (times the text scale, rounded up
+  per paragraph); a test checks the rendered cards are never taller. In the 904 px a 14" MacBook's
+  full view leaves, that is 7–9 full cards, 16 snug or ~26 one-line rows (it used to be 6).
 - **Ordinals**: every selectable item gets a visible number; `get_state` reports them so the agent can
   resolve "la segunda", "el último", "ese".
 - Settings: provider and model (with fallbacks), language and the phone pairing. Nothing else has a

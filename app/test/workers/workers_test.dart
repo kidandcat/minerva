@@ -239,4 +239,109 @@ void main() {
     expect(find.text('Modificado ahora mismo'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  group('many projects', () {
+    /// [n] projects, the first running a worker, then some finished, failed or never worked on.
+    void many(int n) {
+      final dir = '${tmp.path}/projects';
+      for (var i = 0; i < n; i++) {
+        final name = 'proyecto-${i.toString().padLeft(2, '0')}';
+        write('$dir/$name/README.md', 'El proyecto número $i, con una descripción larga que no cabe en una sola línea.\n');
+        if (i == 0) {
+          add('Construir la web', 'running',
+              ago: const Duration(minutes: 3), cwd: '$dir/$name', progress: 'Maquetando la portada.');
+        } else if (i % 3 == 1) {
+          add('Tarea $i', i.isEven ? 'failed' : 'done',
+              ago: Duration(hours: i), finishedAgo: Duration(minutes: 30 * i), cwd: '$dir/$name', result: 'Hecho: $i cosas.');
+        }
+      }
+    }
+
+    /// The projects panel in a window of [size]: 1512 × 930 is the full view of a 14" MacBook (1512
+    /// × 982) less the status bar, which leaves the cards 904 px.
+    Future<void> panel(WidgetTester tester, Size size) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('es'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: Row(children: [ProjectsPanel(workers: workers), const Expanded(child: SizedBox())])),
+      ));
+      expect(tester.takeException(), isNull);
+    }
+
+    /// Checks every card on screen is whole, inside the panel and no taller than counted, and that
+    /// they are the most recently active; returns how many show.
+    int shown(WidgetTester tester) {
+      final box = tester.getRect(find.byType(ProjectsPanel));
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectsPanel)));
+      final board = workers.projectsBoard(limit: 30);
+      final cards = [for (final p in board) if (find.byKey(ValueKey(p.name)).evaluate().isNotEmpty) p];
+      expect(cards.map((p) => p.name), board.take(cards.length).map((p) => p.name));
+      for (final p in cards) {
+        final card = find.byKey(ValueKey(p.name));
+        final rect = tester.getRect(card);
+        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${p.name} is cut off');
+        final density = tester.widget<ProjectCard>(card).density;
+        expect(rect.height, lessThanOrEqualTo(ProjectCard.extent(p, density, scaler) + 0.01),
+            reason: '${p.name} at $density is taller than counted');
+      }
+      return cards.length;
+    }
+
+    ProjectDensity densityOf(WidgetTester tester, String name) =>
+        tester.widget<ProjectCard>(find.byKey(ValueKey(name))).density;
+
+    testWidgets('a few projects get full cards', (tester) async {
+      many(4);
+      await panel(tester, const Size(1512, 930));
+      expect(shown(tester), 4);
+      expect(densityOf(tester, 'proyecto-03'), ProjectDensity.full);
+      expect(find.textContaining('Trabajando ·'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('twelve projects all fit at a typical height, as two-line cards', (tester) async {
+      many(12);
+      await panel(tester, const Size(1512, 930));
+      // With the old 120-px cards, 6 showed here.
+      expect(shown(tester), 12);
+      expect(ProjectsPanel.layout(workers.projectsBoard(limit: 30), 904, TextScaler.noScaling),
+          (ProjectDensity.snug, 12));
+      // The running worker still says what it is at; the others their outcome or README.
+      expect(find.text('Maquetando la portada.'), findsOneWidget);
+      expect(find.text('Hecho: 1 cosas.'), findsOneWidget);
+      expect(find.textContaining('Terminado ·'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('more go down to one-line rows, the running worker kept at two lines', (tester) async {
+      many(24);
+      await panel(tester, const Size(1512, 930));
+      expect(shown(tester), 24);
+      expect(densityOf(tester, 'proyecto-05'), ProjectDensity.line);
+      expect(densityOf(tester, 'proyecto-00'), ProjectDensity.snug);
+      expect(find.text('Maquetando la portada.'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+
+      // A short window: as many whole rows as fit, still far more than 120-px cards (3).
+      await panel(tester, const Size(1280, 500));
+      final few = shown(tester);
+      expect(few, inInclusiveRange(12, 23));
+      expect(ProjectsPanel.layout(workers.projectsBoard(limit: 30), 474, TextScaler.noScaling),
+          (ProjectDensity.line, few));
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a larger text size is counted too', (tester) async {
+      many(12);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await panel(tester, const Size(1512, 930));
+      expect(shown(tester), 12);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
 }
