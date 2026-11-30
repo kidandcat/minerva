@@ -43,39 +43,13 @@ class Screenshot {
   ({double x, double y}) toScreen(num x, num y) => (x: originX + x * scale, y: originY + y * scale);
 }
 
-/// The accessibility tree of one window, from [Computer.tree].
-class AxTree {
-  AxTree({required this.text, required this.count, required this.app, required this.pid});
-
-  factory AxTree.fromMap(Map<Object?, Object?> m) => AxTree(
-        text: m['text'] as String? ?? '',
-        count: (m['count'] as num?)?.toInt() ?? 0,
-        app: m['app'] as String? ?? '',
-        pid: (m['pid'] as num?)?.toInt() ?? 0,
-      );
-
-  /// One element per line, one space of indentation per level: ` [12] field "To" = "ana@x.com"`.
-  final String text;
-  final int count;
-  final String app;
-  final int pid;
-
-  late final Map<int, String> _lines = {
-    for (final m in RegExp(r'^\s*\[(\d+)\] (.*)$', multiLine: true).allMatches(text))
-      int.parse(m.group(1)!): m.group(2)!,
-  };
-
-  /// The line of element [index] without the index, e.g. `AXButton "Send" (10,20 30×40)`.
-  String? line(int index) => _lines[index];
-}
-
 /// The element under a screen point, from [Computer.elementAt].
 typedef HitElement = ({String line, String app, int pid});
 
 /// Dart side of the `minerva/computer` method channel (macos/Runner/ComputerControl.swift).
 ///
 /// Coordinates are global screen points. Errors arrive as [PlatformException] with codes such as
-/// `no_accessibility`, `no_screen`, `bad_index`, `bad_args`, `not_found`.
+/// `no_accessibility`, `no_screen`, `bad_args`, `not_found`.
 class Computer {
   Computer({MethodChannel? channel}) : _channel = channel ?? const MethodChannel(channelName);
 
@@ -106,13 +80,11 @@ class Computer {
   static List<Map<String, Object?>> _list(List? l) =>
       [for (final e in l ?? const []) Map<String, Object?>.from(e as Map)];
 
-  Future<Screenshot> screenshot({int? windowId}) async =>
-      Screenshot.fromMap((await _call<Map>('screenshot', {'windowId': windowId}))!, windowId: windowId);
-
-  /// Accessibility tree of the focused window of [pid] (the app in front when null), only what
-  /// shows inside [region] (screen points: x, y, w, h) when given.
-  Future<AxTree> tree({int? pid, int maxNodes = 200, List<double>? region}) async =>
-      AxTree.fromMap((await _call<Map>('tree', {'pid': pid, 'maxNodes': maxNodes, 'region': region}))!);
+  /// The main display, or window [windowId]; only [region] of it (screen points: x, y, w, h),
+  /// enlarged, when given (a zoom).
+  Future<Screenshot> screenshot({int? windowId, List<double>? region}) async => Screenshot.fromMap(
+      (await _call<Map>('screenshot', {'windowId': windowId, 'region': region}))!,
+      windowId: windowId);
 
   /// The element under a screen point, or null.
   Future<HitElement?> elementAt(double x, double y) async {
@@ -121,20 +93,43 @@ class Computer {
     return (line: m['line'] as String? ?? '', app: m['app'] as String? ?? '', pid: (m['pid'] as num?)?.toInt() ?? 0);
   }
 
-  /// Clicks element [index] of the last [tree], or the screen point [x],[y].
-  Future<String> click({int? index, double? x, double? y, String button = 'left', int count = 1}) async =>
-      await _call<String>('click', {'index': index, 'x': x, 'y': y, 'button': button, 'count': count}) ?? '';
+  /// Clicks the screen point [x],[y] [count] times (1-3) with [button] (left, right, middle),
+  /// holding [modifiers] (e.g. `cmd`, `cmd+shift`).
+  Future<String> click({
+    required double x,
+    required double y,
+    String button = 'left',
+    int count = 1,
+    String? modifiers,
+  }) async =>
+      await _call<String>(
+          'click', {'x': x, 'y': y, 'button': button, 'count': count, 'modifiers': modifiers}) ??
+      '';
 
-  /// Types [text] (newlines press Return), focusing element [index] of the last [tree] first.
-  Future<String> type(String text, {int? index}) async =>
-      await _call<String>('type', {'text': text, 'index': index}) ?? '';
+  /// Moves the pointer to the screen point [x],[y] and leaves it there.
+  Future<String> move(double x, double y) async => await _call<String>('move', {'x': x, 'y': y}) ?? '';
 
-  /// Presses a key combo such as `cmd+t`, `return`, `cmd+shift+4`.
-  Future<String> key(String combo) async => await _call<String>('key', {'combo': combo}) ?? '';
+  /// Drags with the left button from [x],[y] to [toX],[toY], holding [modifiers].
+  Future<String> drag({
+    required double x,
+    required double y,
+    required double toX,
+    required double toY,
+    String? modifiers,
+  }) async =>
+      await _call<String>('drag', {'x': x, 'y': y, 'toX': toX, 'toY': toY, 'modifiers': modifiers}) ?? '';
 
-  /// Scrolls by lines (dy > 0 down, dx > 0 right), at screen point [x],[y] when given.
-  Future<String> scroll({int dx = 0, int dy = 0, double? x, double? y}) async =>
-      await _call<String>('scroll', {'dx': dx, 'dy': dy, 'x': x, 'y': y}) ?? '';
+  /// Types [text] at the keyboard focus (newlines press Return).
+  Future<String> type(String text) async => await _call<String>('type', {'text': text}) ?? '';
+
+  /// Presses a key combo such as `cmd+t`, `return`, `cmd+shift+4`, [repeat] times.
+  Future<String> key(String combo, {int repeat = 1}) async =>
+      await _call<String>('key', {'combo': combo, 'repeat': repeat == 1 ? null : repeat}) ?? '';
+
+  /// Scrolls by lines (dy > 0 down, dx > 0 right), at screen point [x],[y] when given, holding
+  /// [modifiers].
+  Future<String> scroll({int dx = 0, int dy = 0, double? x, double? y, String? modifiers}) async =>
+      await _call<String>('scroll', {'dx': dx, 'dy': dy, 'x': x, 'y': y, 'modifiers': modifiers}) ?? '';
 
   /// Opens an app (name or bundle id), a URL or a file path.
   Future<String> open(String target) async => await _call<String>('open', {'target': target}) ?? '';

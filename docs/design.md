@@ -419,10 +419,10 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 |---|---|
 | `run_command` | zsh login shell, cwd = home, timeout, output truncated to ~12k chars. |
 | `read_file`, `write_file`, `list_dir` | Text files and directories. |
-| `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). |
-| `ui_tree` | Compact accessibility tree of the focused window (only what is visible; optional `region` in pixels of the last `screen`), with `[n]` targets (see "The ui_tree format" below). |
-| `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `[n]` target or coordinates. The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside its element. |
-| `open`, `activate`, `apps`, `windows` | Apps, URLs and files. |
+| `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). `wait` (seconds, ≤ 30) waits first, for a page or app that is still loading. |
+| `zoom` | `region` `[x0, y0, x1, y1]` in pixels of the last `screen`, captured again at higher resolution (see "Screenshots only" below). Only to look: x,y stay pixels of the last `screen`. |
+| `click`, `type_text`, `press_key`, `scroll` | CGEvent actions at pixels of the last `screen`. `click`: `button` left/right/middle, `count` 2/3 double/triple (0: only move the pointer there, a hover), `modifiers` held (`cmd`, `shift+alt`…), `to_x,to_y` drags there. `press_key`: a combo, `repeat` times. `scroll`: `direction` up/down/left/right by `amount` lines (default 5). Each takes `screenshot: true` (below). The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside the element under it. |
+| `open`, `apps`, `windows` | Apps, URLs and files; `open` with `pid` brings that app to the front. |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
 | `set_language` | Minerva's language (UI and voice): `system`, `en` or `es` (see 7.1). |
 | `vault_list`, `vault_request`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
@@ -430,6 +430,50 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 
 The native side is `macos/Runner/ComputerControl.swift` (method channel `minerva/computer`); it needs
 the Accessibility and Screen Recording permissions.
+
+**Screenshots only (2026-11-30), like Anthropic's computer use tool.** The brain uses the Mac the way
+Claude's [computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)
+does (reference implementation: `computer.py` of anthropic-quickstarts' computer-use-demo): it looks at
+screenshots and acts at pixel coordinates; there is no accessibility tree (`ui_tree` and its `[n]`
+element targets are gone, from the tools and from the native side). What Anthropic's tool has, and
+what Minerva does with it:
+
+- Actions: `screenshot`, `zoom`, `left_click`/`right_click`/`middle_click`/`double_click`/`triple_click`
+  (with a `text` modifier such as `shift` or `ctrl+shift`), `left_click_drag`, `mouse_move`,
+  `left_mouse_down`/`up`, `scroll` (`scroll_direction` + `scroll_amount` wheel clicks, optional
+  modifier), `type`, `key` (xdotool names, `repeat`), `hold_key`, `wait`, `cursor_position`. Minerva
+  folds them into few tools, because Antigravity's tool budget (3.1.1, `test/mcp/tool_budget_test.dart`)
+  had no room for one tool per action: the clicks, the drag and the hover are `click` (`button`,
+  `count`, `modifiers`, `to_x,to_y`, `count: 0`), `wait` is `screen`'s `wait`, and `activate` became
+  `open`'s `pid`. Left out: `left_mouse_down`/`up` (the drag covers it), `hold_key` and
+  `cursor_position` (no use for a voice assistant's tasks so far). Keys keep Minerva's names (`cmd+t`,
+  `return`, `pagedown`), which the models write naturally on a Mac.
+- Coordinates: Anthropic scales the screen down to a target such as XGA 1024×768 or WXGA 1280×800 (or
+  1366×768) of the same aspect ratio, and scales the model's coordinates back up; on newer models the
+  docs advise ≤ 1568 px on the long side and ~1.15 MP. Minerva did this already: `screen` is at most
+  1024 px, and x,y are pixels of the last `screen`, mapped to points in Dart (`Screenshot.toScreen`).
+- Zoom: Anthropic crops the region at full resolution and resizes it to the screenshot's size; the
+  zoom is not a coordinate frame. Minerva's `zoom` captures the region again (`SCStreamConfiguration.sourceRect`)
+  at up to 1024 px on its long side, at most 4 image pixels a point
+  (`ComputerControl.maxZoomPixelsPerPoint`: a small region is enlarged until text reads, not more), of
+  the same window when the last `screen` was one. Its result says how many times larger it is.
+- Screenshot after actions: the quickstart returns a screenshot after every action (after 2 s). The
+  current docs say instead that Claude usually ends a group of actions with a `screenshot`, advise
+  telling it to verify each step, and say an app may attach a screenshot to the last result of a
+  group to save the round trip. Minerva does that on request: `click`, `type_text`, `press_key` and
+  `scroll` take `screenshot: true`, which waits 1 s (`ComputerTools.look`, instead of the usual
+  300 ms `settle`) and returns a fresh screenshot of what the last `screen` showed (the same window,
+  the display if it closed); it becomes the last `screen`. Not by default, because each image costs
+  ~900 tokens and stays in the brain's context until it is compacted (Claude Code cannot drop old
+  images), and many actions do not need one (a click into a field before typing, a key after
+  typing). With it, a click-and-look step is one model round trip (~2–3 s of voice latency) instead
+  of two, at the same tokens.
+- The click result still names the element under the point (`elementAt`, one AX call:
+  `clicked image (512,300) on button "Send" in Mail`), which confirms the target without an image.
+- Prompting (from Anthropic's tips, in `system_prompt.dart`): take `screen`, click by its pixels,
+  `zoom` to read small text or tell icons apart, prefer keyboard shortcuts for menus, dropdowns and
+  scrolling, and check each group of actions instead of assuming it worked (`screenshot: true` on its
+  last action, `screen` with `wait` for slow pages).
 
 **Image sizes.** The model pays for an image by its pixels (about w×h/750 tokens), not its bytes, and
 every image stays in the brain's conversation until it is compacted, so the images are kept small:
@@ -439,6 +483,8 @@ every image stays in the brain's conversation until it is compacted, so the imag
   ~1,420 tokens and ~300 KB. UI text still reads (0.68–0.76 px a point). Clicks map exactly: a real
   check with marker squares at known points (2026-11-30) mapped back within 0.65 pt (half a pixel) on
   the whole display and 0.03 pt on one window. A window's capture may be at Retina 2× when it is small.
+- `zoom`: ≤ 1024 px a side too, so ≤ ~1,400 tokens (a 400×200 px region of the MacBook's screen comes
+  back 1024×512, ~700 tokens).
 - `snapshot` and `phone_screen`: longest side ≤ 1024 px.
 - `camera` and `read_file` images: ≤ 1568 px (photos need the detail).
 - Bytes: `screen` is encoded as JPEG natively. Any other PNG result (phone screens, `read_file`) is
@@ -448,46 +494,10 @@ every image stays in the brain's conversation until it is compacted, so the imag
   it mean the same. Bytes do not change the tokens, but the brain's transcript keeps every image
   (it had reached 480 MB, ~450 screenshots) and Claude Code reads it all back when it resumes.
 - Measured from the brain's transcript (2026-11-30): a step with one `screen` added ~1,600–2,000
-  tokens; `ui_tree` added more (median ~2,900, up to ~11,000), so it is the bigger cost when using
-  the Mac. Old images cannot be taken out of Claude Code's context from outside; only compaction drops
-  them.
-
-**The ui_tree format.** `ui_tree` text costs about one token per 2 characters, and it was the larger
-cost (above), so the tree is kept lean (`ComputerControl.tree`):
-
-```
-Google Chrome window "Gmail"
-[1] button "Back" disabled
-[2] field "Address and search bar" = "mail.google.com/mail/u/0/#inbox"
-[3] toolbar "Bookmarks"
- [4] button "x.com/home"
-[5] webarea "Recibidos - Gmail"
- [6] checkbox "Remember me" checked
- [7] "Some static text"
-```
-
-- No frames: elements are targeted by index; pixels come from `screen`. Only the header names the window.
-- Short lowercase roles (`field`, `popup`, `search`, …; others lose "AX"), a static text is just its
-  quoted text; checkbox/radio/switch/menu item values become ` checked` / ` selected` / ` mixed`
-  (nothing when off); one space of indentation per level; labels and values clipped to 50 characters.
-- Labels: title, description, placeholder, then the window buttons' subrole (`close window`,
-  `minimize window`, `full screen`) and, for controls only, the tooltip. Chrome's "Unnamed bookmark for
-  https://…" becomes the bare URL.
-- Only what can be seen: elements outside the window, scrolled out of an enclosing scroll area or web
-  page (their frames clip what is inside), outside `region`, or under 2 points wide or high are left
-  out with their subtree.
-- Containers (group, list, outline, table, row, cell, toolbar, scroll area, web area, …) are listed
-  only when something inside them is; a group whose label the enclosing element or window title
-  already says is left out and its children move up. Indices are given after this, so `[n]` is
-  always the native element cache's key and click/type_text use it as before.
-- At most 200 elements (was 300; the Dart default `Computer.tree(maxNodes: 200)`); past it a last
-  line says so and suggests `region`. `region` is `[x, y, w, h]` in pixels of the last `screen`,
-  converted to points in Dart (`ComputerTools._region`; an error without a screenshot).
-- Measured (2026-11-30, live, same windows back to back): Chrome on a Google Ads form 6,330 → 3,214
-  characters (91 → 86 elements, ~3,200 → ~1,700 tokens); Finder "Downloads" (icon view) 2,142 → 1,015
-  (43 → 42, ~1,200 → ~650). The brain transcript's 92 real trees re-rendered in the new format
-  (an approximation: only what the old text shows can be pruned): median 7,750 → 3,420 characters
-  (~3,900 → ~1,800 tokens), max 23,300 → 6,600 (~11,400 → ~3,350), 63% less in all.
+  tokens; `ui_tree` (now removed) added more (median ~2,900, up to ~11,000; ~1,800 median after it was
+  made compact). Screenshots only: about one image per step the model needs to see, ~900 tokens each,
+  plus one per `zoom`; no tree text. Old images cannot be taken out of Claude Code's context from
+  outside; only compaction drops them.
 
 The camera's native side is `macos/Runner/CameraCapture.swift` (method channel `minerva/camera`): AVFoundation
 takes one photo from the built-in camera (else the system's preferred one, never an iPhone first) after
@@ -669,7 +679,7 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   keyboard: entering it and clicking it give the focus back to the last other app in front. When
   the phone leaves it goes back to open or hidden.
 - **Using the Mac**: with the window open, the first computer-use action on the screen (`click`,
-  `type_text`, `press_key`, `scroll`, `open`, `activate`, `screen` of the whole display) turns the
+  `type_text`, `press_key`, `scroll`, `open`, `screen` of the whole display) turns the
   window into the orb, so it neither covers the app nor takes its keyboard; the Mac keeps listening
   and speaking. It comes back when the brain shows something (`show`, `html`, `form`, `video`),
   when the brain calls `minerva_window full` (the user asks for it), or when the user opens

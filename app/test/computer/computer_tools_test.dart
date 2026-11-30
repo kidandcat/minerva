@@ -5,13 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _channel = MethodChannel(Computer.channelName);
 
-const _tree = '''Mail window "Nuevo mensaje"
-[1] toolbar
- [2] button "Enviar"
- [3] button "Adjuntar"
-[4] field "Para:" = "ana@example.com"
-[5] textarea "Send a message"''';
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -19,21 +12,24 @@ void main() {
   late Map<String, Object? Function(MethodCall)> replies;
   late ComputerTools tools;
 
+  Map<String, Object?> shot(int width, int height) => {
+        'jpeg': Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0]),
+        'width': width,
+        'height': height,
+        'originX': 0.0,
+        'originY': 25.0,
+        'scale': 1.5,
+      };
+
   setUp(() {
     calls = [];
     replies = {
-      'tree': (_) => {'text': _tree, 'count': 5, 'app': 'Mail', 'pid': 42},
-      'screenshot': (_) => {
-            'jpeg': Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0]),
-            'width': 1280,
-            'height': 800,
-            'originX': 0.0,
-            'originY': 25.0,
-            'scale': 1.5,
-          },
+      'screenshot': (c) => (c.arguments as Map?)?['region'] == null ? shot(1280, 800) : shot(1024, 512),
       'elementAt': (_) => {'line': 'button "Comprar ahora"', 'app': 'Safari', 'pid': 7},
       'click': (c) => 'clicked',
-      'type': (c) => 'typed',
+      'move': (c) => 'moved',
+      'drag': (c) => 'dragged',
+      'type': (c) => 'typed 5 characters',
       'key': (c) => 'pressed',
       'scroll': (c) => 'scrolled',
       'open': (c) => 'opened',
@@ -46,7 +42,7 @@ void main() {
       if (reply == null) throw MissingPluginException();
       return reply(c);
     });
-    tools = ComputerTools(settle: Duration.zero);
+    tools = ComputerTools(settle: Duration.zero, look: Duration.zero);
   });
 
   tearDown(() {
@@ -54,116 +50,142 @@ void main() {
   });
 
   Map<Object?, Object?> argsOf(String method) => calls.lastWhere((c) => c.method == method).arguments as Map;
+  Iterable<MethodCall> callsOf(String method) => calls.where((c) => c.method == method);
+
+  test('there is no accessibility tree: the Mac is used by screenshots and pixels only', () {
+    final names = [for (final t in tools.tools) t.name];
+    expect(names, isNot(contains('ui_tree')));
+    expect(names, containsAll(['screen', 'zoom', 'click', 'type_text', 'press_key', 'scroll', 'open']));
+    for (final t in tools.tools) {
+      final props = (t.inputSchema['properties'] as Map).keys;
+      expect(props, isNot(contains('index')), reason: t.name);
+    }
+  });
 
   group('click', () {
-    test('by index runs at once, also on a send button, and maps args', () async {
-      await tools.call('ui_tree', {});
-      final r = await tools.call('click', {'index': 1});
-      expect(r.isError, isFalse);
-      expect(argsOf('click'), {'index': 1, 'button': 'left', 'count': 1});
-    });
-
-    test('double and right map to count/button', () async {
-      await tools.call('ui_tree', {});
-      await tools.call('click', {'index': 4, 'double': true});
-      expect(argsOf('click'), {'index': 4, 'button': 'left', 'count': 2});
-      await tools.call('click', {'index': 3, 'button': 'right'});
-      expect(argsOf('click'), {'index': 3, 'button': 'right', 'count': 1});
-    });
-
-    test('unknown index fails without calling native', () async {
-      final r = await tools.call('click', {'index': 1});
-      expect(r.isError, isTrue);
-      await tools.call('ui_tree', {});
-      final r2 = await tools.call('click', {'index': 99});
-      expect(r2.isError, isTrue);
-      expect(calls.where((c) => c.method == 'click'), isEmpty);
-    });
-
     test('pixels need a screenshot and convert to screen points', () async {
       final r = await tools.call('click', {'x': 10, 'y': 10});
       expect(r.isError, isTrue);
       expect(r.text, contains('call screen first'));
 
-      final shot = await tools.call('screen', {});
-      expect(shot.jpeg, isNotNull);
-      expect(shot.png, isNull);
-      expect(shot.text, contains('1280×800'));
+      final screen = await tools.call('screen', {});
+      expect(screen.jpeg, isNotNull);
+      expect(screen.png, isNull);
+      expect(screen.text, contains('1280×800'));
 
       final click = await tools.call('click', {'x': 100, 'y': 200});
+      expect(click.isError, isFalse);
       expect(argsOf('elementAt'), {'x': 150.0, 'y': 325.0});
       expect(argsOf('click'), {'x': 150.0, 'y': 325.0, 'button': 'left', 'count': 1});
       // The element under the point describes the click in the result.
-      expect(click.text, contains('Comprar ahora'));
+      expect(click.text, 'clicked image (100,200) on button "Comprar ahora" in Safari');
+      expect(click.jpeg, isNull);
+    });
+
+    test('x and y are required', () async {
+      await tools.call('screen', {});
+      final r = await tools.call('click', {'x': 10});
+      expect(r.isError, isTrue);
+      expect(callsOf('click'), isEmpty);
+    });
+
+    test('button, count and modifiers', () async {
+      await tools.call('screen', {});
+      final double = await tools.call('click', {'x': 10, 'y': 20, 'count': 2});
+      expect(argsOf('click'), {'x': 15.0, 'y': 55.0, 'button': 'left', 'count': 2});
+      expect(double.text, startsWith('double-clicked'));
+
+      final right = await tools.call('click', {'x': 10, 'y': 20, 'button': 'right'});
+      expect(argsOf('click'), {'x': 15.0, 'y': 55.0, 'button': 'right', 'count': 1});
+      expect(right.text, startsWith('right-clicked'));
+
+      final cmd = await tools.call('click', {'x': 10, 'y': 20, 'button': 'middle', 'count': 7, 'modifiers': 'cmd+shift'});
+      expect(argsOf('click'), {'x': 15.0, 'y': 55.0, 'button': 'middle', 'count': 3, 'modifiers': 'cmd+shift'});
+      expect(cmd.text, startsWith('cmd+shift-middle-triple-clicked'));
     });
 
     test('pixels outside the last screenshot are rejected', () async {
       await tools.call('screen', {});
       final r = await tools.call('click', {'x': 2000, 'y': 10});
       expect(r.isError, isTrue);
-      expect(calls.where((c) => c.method == 'click'), isEmpty);
+      expect(callsOf('click'), isEmpty);
+    });
+
+    test('screenshot: true returns a fresh screenshot that becomes the last one', () async {
+      await tools.call('screen', {'window_id': 77});
+      final r = await tools.call('click', {'x': 10, 'y': 20, 'screenshot': true});
+      expect(r.text, startsWith('clicked image (10,20)'));
+      expect(r.text, contains('Screenshot of the window 77'));
+      expect(r.jpeg, isNotNull);
+      // The same window as the last screen.
+      expect(argsOf('screenshot'), {'windowId': 77});
+      expect(callsOf('screenshot'), hasLength(2));
+    });
+
+    test('screenshot: true falls back to the display when the window closed', () async {
+      await tools.call('screen', {'window_id': 77});
+      replies['screenshot'] = (c) => (c.arguments as Map?)?['windowId'] == null
+          ? shot(1280, 800)
+          : throw PlatformException(code: 'not_found', message: 'No on-screen window with id 77');
+      final r = await tools.call('press_key', {'combo': 'cmd+w', 'screenshot': true});
+      expect(r.isError, isFalse);
+      expect(r.text, contains('Screenshot of the main display'));
     });
   });
 
-  group('keyboard', () {
-    test('type_text maps text and index', () async {
-      await tools.call('ui_tree', {});
-      await tools.call('type_text', {'text': 'hola\n', 'index': 3});
-      expect(argsOf('type'), {'text': 'hola\n', 'index': 3});
-    });
-
-    test('press_key maps the combo, destructive ones too', () async {
-      await tools.call('press_key', {'combo': 'cmd+t'});
-      expect(argsOf('key'), {'combo': 'cmd+t'});
-      await tools.call('press_key', {'combo': 'cmd+delete'});
-      expect(argsOf('key'), {'combo': 'cmd+delete'});
-    });
-  });
-
-  test('scroll converts the optional point', () async {
-    await tools.call('scroll', {'dy': 3});
-    expect(argsOf('scroll'), {'dx': 0, 'dy': 3});
+  test('click count 0 only moves the pointer (hover); to_x,to_y drag', () async {
     await tools.call('screen', {});
-    await tools.call('scroll', {'dy': -2, 'x': 10, 'y': 20});
-    expect(argsOf('scroll'), {'dx': 0, 'dy': -2, 'x': 15.0, 'y': 55.0});
+    final move = await tools.call('click', {'x': 10, 'y': 20, 'count': 0});
+    expect(argsOf('move'), {'x': 15.0, 'y': 55.0});
+    expect(move.text, 'moved the pointer to image (10,20) on button "Comprar ahora" in Safari');
+    expect(callsOf('click'), isEmpty);
+
+    final drag = await tools.call('click', {'x': 10, 'y': 20, 'to_x': 100, 'to_y': 200, 'modifiers': 'alt'});
+    expect(argsOf('drag'), {'x': 15.0, 'y': 55.0, 'toX': 150.0, 'toY': 325.0, 'modifiers': 'alt'});
+    expect(drag.text, 'alt-dragged image (10,20) to (100,200)');
+    expect(callsOf('click'), isEmpty);
+
+    final bad = await tools.call('click', {'x': 10, 'y': 20, 'to_x': 5000, 'to_y': 200});
+    expect(bad.isError, isTrue);
+    expect(bad.text, contains('to_x,to_y'));
+    final half = await tools.call('click', {'x': 10, 'y': 20, 'to_x': 100});
+    expect(half.isError, isTrue);
+    expect(callsOf('drag'), hasLength(1));
   });
 
-  test('open and activate run directly', () async {
-    await tools.call('open', {'target': 'Safari'});
-    await tools.call('activate', {'pid': 42});
-    expect(argsOf('open'), {'target': 'Safari'});
-    expect(argsOf('activate'), {'pid': 42});
-  });
-
-  test('screen of a window passes windowId', () async {
-    await tools.call('screen', {'window_id': 77});
-    expect(argsOf('screenshot'), {'windowId': 77});
-  });
-
-  group('ui_tree', () {
-    test('asks for 200 elements at most and no region by default', () async {
-      final r = await tools.call('ui_tree', {});
-      expect(r.text, _tree);
-      expect(argsOf('tree'), {'maxNodes': 200});
-    });
-
-    test('region is in pixels of the last screen and reaches native as screen points', () async {
-      final r = await tools.call('ui_tree', {
+  group('zoom', () {
+    test('a region of the last screen reaches native as screen points, and does not change x,y', () async {
+      final none = await tools.call('zoom', {
         'region': [0, 0, 100, 100],
       });
-      expect(r.isError, isTrue);
-      expect(r.text, contains('call screen first'));
-      expect(calls.where((c) => c.method == 'tree'), isEmpty);
+      expect(none.isError, isTrue);
+      expect(none.text, contains('call screen first'));
 
       await tools.call('screen', {});
-      await tools.call('ui_tree', {
-        'pid': 42,
-        'region': [100, 200, 400, 300],
+      final r = await tools.call('zoom', {
+        'region': [100, 200, 500, 400],
       });
-      expect(argsOf('tree'), {
-        'pid': 42,
-        'maxNodes': 200,
-        'region': [150.0, 325.0, 600.0, 450.0],
+      expect(r.isError, isFalse);
+      expect(r.jpeg, isNotNull);
+      expect(r.text, contains('1024×512'));
+      expect(r.text, contains('2.6×'));
+      expect(argsOf('screenshot'), {
+        'region': [150.0, 325.0, 600.0, 300.0],
+      });
+
+      // x,y are still pixels of the 1280×800 screen, not of the zoom.
+      await tools.call('click', {'x': 1200, 'y': 700});
+      expect(argsOf('click'), {'x': 1800.0, 'y': 1075.0, 'button': 'left', 'count': 1});
+    });
+
+    test('of a window screenshot zooms that window', () async {
+      await tools.call('screen', {'window_id': 77});
+      await tools.call('zoom', {
+        'region': [0, 0, 10, 10],
+      });
+      expect(argsOf('screenshot'), {
+        'windowId': 77,
+        'region': [0.0, 25.0, 15.0, 15.0],
       });
     });
 
@@ -171,30 +193,75 @@ void main() {
       await tools.call('screen', {});
       for (final region in [
         [1, 2, 3],
-        [0, 0, 0, 10],
+        [10, 10, 5, 20],
+        [0, 0, 2000, 10],
         'top',
       ]) {
-        final r = await tools.call('ui_tree', {'region': region});
+        final r = await tools.call('zoom', {'region': region});
         expect(r.isError, isTrue, reason: '$region');
       }
-      expect(calls.where((c) => c.method == 'tree'), isEmpty);
-    });
-
-    test('indices of the compact lines are usable for click and type_text', () async {
-      await tools.call('ui_tree', {});
-      expect((await tools.call('click', {'index': 1})).isError, isFalse);
-      expect((await tools.call('type_text', {'text': 'hola', 'index': 5})).isError, isFalse);
-      expect((await tools.call('click', {'index': 6})).isError, isTrue);
+      expect(callsOf('screenshot'), hasLength(1));
     });
   });
 
+  group('keyboard', () {
+    test('type_text maps the text', () async {
+      final r = await tools.call('type_text', {'text': 'hola\n'});
+      expect(argsOf('type'), {'text': 'hola\n'});
+      expect(r.text, 'typed 5 characters');
+    });
+
+    test('press_key maps the combo and repeat, destructive ones too', () async {
+      await tools.call('press_key', {'combo': 'cmd+t'});
+      expect(argsOf('key'), {'combo': 'cmd+t'});
+      await tools.call('press_key', {'combo': 'cmd+delete'});
+      expect(argsOf('key'), {'combo': 'cmd+delete'});
+      await tools.call('press_key', {'combo': 'down', 'repeat': 4});
+      expect(argsOf('key'), {'combo': 'down', 'repeat': 4});
+    });
+  });
+
+  test('scroll takes a direction and amount, over an optional point', () async {
+    await tools.call('scroll', {'direction': 'down'});
+    expect(argsOf('scroll'), {'dx': 0, 'dy': 5});
+    await tools.call('scroll', {'direction': 'left', 'amount': 2});
+    expect(argsOf('scroll'), {'dx': -2, 'dy': 0});
+    await tools.call('screen', {});
+    final r = await tools.call('scroll', {'direction': 'up', 'amount': 3, 'x': 10, 'y': 20, 'modifiers': 'shift'});
+    expect(argsOf('scroll'), {'dx': 0, 'dy': -3, 'x': 15.0, 'y': 55.0, 'modifiers': 'shift'});
+    expect(r.text, 'scrolled up 3 at image (10,20)');
+    final bad = await tools.call('scroll', {'direction': 'sideways'});
+    expect(bad.isError, isTrue);
+  });
+
+  test('screen waits first when asked, at most maxWait', () async {
+    final r = await tools.call('screen', {'wait': 0.01});
+    expect(r.jpeg, isNotNull);
+    expect(r.text, startsWith('waited 0.01s\nScreenshot of the main display, 1280×800 px'));
+    expect(ComputerTools.maxWait, 30);
+  });
+
+  test('open runs directly; with pid it brings that app to the front', () async {
+    await tools.call('open', {'target': 'Safari'});
+    expect(argsOf('open'), {'target': 'Safari'});
+    final r = await tools.call('open', {'pid': 42});
+    expect(r.text, 'activated');
+    expect(argsOf('activate'), {'pid': 42});
+    expect((await tools.call('open', {})).isError, isTrue);
+  });
+
+  test('screen of a window passes windowId', () async {
+    await tools.call('screen', {'window_id': 77});
+    expect(argsOf('screenshot'), {'windowId': 77});
+  });
+
   test('missing permission requests it once and tells the model', () async {
-    replies['tree'] = (_) => throw PlatformException(code: 'no_accessibility', message: 'Accessibility permission missing');
-    final r = await tools.call('ui_tree', {});
+    replies['screenshot'] = (_) => throw PlatformException(code: 'no_screen', message: 'Screen Recording permission missing');
+    final r = await tools.call('screen', {});
     expect(r.isError, isTrue);
     expect(r.text, contains('System Settings'));
-    await tools.call('ui_tree', {});
-    expect(calls.where((c) => c.method == 'requestPermissions').length, 1);
+    await tools.call('screen', {});
+    expect(callsOf('requestPermissions').length, 1);
   });
 
   test('every tool is handled and has an object schema, without a risky flag', () {
@@ -204,15 +271,16 @@ void main() {
       expect((t.inputSchema['properties'] as Map?)?.containsKey('risky') ?? false, isFalse, reason: t.name);
     }
     expect(tools.handles('show'), isFalse);
+    expect(tools.handles('ui_tree'), isFalse);
   });
 
   test('actions on the screen move Minerva out of the way; reads do not', () {
-    for (final n in ['click', 'type_text', 'press_key', 'scroll', 'open', 'activate']) {
+    for (final n in ['click', 'type_text', 'press_key', 'scroll', 'open']) {
       expect(ComputerTools.needsScreen(n, {}), isTrue, reason: n);
     }
     expect(ComputerTools.needsScreen('screen', {}), isTrue);
     expect(ComputerTools.needsScreen('screen', {'window_id': 7}), isFalse);
-    for (final n in ['ui_tree', 'apps', 'windows', 'run_command', 'show']) {
+    for (final n in ['zoom', 'apps', 'windows', 'run_command', 'show']) {
       expect(ComputerTools.needsScreen(n, {}), isFalse, reason: n);
     }
   });
