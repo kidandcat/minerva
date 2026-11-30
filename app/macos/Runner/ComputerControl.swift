@@ -14,7 +14,7 @@ import ScreenCaptureKit
 ///   permissions / requestPermissions        -> {accessibility, screen}
 ///   apps                                    -> [{name, pid, bundleId, active}]
 ///   windows                                 -> [{id, pid, app, title, x, y, w, h}]
-///   screenshot {windowId?}                  -> {png, width, height, originX, originY, scale}
+///   screenshot {windowId?}                  -> {jpeg, width, height, originX, originY, scale}
 ///   tree {pid?, maxNodes}                   -> {text, count, app, pid}
 ///   elementAt {x, y}                        -> {line, app, pid}  (nil when nothing is there)
 ///   click {index? | x, y, button, count}    -> String
@@ -210,8 +210,14 @@ final class ComputerControl: NSObject {
     }
   }
 
-  /// Longest side of the returned image, in pixels.
-  static let maxImageSide: CGFloat = 1280
+  /// Longest side of the returned image, in pixels. The model pays for pixels (about w×h/750
+  /// tokens a screenshot), and every screenshot stays in the conversation until it is compacted:
+  /// 1024 still reads UI text (a 1512-point MacBook display at 0.68 px a point) for ~900 tokens,
+  /// where 1280 took ~1,400.
+  static let maxImageSide: CGFloat = 1024
+
+  /// JPEG quality of the screenshots: a third of the PNG's bytes, text still crisp.
+  static let jpegQuality: CGFloat = 0.8
 
   @available(macOS 14.0, *)
   static func capture(windowId: UInt32?) async throws -> [String: Any] {
@@ -243,13 +249,15 @@ final class ComputerControl: NSObject {
     config.height = max(1, Int((frame.height / scale).rounded()))
     config.showsCursor = false
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-      throw ComputerError(code: "screenshot", message: "PNG encoding failed")
+    guard let jpeg = NSBitmapImageRep(cgImage: image).representation(
+      using: .jpeg, properties: [.compressionFactor: jpegQuality])
+    else {
+      throw ComputerError(code: "screenshot", message: "JPEG encoding failed")
     }
     // The image may come back at a slightly different size; derive the scale from what we got.
     let realScale = frame.width / CGFloat(image.width)
     return [
-      "png": FlutterStandardTypedData(bytes: png),
+      "jpeg": FlutterStandardTypedData(bytes: jpeg),
       "width": image.width, "height": image.height,
       "originX": Double(frame.minX), "originY": Double(frame.minY),
       "scale": Double(realScale),

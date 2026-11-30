@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 /// `point = origin + px * scale`.
 class Screenshot {
   const Screenshot({
-    required this.png,
+    required this.jpeg,
     required this.width,
     required this.height,
     required this.originX,
@@ -16,7 +16,7 @@ class Screenshot {
   });
 
   factory Screenshot.fromMap(Map<Object?, Object?> m, {int? windowId}) => Screenshot(
-        png: m['png'] as Uint8List,
+        jpeg: m['jpeg'] as Uint8List,
         width: (m['width'] as num).toInt(),
         height: (m['height'] as num).toInt(),
         originX: (m['originX'] as num).toDouble(),
@@ -25,7 +25,7 @@ class Screenshot {
         windowId: windowId,
       );
 
-  final Uint8List png;
+  final Uint8List jpeg;
   final int width;
   final int height;
   final double originX;

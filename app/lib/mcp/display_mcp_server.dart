@@ -15,8 +15,7 @@ class McpTool {
   final Map<String, dynamic> inputSchema;
 }
 
-/// What a tool returns: text, optionally an image (PNG for screenshots, JPEG for photos), and an
-/// error flag.
+/// What a tool returns: text, optionally an image (PNG or JPEG), and an error flag.
 class ToolResult {
   const ToolResult(this.text, {this.png, this.jpeg, this.isError = false});
 
@@ -40,10 +39,15 @@ typedef ToolHandler = FutureOr<ToolResult> Function(String name, Map<String, dyn
 /// Every capability the brain gets (display, commands, computer use, files) is served from here,
 /// so any MCP-capable brain (Claude Code today, others later) can use the same tools.
 class DisplayMcpServer {
-  DisplayMcpServer({required this.tools, required this.handler, this.onCall});
+  DisplayMcpServer({required this.tools, required this.handler, this.onCall, this.toJpeg});
 
   final List<McpTool> tools;
   final ToolHandler handler;
+
+  /// A result's PNG as a JPEG of the same pixels, or null to keep the PNG (see ToolImages). The
+  /// model pays the same tokens either way, but the brain's transcript keeps every image until
+  /// it is compacted, and is read back whole when the brain resumes.
+  final Future<Uint8List?> Function(Uint8List png)? toJpeg;
 
   /// Notified when a tool call arrives (for timing and the thinking strip).
   final void Function(String name)? onCall;
@@ -97,7 +101,12 @@ class DisplayMcpServer {
           } catch (e) {
             r = ToolResult.error('error: $e');
           }
-          final png = r.png, jpeg = r.jpeg;
+          var png = r.png, jpeg = r.jpeg;
+          final encode = toJpeg;
+          if (png != null && jpeg == null && encode != null) {
+            final smaller = await encode(png);
+            if (smaller != null && smaller.length < png.length) (png, jpeg) = (null, smaller);
+          }
           return CallToolResult(
             content: [
               TextContent(text: r.text),

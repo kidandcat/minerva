@@ -278,8 +278,9 @@ class PhoneControl(private val context: Context) : MethodChannel.MethodCallHandl
     }
 
     companion object {
-        /** The long side of the screenshot images, in pixels. */
-        private const val MAX_SIDE = 1280.0
+        /** The long side of the screenshot images, in pixels: the model pays for pixels (w×h/750
+         *  tokens), and 1024 still reads the phone's text. The desktop sends them on as JPEG. */
+        private const val MAX_SIDE = 1024.0
 
         fun screenSize(context: Context): Pair<Float, Float> {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager

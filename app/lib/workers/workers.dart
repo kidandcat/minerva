@@ -10,6 +10,7 @@ import '../brain/models.dart';
 import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
+import '../mcp/tool_images.dart';
 import '../projects/projects.dart';
 import '../store/store.dart';
 import '../tools/tool_provider.dart';
@@ -405,6 +406,7 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
     final mcp = DisplayMcpServer(
       tools: [for (final p in hostTools) ...p.tools, _progressTool],
       handler: (name, args) => _handle(w, name, args),
+      toJpeg: ToolImages.jpeg,
     );
     await mcp.start();
     final session = BrainSession.create(

@@ -211,7 +211,7 @@ class ComputerTools extends ToolProvider {
     final what = windowId == null ? 'main display' : 'window $windowId';
     return ToolResult(
       'Screenshot of the $what, ${shot.width}×${shot.height} px. Pass x,y in these pixels to click/scroll.',
-      png: shot.png,
+      jpeg: shot.jpeg,
     );
   }
 

@@ -38,6 +38,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private var audio: VoiceAudio?
   private var computer: ComputerControl?
   private var camera: CameraCapture?
+  private var images: ImageCodec?
   private var biometrics: Biometrics?
   private var keychain: Keychain?
   private var channel: FlutterMethodChannel?
@@ -78,6 +79,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     audio = VoiceAudio(messenger: engine.binaryMessenger)
     computer = ComputerControl(messenger: engine.binaryMessenger)
     camera = CameraCapture(messenger: engine.binaryMessenger)
+    images = ImageCodec(messenger: engine.binaryMessenger)
     biometrics = Biometrics(messenger: engine.binaryMessenger)
     keychain = Keychain(messenger: engine.binaryMessenger)
     let pages = FlutterMethodChannel(name: "minerva/webview", binaryMessenger: engine.binaryMessenger)

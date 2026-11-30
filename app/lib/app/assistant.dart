@@ -26,6 +26,7 @@ import '../mcp/display_mcp_server.dart';
 import '../mcp/external_mcp.dart';
 import '../mcp/mcp_oauth.dart';
 import '../mcp/mcp_tools.dart';
+import '../mcp/tool_images.dart';
 import '../presence/presence.dart';
 import '../projects/projects.dart';
 import '../remote/pairing.dart';
@@ -603,6 +604,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         // Nothing the brain gets back carries a stored secret.
         handler: (name, args) async => vault.scrubResult(await _handleTool(name, args)),
         onCall: (name) => _setActivity(''),
+        toJpeg: ToolImages.jpeg,
       );
       await _mcp.start();
       await webhooks?.start();

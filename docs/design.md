@@ -330,7 +330,7 @@ CSRF). Tools (v0):
 | `html` | A page the brain programs itself (HTML/CSS/JS in a WebView) when no catalog item fits: games, simulations, custom charts. Theme CSS variables and a `minerva` bridge (`data`, `onData`, `send`, `state`) are injected; the call returns once loaded, with JS errors. Also an inline `html` node inside `show`. |
 | `clear` | Clear the surface. |
 | `get_state` | Compact widget tree of what is on screen, ordinals, form values, last user actions. |
-| `snapshot` | PNG capture of Minerva's own window (display and orb), longest side ≤ 1280 px, so the brain can check how a view looks. |
+| `snapshot` | Capture of Minerva's own window (display and orb), longest side ≤ 1024 px, so the brain can check how a view looks. PNG (it has transparent corners, so it is not made a JPEG). |
 
 **The display never scrolls.** A view that does not fit is cut at the bottom (with a fade). The view
 measures how much is hidden after layout; `show` / `update` / `form` / `html` then return a warning
@@ -419,7 +419,7 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 |---|---|
 | `run_command` | zsh login shell, cwd = home, timeout, output truncated to ~12k chars. |
 | `read_file`, `write_file`, `list_dir` | Text files and directories. |
-| `screen` | Screenshot of the main display or one window (ScreenCaptureKit), downscaled. |
+| `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). |
 | `ui_tree` | Compact accessibility tree of the focused window, with `[n]` targets. |
 | `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `[n]` target or coordinates. The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside its element. |
 | `open`, `activate`, `apps`, `windows` | Apps, URLs and files. |
@@ -430,6 +430,27 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 
 The native side is `macos/Runner/ComputerControl.swift` (method channel `minerva/computer`); it needs
 the Accessibility and Screen Recording permissions.
+
+**Image sizes.** The model pays for an image by its pixels (about w×h/750 tokens), not its bytes, and
+every image stays in the brain's conversation until it is compacted, so the images are kept small:
+
+- `screen` of the main display: longest side ≤ 1024 px (`ComputerControl.maxImageSide`). On the
+  MacBook (1352×878 points) that is 1024×665, ~900 tokens and ~110–140 KB; before (1280×831 PNG) it was
+  ~1,420 tokens and ~300 KB. UI text still reads (0.68–0.76 px a point). Clicks map exactly: a real
+  check with marker squares at known points (2026-11-30) mapped back within 0.65 pt (half a pixel) on
+  the whole display and 0.03 pt on one window. A window's capture may be at Retina 2× when it is small.
+- `snapshot` and `phone_screen`: longest side ≤ 1024 px.
+- `camera` and `read_file` images: ≤ 1568 px (photos need the detail).
+- Bytes: `screen` is encoded as JPEG natively. Any other PNG result (phone screens, `read_file`) is
+  re-encoded as a JPEG of the same pixels by `DisplayMcpServer.toJpeg` → `ToolImages.jpeg`
+  (`app/lib/mcp/tool_images.dart`, native `macos/Runner/ImageCodec.swift`, channel `minerva/image`),
+  for the brain and the workers, only when the image is fully opaque and the JPEG is smaller; so x,y on
+  it mean the same. Bytes do not change the tokens, but the brain's transcript keeps every image
+  (it had reached 480 MB, ~450 screenshots) and Claude Code reads it all back when it resumes.
+- Measured from the brain's transcript (2026-11-30): a step with one `screen` added ~1,600–2,000
+  tokens; `ui_tree` added more (median ~2,900, up to ~11,000), so it is the bigger cost when using
+  the Mac. Old images cannot be taken out of Claude Code's context from outside; only compaction drops
+  them.
 
 The camera's native side is `macos/Runner/CameraCapture.swift` (method channel `minerva/camera`): AVFoundation
 takes one photo from the built-in camera (else the system's preferred one, never an iPhone first) after
@@ -537,7 +558,8 @@ it uses the phone when the user asks for something there.
   Accessibility > Minerva; on Android 13+ a sideloaded APK first needs "Allow restricted settings" in its app
   info). They are always listed and answer an error when no phone is connected, when its app is too old (no
   `control` in its hello) or when the service is off. x,y and the tree's bounds are pixels of the last
-  `phone_screen` image (the screen scaled to ≤ 1280 px on its long side); `phone_type` fills vault
+  `phone_screen` image (the screen scaled to ≤ 1024 px on its long side, a PNG the desktop sends on as
+  JPEG; APKs before 2026-11-30 still send 1280 px); `phone_type` fills vault
   placeholders on the desktop and never sends back what it typed. Screenshots come from the service on
   Android 11+, before that from a MediaProjection the phone asks for once per run. The phone's settings
   screen has a "Phone control" page with each step's status. Nothing draws over other apps: while the brain

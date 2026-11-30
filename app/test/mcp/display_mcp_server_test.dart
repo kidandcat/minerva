@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 import 'package:minerva/display/tool_specs.dart';
@@ -106,5 +108,47 @@ void main() {
     for (final t in tools) {
       expect(_arraysWithoutItems(t.inputSchema.toJson()), isEmpty, reason: t.name);
     }
+  });
+
+  test('a PNG result goes as the JPEG of toJpeg when that is smaller, else as the PNG', () async {
+    final png = Uint8List.fromList(List.filled(100, 1));
+    final small = Uint8List.fromList([0xff, 0xd8, 0xff]);
+    Uint8List? answer = small;
+    final seen = <Uint8List>[];
+    final server = DisplayMcpServer(
+      tools: const [
+        McpTool('shot', 'A screenshot.', {'type': 'object', 'properties': {}}),
+        McpTool('photo', 'A photo.', {'type': 'object', 'properties': {}}),
+      ],
+      handler: (name, _) => name == 'shot' ? ToolResult('png', png: png) : ToolResult('jpeg', jpeg: small),
+      toJpeg: (p) async {
+        seen.add(p);
+        return answer;
+      },
+    );
+    await server.start();
+    addTearDown(server.stop);
+    final client = McpClient(const Implementation(name: 'test', version: '1'));
+    await client.connect(StreamableHttpClientTransport(Uri.parse(server.url)));
+    addTearDown(client.close);
+    Future<ImageContent> image(String tool) async =>
+        (await client.callTool(CallToolRequest(name: tool))).content.whereType<ImageContent>().single;
+
+    var got = await image('shot');
+    expect(got.mimeType, 'image/jpeg');
+    expect(got.data, '/9j/');
+    expect(seen, [png]);
+
+    answer = Uint8List(200);
+    expect((await image('shot')).mimeType, 'image/png');
+    answer = null;
+    got = await image('shot');
+    expect(got.mimeType, 'image/png');
+    expect(got.data.length, greaterThan(100));
+
+    // A JPEG already is one: not encoded again.
+    seen.clear();
+    expect((await image('photo')).mimeType, 'image/jpeg');
+    expect(seen, isEmpty);
   });
 }

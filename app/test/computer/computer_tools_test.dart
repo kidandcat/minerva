@@ -24,7 +24,7 @@ void main() {
     replies = {
       'tree': (_) => {'text': _tree, 'count': 5, 'app': 'Mail', 'pid': 42},
       'screenshot': (_) => {
-            'png': Uint8List.fromList([137, 80, 78, 71]),
+            'jpeg': Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0]),
             'width': 1280,
             'height': 800,
             'originX': 0.0,
@@ -86,7 +86,8 @@ void main() {
       expect(r.text, contains('call screen first'));
 
       final shot = await tools.call('screen', {});
-      expect(shot.png, isNotNull);
+      expect(shot.jpeg, isNotNull);
+      expect(shot.png, isNull);
       expect(shot.text, contains('1280×800'));
 
       final click = await tools.call('click', {'x': 100, 'y': 200});

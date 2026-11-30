@@ -45,7 +45,11 @@ class DisplayRunner {
     return WidgetsBinding.instance.endOfFrame.timeout(const Duration(milliseconds: 400), onTimeout: () {});
   }
 
-  /// A PNG of what [screenKey] (a RepaintBoundary) shows, at most 1280 px on the long side,
+  /// The long side of a snapshot: the model pays for pixels (about w×h/750 tokens), and the
+  /// display's text is large.
+  static const maxSide = 1024.0;
+
+  /// A PNG of what [screenKey] (a RepaintBoundary) shows, at most [maxSide] px on the long side,
   /// with its logical size; or null when it is not on screen. Secret form fields are drawn
   /// obscured in it even when the user revealed them.
   static Future<(Uint8List, ui.Size)?> capture(GlobalKey screenKey) async {
@@ -62,7 +66,7 @@ class DisplayRunner {
     final boundary = screenKey.currentContext?.findRenderObject();
     if (boundary is! RenderRepaintBoundary) return null;
     final size = boundary.size;
-    final ratio = math.min(2.0, 1280 / math.max(size.width, size.height));
+    final ratio = math.min(2.0, maxSide / math.max(size.width, size.height));
     var image = await boundary.toImage(pixelRatio: ratio);
     // Custom pages are platform views, blank in Flutter's capture: draw their snapshots over it.
     final pages = await capturePages();
