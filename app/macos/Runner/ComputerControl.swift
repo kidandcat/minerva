@@ -10,6 +10,14 @@ import ScreenCaptureKit
 /// index (a real click inside the part that shows); anything else by screen point. The AX API
 /// also names the element under a click (elementAt), so the result can confirm the target.
 ///
+/// Input goes in the background by default: mouse and key events are posted to the target app's
+/// process through SkyLight (SkyLight.swift), its window is told it is key without being raised,
+/// and the user's pointer, front app and keyboard stay theirs; Minerva's ghost pointer
+/// (GhostCursor.swift) shows where it acts. `visible: true` is the old way, a hand on the real
+/// mouse: the app comes to the front and the real pointer glides there. Drags, clicks with
+/// modifiers and right/middle clicks on web pages are always visible (they do not work in the
+/// background), and so is everything when SkyLight's calls are missing.
+///
 /// All coordinates are global screen points with the origin at the top-left of the main display
 /// (the space used by CGEvent, CGWindowList and the AX API).
 ///
@@ -20,23 +28,29 @@ import ScreenCaptureKit
 ///   screenshot {windowId?, region?}         -> {jpeg, width, height, originX, originY, scale}
 ///                                              (region: [x, y, w, h], a zoom into that part)
 ///   tree {pid?, maxNodes, region?}          -> {text, count, app, pid}  (region: [x, y, w, h])
-///   elementAt {x, y}                        -> {line, app, pid}  (nil when nothing is there)
-///   click {index? | x, y, button, count, modifiers?} -> String  (button: left, right, middle; count 1-3)
-///   move {index? | x, y}                    -> String
-///   drag {x, y, toX, toY, modifiers?}       -> String
-///   type {text, index?}                     -> String
-///   key {combo, repeat?}                    -> String
-///   scroll {dx, dy, x?, y?, modifiers?}     -> String
-///   open {target}                           -> String
-///   activate {pid}                          -> String
+///   elementAt {x, y, windowId?}             -> {line, app, pid}  (nil when nothing is there)
+///   click {index? | x, y, windowId?, button, count, modifiers?, visible?} -> String
+///                                              (button: left, right, middle; count 1-3)
+///   move {index? | x, y, windowId?, visible?} -> String
+///   drag {x, y, toX, toY, modifiers?}       -> String  (always visible)
+///   type {text, index?, visible?}           -> String
+///   key {combo, repeat?, visible?}          -> String
+///   scroll {dx, dy, x?, y?, windowId?, modifiers?, visible?} -> String
+///   open {target, visible?}                 -> String
+///   activate {pid, visible?}                -> String
 ///
 /// modifiers is a combo of modifier keys such as "cmd" or "cmd+shift", held during the action.
+/// windowId is the window a point belongs to (the last screenshot's, when it was of a window):
+/// in the background the events go to it even when other windows cover the point.
 final class ComputerControl: NSObject {
   private let channel: FlutterMethodChannel?
   /// AX and event work runs here, off the main thread; it also guards [cache].
   private let queue = DispatchQueue(label: "minerva.computer")
   /// Elements of the last `tree`, by the index printed next to them.
   private var cache: [Int: AXUIElement] = [:]
+  /// The app the worker works in: the last one it read, clicked, opened or activated. Keys,
+  /// scrolls without a point and ui_tree without a pid go to it while it runs.
+  private var workApp: pid_t?
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "minerva/computer", binaryMessenger: messenger)
@@ -82,6 +96,8 @@ final class ComputerControl: NSObject {
     func num(_ k: String) -> Double? { (args[k] as? NSNumber)?.doubleValue }
     func int(_ k: String) -> Int? { (args[k] as? NSNumber)?.intValue }
     func str(_ k: String) -> String? { args[k] as? String }
+    let visible = args["visible"] as? Bool ?? false
+    let windowId = (args["windowId"] as? NSNumber)?.uint32Value
     switch method {
     case "permissions":
       return permissions()
@@ -99,18 +115,21 @@ final class ComputerControl: NSObject {
       return try tree(pid: int("pid").map { pid_t($0) }, maxNodes: int("maxNodes") ?? 200, region: region)
     case "elementAt":
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("x and y are required") }
-      return try elementAt(CGPoint(x: x, y: y))
+      return try elementAt(CGPoint(x: x, y: y), windowId: windowId)
     case "click":
       let button: CGMouseButton = str("button") == "right" ? .right : str("button") == "middle" ? .center : .left
       let count = max(1, min(3, int("count") ?? 1))
       let flags = try modifiers(str("modifiers"))
-      if let index = int("index") { return try click(index: index, button: button, count: count, flags: flags) }
+      if let index = int("index") {
+        return try click(index: index, button: button, count: count, flags: flags, visible: visible)
+      }
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
-      return try click(at: CGPoint(x: x, y: y), button: button, count: count, flags: flags)
+      return try click(
+        at: CGPoint(x: x, y: y), windowId: windowId, button: button, count: count, flags: flags, visible: visible)
     case "move":
-      if let index = int("index") { return try move(index: index) }
+      if let index = int("index") { return try move(index: index, visible: visible) }
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
-      return try move(to: CGPoint(x: x, y: y))
+      return try move(to: CGPoint(x: x, y: y), windowId: windowId, visible: visible)
     case "drag":
       guard let x = num("x"), let y = num("y"), let toX = num("toX"), let toY = num("toY") else {
         throw ComputerError.badArgs("x, y, toX and toY are required")
@@ -118,20 +137,22 @@ final class ComputerControl: NSObject {
       return try drag(from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), flags: try modifiers(str("modifiers")))
     case "type":
       guard let text = str("text") else { throw ComputerError.badArgs("text is required") }
-      return try type(text, index: int("index"))
+      return try type(text, index: int("index"), visible: visible)
     case "key":
       guard let combo = str("combo") else { throw ComputerError.badArgs("combo is required") }
-      return try key(combo, repeat: max(1, min(50, int("repeat") ?? 1)))
+      return try key(combo, repeat: max(1, min(50, int("repeat") ?? 1)), visible: visible)
     case "scroll":
       var at: CGPoint?
       if let x = num("x"), let y = num("y") { at = CGPoint(x: x, y: y) }
-      return try scroll(dx: int("dx") ?? 0, dy: int("dy") ?? 0, at: at, flags: try modifiers(str("modifiers")))
+      return try scroll(
+        dx: int("dx") ?? 0, dy: int("dy") ?? 0, at: at, windowId: windowId, flags: try modifiers(str("modifiers")),
+        visible: visible)
     case "open":
       guard let target = str("target"), !target.isEmpty else { throw ComputerError.badArgs("target is required") }
-      return try open(target)
+      return try open(target, visible: visible)
     case "activate":
       guard let pid = int("pid") else { throw ComputerError.badArgs("pid is required") }
-      return try activate(pid_t(pid))
+      return try activate(pid_t(pid), visible: visible)
     default:
       throw ComputerError(code: "not_implemented", message: "unknown method \(method)")
     }
@@ -200,9 +221,11 @@ final class ComputerControl: NSObject {
     return out
   }
 
-  /// The app the user is working in: the frontmost one, or, when Minerva itself is in front, the
-  /// owner of the topmost window of another regular app.
+  /// The app to act on: the worker's [workApp] while it runs, else the one the user is working
+  /// in: the frontmost, or, when Minerva itself is in front, the owner of the topmost window of
+  /// another regular app.
   private func targetPid() -> pid_t? {
+    if let t = workApp, let app = NSRunningApplication(processIdentifier: t), !app.isTerminated { return t }
     if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != Self.ownPid {
       return front.processIdentifier
     }
@@ -473,6 +496,7 @@ final class ComputerControl: NSObject {
   func tree(pid: pid_t?, maxNodes: Int, region: CGRect? = nil) throws -> [String: Any] {
     try requireAccessibility()
     guard let pid = pid ?? targetPid() else { throw ComputerError(code: "not_found", message: "No app in front") }
+    if pid != Self.ownPid { workApp = pid }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
     // Chromium and Electron only build their web accessibility tree when asked to.
@@ -505,7 +529,9 @@ final class ComputerControl: NSObject {
     let top = read(window, children: true)
     var view = Self.hasArea(top.frame) ? top.frame : CGRect.infinite
     if let region = region { view = view.intersection(region) }
-    var lines = ["\(name) window \"\(Self.clip(top.title))\"" + (region == nil ? "" : ", region only")]
+    // The window's number: `screen window_id` sees it even when other windows cover it.
+    let number = SkyLight.windowNumber(window).map { " (window \($0))" } ?? ""
+    var lines = ["\(name) window \"\(Self.clip(top.title))\"\(number)" + (region == nil ? "" : ", region only")]
     var elements: [Int: AXUIElement] = [:]
     var count = 0
     var visited = 0
@@ -569,9 +595,11 @@ final class ComputerControl: NSObject {
     return ["text": lines.joined(separator: "\n"), "count": count, "app": name, "pid": Int(pid)]
   }
 
-  func elementAt(_ p: CGPoint) throws -> [String: Any]? {
+  func elementAt(_ p: CGPoint, windowId: CGWindowID? = nil) throws -> [String: Any]? {
     try requireAccessibility()
-    guard let found = element(at: p) else { return nil }
+    // A window's own element there, even when another window covers the point.
+    let owner = windowId.flatMap { Self.window($0) }?.pid
+    guard let found = owner.flatMap({ element(at: p, in: $0) }) ?? element(at: p) else { return nil }
     let (hit, pid) = found
     return ["line": Self.describe(read(hit)), "app": appName(pid), "pid": Int(pid)]
   }
@@ -595,6 +623,15 @@ final class ComputerControl: NSObject {
       AXUIElementGetPid(hit, &pid)
       if pid == Self.ownPid { return nil }
     }
+    return (hit, pid)
+  }
+
+  /// The element of [pid] at [p], whatever other app's window covers it there.
+  private func element(at p: CGPoint, in pid: pid_t) -> (AXUIElement, pid_t)? {
+    var el: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(p.x), Float(p.y), &el) == .success,
+      let hit = el
+    else { return nil }
     return (hit, pid)
   }
 
@@ -624,8 +661,11 @@ final class ComputerControl: NSObject {
   /// Where a click on [el] lands: a few points off the middle of the part of it that shows (its
   /// frame cut to the scroll areas, web areas and window around it; nil when it is out of sight
   /// even after AXScrollToVisible), whether it sits in a web page, and its ancestors, nearest
-  /// first. Its window is raised when another window of the app is in front of it.
-  private func aim(_ el: AXUIElement) throws -> (point: CGPoint?, web: Bool, ancestors: [AXUIElement]) {
+  /// first. With [raise] (visible input), its window is raised when another window of the app is
+  /// in front of it.
+  private func aim(_ el: AXUIElement, raise: Bool = true) throws
+    -> (point: CGPoint?, web: Bool, ancestors: [AXUIElement])
+  {
     var frame = read(el).frame
     guard Self.hasArea(frame) else {
       throw ComputerError(code: "gone", message: "The element is no longer on screen: call ui_tree again")
@@ -643,7 +683,7 @@ final class ComputerControl: NSObject {
       ancestors.append((current, n))
       if n.role == "AXWindow" {
         var main: CFTypeRef?
-        if AXUIElementCopyAttributeValue(current, kAXMainAttribute as CFString, &main) == .success,
+        if raise, AXUIElementCopyAttributeValue(current, kAXMainAttribute as CFString, &main) == .success,
           (main as? Bool) == false
         {
           AXUIElementPerformAction(current, kAXRaiseAction as CFString)
@@ -672,9 +712,13 @@ final class ComputerControl: NSObject {
   }
 
   /// What a click at [p] would hit instead of [el] (nil when it reaches [el], something inside it,
-  /// or one of its [ancestors], or when the AX API cannot tell).
-  private func covering(_ el: AXUIElement, at p: CGPoint, ancestors: [AXUIElement]) -> AXUIElement? {
-    guard let hit = element(at: p)?.0 else { return nil }
+  /// or one of its [ancestors], or when the AX API cannot tell). With [pid] (background input,
+  /// which goes to that app's window whatever covers it on screen), only that app's own
+  /// elements count.
+  private func covering(_ el: AXUIElement, at p: CGPoint, ancestors: [AXUIElement], in pid: pid_t? = nil)
+    -> AXUIElement?
+  {
+    guard let hit = (pid.map { element(at: p, in: $0) } ?? element(at: p))?.0 else { return nil }
     if ancestors.contains(where: { CFEqual($0, hit) }) { return nil }
     var current = hit
     for _ in 0..<100 {
@@ -700,44 +744,307 @@ final class ComputerControl: NSObject {
 
   private static func hasArea(_ r: CGRect) -> Bool { !r.isNull && r.width > 0 && r.height > 0 }
 
+  // MARK: - Background input (design §3.5 "Background input")
+
+  /// An app window that background input goes to: its owner, WindowServer number and frame
+  /// (screen points, top-left origin).
+  struct Win {
+    let pid: pid_t
+    let id: CGWindowID
+    let frame: CGRect
+  }
+
+  private static func win(_ w: [String: Any]) -> Win? {
+    guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+      let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+      let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+      let frame = CGRect(dictionaryRepresentation: bounds)
+    else { return nil }
+    return Win(pid: pid, id: id, frame: frame)
+  }
+
+  /// Window [id], when it still exists and is not Minerva's.
+  static func window(_ id: CGWindowID) -> Win? {
+    guard let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
+      let w = info.first.flatMap(win), w.pid != ownPid
+    else { return nil }
+    return w
+  }
+
+  /// The topmost window at [p] that is not Minerva's, when it is an app's normal window (not the
+  /// Dock, the menu bar, a menu or a popup: those are left to visible input).
+  private static func window(at p: CGPoint) -> Win? {
+    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]]
+    else { return nil }
+    for w in info {
+      guard let found = win(w), found.pid != ownPid, found.frame.contains(p) else { continue }
+      if let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha < 0.05 { continue }
+      return (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 ? found : nil
+    }
+    return nil
+  }
+
+  /// The frontmost normal window of [pid].
+  private static func frontWindow(of pid: pid_t) -> Win? {
+    guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]]
+    else { return nil }
+    for w in info where (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
+      if let found = win(w), found.pid == pid, found.frame.width >= 50, found.frame.height >= 50 { return found }
+    }
+    return nil
+  }
+
+  /// The window an element of the last tree is in (its AXWindow ancestor), else its app's
+  /// focused window, else its frontmost one.
+  private func window(of el: AXUIElement?, ancestors: [AXUIElement] = [], pid: pid_t) -> Win? {
+    var candidates = ancestors.filter { read($0).role == "AXWindow" }
+    if let el = el, ancestors.isEmpty {
+      var current = el
+      for _ in 0..<100 {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &v) == .success, let v = v,
+          CFGetTypeID(v) == AXUIElementGetTypeID()
+        else { break }
+        current = v as! AXUIElement
+        if read(current).role == "AXWindow" {
+          candidates.append(current)
+          break
+        }
+      }
+    }
+    var focused: CFTypeRef?
+    if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &focused)
+      == .success, let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID()
+    {
+      candidates.append(f as! AXUIElement)
+    }
+    for c in candidates {
+      if let id = SkyLight.windowNumber(c), let w = Self.window(id), w.pid == pid { return w }
+    }
+    return Self.frontWindow(of: pid)
+  }
+
+  /// Whether input can go in the background at all (SkyLight's calls are there).
+  private static var background: Bool { SkyLight.canPost }
+
+  /// What the user has before a background action: their front app, the app WindowServer sends
+  /// the keyboard to, and its front window.
+  private struct UserFocus {
+    let front: pid_t?
+    let key: pid_t?
+    let window: CGWindowID?
+  }
+
+  /// The front app's pid, as WindowServer has it.
+  private static func frontPid() -> pid_t? {
+    SkyLight.frontPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+  }
+
+  private func userFocus() -> UserFocus {
+    let front = Self.frontPid()
+    let key = SkyLight.keyFocusPid() ?? front
+    return UserFocus(front: front, key: key, window: key.flatMap { Self.frontWindow(of: $0)?.id })
+  }
+
+  /// Runs [body] against window [w] in the background: its app is told the window is key
+  /// without raising it (only when the user is in another app), and afterwards the user gets
+  /// back whatever moved: their front app if the target activated itself, the keyboard if it
+  /// went to the target.
+  private func inBackground<T>(_ w: Win, focus: Bool = true, _ body: () throws -> T) rethrows -> T {
+    let user = userFocus()
+    workApp = w.pid
+    if focus, user.front != w.pid, SkyLight.canFocus {
+      SkyLight.focusWithoutRaise(pid: w.pid, window: w.id)
+      // Lets AppKit update its key window before the events arrive (cua-driver: 50 ms).
+      usleep(50_000)
+    }
+    defer { giveBack(user, from: w) }
+    return try body()
+  }
+
+  /// [watch]: how long to keep watching for the target coming to the front by itself (it does
+  /// so a moment after the input).
+  private func giveBack(_ user: UserFocus, from w: Win, watch: TimeInterval = 0.2) {
+    guard user.front != w.pid else { return }
+    let until = Date().addingTimeInterval(watch)
+    while Date() < until {
+      usleep(50_000)
+      if Self.frontPid() == w.pid { giveBackFront(user.front) }
+    }
+    if let key = user.key, let window = user.window, let now = SkyLight.keyFocusPid(), now != key {
+      SkyLight.giveFocusBack(pid: w.pid, window: w.id, userPid: key, userWindow: window)
+    }
+  }
+
+  /// Brings the user's app [pid] back to the front after the worker's app took it.
+  private func giveBackFront(_ pid: pid_t?) {
+    guard let pid = pid, pid != Self.ownPid, let app = NSRunningApplication(processIdentifier: pid) else { return }
+    app.activate(options: [])
+    AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    usleep(100_000)
+  }
+
+  /// A mouse event for background input: the point it carries on screen and inside [w], the
+  /// target pid (Chromium's filter for synthetic events), the window fields and one gesture id.
+  private static func mouseEvent(
+    _ type: CGEventType, at p: CGPoint, in w: Win, button: CGMouseButton = .left, local: CGPoint? = nil,
+    clickState: Int64 = 0, phase: Int64? = nil, group: Int64, source: CGEventSource?
+  ) throws -> CGEvent {
+    guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
+    else { throw ComputerError(code: "event", message: "Could not create a mouse event") }
+    if let phase = phase { SkyLight.set(e, .mouseNumber, phase) }
+    SkyLight.set(e, .clickState, clickState)
+    SkyLight.set(e, .buttonNumber, Int64(button.rawValue))
+    // NSEventSubtypeTouch, as cua-driver sends.
+    SkyLight.set(e, .subtype, 3)
+    SkyLight.set(e, .targetPid, Int64(w.pid))
+    for f in [SkyLight.Field.windowNumber, .windowUnderPointer, .windowThatCanHandle] { SkyLight.set(e, f, Int64(w.id)) }
+    SkyLight.set(e, .clickGroup, group)
+    SkyLight.setWindowLocation(e, local ?? CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY))
+    e.flags = []
+    e.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+    return e
+  }
+
+  private static func gestureId() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000) }
+
+  /// cua-driver's background click (`click_at_xy_chromium`): a move to the point, a click
+  /// off-screen at (-1,-1) that wakes Chromium's user-activation gate without hitting the page,
+  /// then the real down/up pairs, all posted to [w]'s app. Right and middle clicks: the move and
+  /// one down/up.
+  private func backgroundClick(at p: CGPoint, in w: Win, button: CGMouseButton, count: Int) throws {
+    let src = CGEventSource(stateID: .hidSystemState)
+    let group = Self.gestureId()
+    func send(_ type: CGEventType, at q: CGPoint, local: CGPoint? = nil, state: Int64, phase: Int64?) throws {
+      let e = try Self.mouseEvent(
+        type, at: q, in: w, button: button, local: local, clickState: state, phase: phase, group: group, source: src)
+      SkyLight.post(e, to: w.pid)
+    }
+    try inBackground(w) {
+      GhostCursor.shared.show(at: p, click: true)
+      try send(.mouseMoved, at: p, state: 0, phase: 2)
+      usleep(15_000)
+      guard button == .left else {
+        let (down, up): (CGEventType, CGEventType) =
+          button == .right ? (.rightMouseDown, .rightMouseUp) : (.otherMouseDown, .otherMouseUp)
+        try send(down, at: p, state: 1, phase: nil)
+        usleep(28_000)
+        try send(up, at: p, state: 1, phase: nil)
+        return
+      }
+      let off = CGPoint(x: -1, y: -1)
+      try send(.leftMouseDown, at: off, local: off, state: 1, phase: 1)
+      usleep(1_000)
+      try send(.leftMouseUp, at: off, local: off, state: 1, phase: 2)
+      usleep(100_000)
+      for i in 1...count {
+        try send(.leftMouseDown, at: p, state: Int64(i), phase: 3)
+        usleep(1_000)
+        try send(.leftMouseUp, at: p, state: Int64(i), phase: 3)
+        if i < count { usleep(80_000) }
+      }
+      // The page handles the click before the focus goes back.
+      usleep(60_000)
+    }
+  }
+
+  /// Whether [el] sits in a web page (Chrome, Safari, Electron).
+  private func inWebArea(_ el: AXUIElement) -> Bool {
+    var current = el
+    for _ in 0..<100 {
+      let role = read(current).role
+      if role == "AXWebArea" { return true }
+      if role == "AXWindow" || role == "AXApplication" { return false }
+      var v: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &v) == .success, let v = v,
+        CFGetTypeID(v) == AXUIElementGetTypeID()
+      else { return false }
+      current = v as! AXUIElement
+    }
+    return false
+  }
+
   // MARK: - Mouse
 
-  /// Clicks element [index] of the last tree with a real click inside the part of it that shows,
-  /// after bringing its app and window to the front, as a hand would. Web pages (Chrome, Safari,
-  /// Electron apps) only run their handlers on real mouse events: AXPress there often reports
-  /// success while nothing happens. Only a plain left click on a native button, link, checkbox…
-  /// that something else covers (or that is out of sight) is an AXPress instead.
-  func click(index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
+  /// Clicks element [index] of the last tree with a click inside the part of it that shows.
+  /// Web pages (Chrome, Safari, Electron apps) only run their handlers on real mouse events: AXPress
+  /// there often reports success while nothing happens, so there it is always a click.
+  ///
+  /// In the background the click goes to the element's window wherever it is (covered or not);
+  /// a plain left click on a native button, link, checkbox… is an AXPress. [visible]: its app
+  /// and window come to the front and the real pointer glides there, as a hand would; only a
+  /// native pressable that something covers (or that is out of sight) is an AXPress then.
+  func click(index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = [], visible: Bool = false) throws
+    -> String
+  {
     try requireAccessibility()
     let el = try cached(index)
     let n = read(el)
     var pid: pid_t = 0
     AXUIElementGetPid(el, &pid)
+    // Modifier clicks only reach a page through the real keyboard state.
+    var visible = visible || !flags.isEmpty || !Self.background
+    let aimed = try aim(el, raise: visible)
+    // Chromium turns a synthetic right or middle click into a left one.
+    if button != .left, aimed.web { visible = true }
+    let plain = !aimed.web && button == .left && count == 1 && flags.isEmpty && Self.pressableRoles.contains(n.role)
+    if !visible {
+      if plain {
+        if let p = aimed.point { GhostCursor.shared.show(at: p, click: true) }
+        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+          workApp = pid
+          return "pressed [\(index)] \(Self.describe(n))"
+        }
+      }
+      if let p = aimed.point, let w = window(of: el, ancestors: aimed.ancestors, pid: pid) {
+        let blocker = covering(el, at: p, ancestors: aimed.ancestors, in: pid)
+        try backgroundClick(at: p, in: w, button: button, count: count)
+        let on = blocker.map { "\n\(Self.describe(read($0))) was on top of it there" } ?? ""
+        return "clicked [\(index)] \(Self.describe(n))\(on)"
+      }
+      guard aimed.point != nil else { throw Self.outOfSight(index) }
+      // No window to send it to: a hand on the mouse instead.
+    }
     bringToFront(pid)
-    let aimed = try aim(el)
-    let blocker = aimed.point.flatMap { covering(el, at: $0, ancestors: aimed.ancestors) }
-    if aimed.point == nil || blocker != nil, !aimed.web, button == .left, count == 1, flags.isEmpty,
-      Self.pressableRoles.contains(n.role)
-    {
+    let shown = try aim(el)
+    let blocker = shown.point.flatMap { covering(el, at: $0, ancestors: shown.ancestors) }
+    if shown.point == nil || blocker != nil, plain {
       // Pressed directly, but the pointer still goes there first.
-      if let p = aimed.point { try passingThroughOwnWindows { glide(to: p) } }
+      if let p = shown.point { try passingThroughOwnWindows { glide(to: p) } }
       if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
         return "pressed [\(index)] \(Self.describe(n))"
       }
     }
-    guard let p = aimed.point else { throw Self.outOfSight(index) }
+    guard let p = shown.point else { throw Self.outOfSight(index) }
     try postClick(at: p, button: button, count: count, flags: flags)
     // On a line of its own (labels never hold one), so Dart can pass it on after its own line.
     let on = blocker.map { "\n\(Self.describe(read($0))) was on top of it there" } ?? ""
     return "clicked [\(index)] \(Self.describe(n))\(on)"
   }
 
-  func click(at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
+  /// Clicks the screen point [p]. In the background the click goes to window [windowId] (the
+  /// last screenshot's) when the point is in it, else to the app window on top there.
+  func click(
+    at p: CGPoint, windowId: CGWindowID? = nil, button: CGMouseButton, count: Int, flags: CGEventFlags = [],
+    visible: Bool = false
+  ) throws -> String {
     try requireAccessibility()
+    if !visible, flags.isEmpty, Self.background,
+      let w = windowId.flatMap(Self.window).flatMap({ $0.frame.contains(p) ? $0 : nil }) ?? Self.window(at: p)
+    {
+      let hit = element(at: p, in: w.pid)
+      if button == .left || !(hit.map { inWebArea($0.0) } ?? false) {
+        // A few points off, as a hand lands, but never off the element there.
+        let at = Self.landing(near: p, in: hit.map { read($0.0).frame })
+        try backgroundClick(at: at, in: w, button: button, count: count)
+        return "clicked at (\(Int(p.x)),\(Int(p.y))) in \(appName(w.pid))"
+      }
+    }
     // A click on a background window often only activates it; bring its app to front first.
     let hit = element(at: p)
     if let pid = hit?.1 { bringToFront(pid) }
-    // A few points off, as a hand lands, but never off the element there.
     let frame = hit.map { read($0.0).frame }
     try postClick(at: Self.landing(near: p, in: frame), button: button, count: count, flags: flags)
     return "clicked at (\(Int(p.x)),\(Int(p.y)))"
@@ -770,26 +1077,53 @@ final class ComputerControl: NSObject {
     }
   }
 
-  /// Moves the pointer onto element [index] of the last tree and leaves it there.
-  func move(index: Int) throws -> String {
+  /// Hovers element [index] of the last tree: in the background a pointer move posted to its
+  /// window; [visible]: the real pointer goes there and stays.
+  func move(index: Int, visible: Bool = false) throws -> String {
     try requireAccessibility()
     let el = try cached(index)
     var pid: pid_t = 0
     AXUIElementGetPid(el, &pid)
+    let line = Self.describe(read(el))
+    if !visible, Self.background {
+      let aimed = try aim(el, raise: false)
+      guard let p = aimed.point else { throw Self.outOfSight(index) }
+      if let w = window(of: el, ancestors: aimed.ancestors, pid: pid) {
+        try backgroundMove(to: p, in: w)
+        return "hovered [\(index)] \(line)"
+      }
+    }
     bringToFront(pid)
     let p = try target(el, index)
     try passingThroughOwnWindows { glide(to: p) }
-    return "moved the pointer to [\(index)] \(Self.describe(read(el)))"
+    return "moved the pointer to [\(index)] \(line)"
   }
 
-  /// Moves the pointer there and leaves it (hover: tooltips, menus that open on hover).
-  func move(to p: CGPoint) throws -> String {
+  /// Hovers the screen point [p] (tooltips, menus that open on hover), like [click(at:)].
+  func move(to p: CGPoint, windowId: CGWindowID? = nil, visible: Bool = false) throws -> String {
     try requireAccessibility()
+    if !visible, Self.background,
+      let w = windowId.flatMap(Self.window).flatMap({ $0.frame.contains(p) ? $0 : nil }) ?? Self.window(at: p)
+    {
+      try backgroundMove(to: p, in: w)
+      return "hovered (\(Int(p.x)),\(Int(p.y))) in \(appName(w.pid))"
+    }
     try passingThroughOwnWindows { glide(to: p) }
     return "moved the pointer to (\(Int(p.x)),\(Int(p.y)))"
   }
 
-  /// Presses the left button at [start], glides to [end] with it held, and lets go there.
+  private func backgroundMove(to p: CGPoint, in w: Win) throws {
+    GhostCursor.shared.show(at: p)
+    let e = try Self.mouseEvent(.mouseMoved, at: p, in: w, group: Self.gestureId(), source: CGEventSource(stateID: .hidSystemState))
+    workApp = w.pid
+    // Best effort: Chrome seems to show hover states only while the real pointer is over its
+    // window (it worked live only then), so hover menus may need visible: true.
+    SkyLight.post(e, to: w.pid)
+    e.postToPid(w.pid)
+  }
+
+  /// Presses the left button at [start], glides to [end] with it held, and lets go there. Always
+  /// with the real pointer: Chromium reads the real buttons' state during a drag.
   func drag(from start: CGPoint, to end: CGPoint, flags: CGEventFlags = []) throws -> String {
     try requireAccessibility()
     let src = CGEventSource(stateID: .combinedSessionState)
@@ -799,6 +1133,7 @@ final class ComputerControl: NSObject {
       e.flags = flags
       Self.post(e)
     }
+    if let pid = element(at: start)?.1 { bringToFront(pid) }
     try passingThroughOwnWindows {
       glide(to: start)
       usleep(UInt32.random(in: 30_000...70_000))
@@ -878,8 +1213,29 @@ final class ComputerControl: NSObject {
     return p
   }
 
-  func scroll(dx: Int, dy: Int, at p: CGPoint?, flags: CGEventFlags = []) throws -> String {
+  /// Scrolls by lines (dy > 0 down, dx > 0 right) at [p], or at the middle of the worker's app
+  /// window when nil. In the background the wheel goes to window [windowId] (the last
+  /// screenshot's) or to the app window on top at the point; [visible] or modifiers: the real
+  /// pointer goes there first.
+  func scroll(
+    dx: Int, dy: Int, at p: CGPoint?, windowId: CGWindowID? = nil, flags: CGEventFlags = [], visible: Bool = false
+  ) throws -> String {
     try requireAccessibility()
+    let said = "scrolled dx=\(dx) dy=\(dy)" + (p.map { " at (\(Int($0.x)),\(Int($0.y)))" } ?? "")
+    if !visible, flags.isEmpty, Self.background {
+      let shot = windowId.flatMap(Self.window)
+      var w: Win?
+      if let p = p {
+        w = shot.flatMap { $0.frame.contains(p) ? $0 : nil } ?? Self.window(at: p)
+      } else {
+        w = shot ?? targetPid().flatMap { window(of: nil, pid: $0) }
+      }
+      if let w = w {
+        let at = p ?? CGPoint(x: w.frame.midX, y: w.frame.midY)
+        try backgroundScroll(dx: dx, dy: dy, at: at, in: w)
+        return said + " in \(appName(w.pid))"
+      }
+    }
     let src = CGEventSource(stateID: .combinedSessionState)
     let over = p.map { p in Self.landing(near: p, in: element(at: p).map { read($0.0).frame }) }
     try passingThroughOwnWindows {
@@ -888,12 +1244,7 @@ final class ComputerControl: NSObject {
         usleep(UInt32.random(in: 30_000...60_000))
       }
       try holding(flags) {
-        // dy > 0 scrolls down (content moves up), dx > 0 scrolls right. Send it in small steps so
-        // apps that ignore large deltas still move.
-        let steps = max(abs(dx), abs(dy), 1)
-        let sx = dx == 0 ? 0 : -dx.signum(), sy = dy == 0 ? 0 : -dy.signum()
-        for i in 0..<steps {
-          let wy = Int32(i < abs(dy) ? sy : 0), wx = Int32(i < abs(dx) ? sx : 0)
+        for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
           guard let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0)
           else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
           e.flags = flags
@@ -902,7 +1253,43 @@ final class ComputerControl: NSObject {
         }
       }
     }
-    return "scrolled dx=\(dx) dy=\(dy)" + (p.map { " at (\(Int($0.x)),\(Int($0.y)))" } ?? "")
+    return said
+  }
+
+  /// dy > 0 scrolls down (content moves up), dx > 0 scrolls right, in steps of one line so apps
+  /// that ignore large deltas still move: the (wheel1, wheel2) of each event.
+  private static func wheelSteps(dx: Int, dy: Int) -> [(Int32, Int32)] {
+    let steps = max(abs(dx), abs(dy), 1)
+    let sx = dx == 0 ? 0 : -dx.signum(), sy = dy == 0 ? 0 : -dy.signum()
+    return (0..<steps).map { i in (Int32(i < abs(dy) ? sy : 0), Int32(i < abs(dx) ? sx : 0)) }
+  }
+
+  /// cua-driver's background wheel (`scroll_wheel_at_xy`): a pointer move to prime the hit test,
+  /// then wheel events anchored at [p], posted to [w]'s app.
+  private func backgroundScroll(dx: Int, dy: Int, at p: CGPoint, in w: Win) throws {
+    workApp = w.pid
+    GhostCursor.shared.show(at: p)
+    let group = Self.gestureId()
+    let move = try Self.mouseEvent(.mouseMoved, at: p, in: w, group: group, source: CGEventSource(stateID: .hidSystemState))
+    SkyLight.post(move, to: w.pid)
+    usleep(15_000)
+    let local = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)
+    for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
+      guard
+        let e = CGEvent(
+          scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState), units: .line, wheelCount: 2, wheel1: wy,
+          wheel2: wx, wheel3: 0)
+      else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
+      e.location = p
+      SkyLight.setWindowLocation(e, local)
+      for f in [SkyLight.Field.windowNumber, .windowUnderPointer, .windowThatCanHandle] {
+        SkyLight.set(e, f, Int64(w.id))
+      }
+      SkyLight.set(e, .targetPid, Int64(w.pid))
+      e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+      SkyLight.post(e, to: w.pid)
+      usleep(30_000)
+    }
   }
 
   /// Marks the mouse and key events Minerva posts (eventSourceUserData), so its own window (and
@@ -954,59 +1341,216 @@ final class ComputerControl: NSObject {
   // MARK: - Keyboard
 
   /// Types [text] at the keyboard focus, focusing element [index] of the last tree first (by AX,
-  /// else by clicking it).
-  func type(_ text: String, index: Int? = nil) throws -> String {
+  /// else by clicking it). In the background the text goes to the worker's app (or the
+  /// element's) without its window coming to the front; [visible]: to the front app, as a hand
+  /// on the keyboard.
+  func type(_ text: String, index: Int? = nil, visible: Bool = false) throws -> String {
     try requireAccessibility()
     var prefix = ""
+    var el: AXUIElement?
+    var pid: pid_t = 0
     if let index = index {
-      let el = try cached(index)
-      var pid: pid_t = 0
-      AXUIElementGetPid(el, &pid)
-      bringToFront(pid)
+      el = try cached(index)
+      AXUIElementGetPid(el!, &pid)
+    } else if let t = targetPid() {
+      pid = t
+    }
+    let background = !visible && Self.background && pid > 0 && pid != Self.ownPid
+    let w = background ? window(of: el, pid: pid) : nil
+    try waitForUserToStopTyping()
+    if let w = w { try refuseUserWindow(w) }
+    if let el = el, let index = index {
+      if !background { bringToFront(pid) }
       let ok = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
       var focused: CFTypeRef?
       let isFocused = AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focused) == .success
         && (focused as? Bool ?? false)
-      if !ok || !isFocused { try postClick(at: try target(el, index), button: .left, count: 1, flags: []) }
+      if !ok || !isFocused {
+        if let w = w {
+          let aimed = try aim(el, raise: false)
+          guard let p = aimed.point else { throw Self.outOfSight(index) }
+          try backgroundClick(at: p, in: w, button: .left, count: 1)
+        } else {
+          try postClick(at: try target(el, index), button: .left, count: 1, flags: [])
+        }
+      } else if let w = w, let p = try? aim(el, raise: false).point, w.frame.contains(p) {
+        GhostCursor.shared.show(at: p)
+      }
       usleep(100_000)
       prefix = "focused [\(index)], "
     }
-    let src = CGEventSource(stateID: .combinedSessionState)
-    var chunk: [UniChar] = []
-    func flush() {
-      guard !chunk.isEmpty else { return }
-      for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
-        e?.flags = []
-        chunk.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
-        Self.post(e)
-      }
-      chunk.removeAll()
-      usleep(8_000)
+    let send: (CGEvent) -> Void = { e in
+      if let w = w { SkyLight.post(e, to: w.pid, authenticated: true) } else { Self.post(e) }
     }
-    for ch in text {
-      if ch == "\n" || ch == "\r\n" {
-        flush()
-        try postKey(CGKeyCode(kVK_Return), flags: [])
-        continue
+    let run = {
+      let src = CGEventSource(stateID: w == nil ? .combinedSessionState : .hidSystemState)
+      var chunk: [UniChar] = []
+      func flush() {
+        guard !chunk.isEmpty else { return }
+        for down in [true, false] {
+          guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
+          // No flags: Chrome reads them as held modifiers ("E" would be shift+e for the next key).
+          e.flags = []
+          chunk.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
+          e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+          send(e)
+          usleep(w == nil ? 0 : 5_000)
+        }
+        chunk.removeAll()
+        usleep(8_000)
       }
-      let units = Array(String(ch).utf16)
-      if chunk.count + units.count > 16 { flush() }
-      chunk.append(contentsOf: units)
+      for ch in text {
+        // Return and Tab are real keys: typed as text, Chrome's address bar ignores a newline.
+        let control: Int? = ch == "\n" || ch == "\r\n" || ch == "\r" ? kVK_Return : ch == "\t" ? kVK_Tab : nil
+        if let code = control {
+          flush()
+          for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
+            e.flags = []
+            e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+            send(e)
+            usleep(10_000)
+          }
+          continue
+        }
+        let units = Array(String(ch).utf16)
+        if chunk.count + units.count > 16 { flush() }
+        chunk.append(contentsOf: units)
+      }
+      flush()
     }
-    flush()
+    if let w = w {
+      // AX focus may be enough for the field, not for the app: tell it its window is key.
+      inBackground(w) { run() }
+      ownKeys = Date()
+      return prefix + "typed \(text.count) characters into \(appName(w.pid))"
+    }
+    run()
+    ownKeys = Date()
     return prefix + "typed \(text.count) characters"
   }
 
-  func key(_ combo: String, repeat times: Int = 1) throws -> String {
+  /// Presses a combo [times] times. In the background it goes to the worker's app: a combo with
+  /// cmd that is a menu item's shortcut presses that menu item through AX (background keys never
+  /// reach an app's menus); other keys are posted to the app. [visible]: to the front app.
+  func key(_ combo: String, repeat times: Int = 1, visible: Bool = false) throws -> String {
     try requireAccessibility()
     let (code, flags) = try Self.parse(combo)
     guard let code = code else { throw ComputerError.badArgs("No key in \"\(combo)\"") }
+    let said = times == 1 ? "pressed \(combo)" : "pressed \(combo) \(times) times"
+    try waitForUserToStopTyping()
+    if !visible, Self.background, let pid = targetPid(), pid != Self.ownPid, let w = window(of: nil, pid: pid) {
+      if flags.contains(.maskCommand), let item = menuItem(pid: pid, combo: combo, flags: flags) {
+        let user = userFocus()
+        for i in 0..<times {
+          if i > 0 { usleep(150_000) }
+          AXUIElementPerformAction(item.0, kAXPressAction as CFString)
+        }
+        // Menu commands such as Chrome's New Tab bring the app forward, even a second later.
+        giveBack(user, from: w, watch: 1.2)
+        workApp = pid
+        return said + " (menu \(item.1)) in \(appName(pid))"
+      }
+      try refuseUserWindow(w)
+      inBackground(w) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        for i in 0..<times {
+          if i > 0 { usleep(30_000) }
+          for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+            // The key-up without cmd: an app not in front can drop it and repeat the key (cua-driver).
+            e.flags = down ? flags : flags.subtracting(.maskCommand)
+            e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+            // Without the signature when cmd is held: with it the event skips AppKit's shortcut path.
+            SkyLight.post(e, to: pid, authenticated: !flags.contains(.maskCommand))
+            usleep(10_000)
+          }
+        }
+      }
+      ownKeys = Date()
+      return said + " in \(appName(pid))"
+    }
     for i in 0..<times {
       if i > 0 { usleep(30_000) }
       try postKey(code, flags: flags)
     }
-    return times == 1 ? "pressed \(combo)" : "pressed \(combo) \(times) times"
+    ownKeys = Date()
+    return said
+  }
+
+  /// When Minerva last sent keys, so its own keys are not taken for the user typing.
+  private var ownKeys = Date.distantPast
+
+  /// Waits while the user is typing (a key in the last 1.5 s that was not Minerva's), up to 3 s;
+  /// then refuses, so keys never mix with the user's.
+  private func waitForUserToStopTyping() throws {
+    let deadline = Date().addingTimeInterval(3)
+    while true {
+      let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+      let ours = abs(idle - Date().timeIntervalSince(ownKeys)) < 0.3
+      if idle >= 1.5 || ours { return }
+      if Date() >= deadline {
+        throw ComputerError(code: "busy", message: "The user is typing right now: try again in a few seconds")
+      }
+      usleep(200_000)
+    }
+  }
+
+  /// Background keys go to the app's key window: when the user is in that same app with another
+  /// of its windows in front, they would land in the user's window instead.
+  private func refuseUserWindow(_ w: Win) throws {
+    guard Self.frontPid() == w.pid,
+      let front = Self.frontWindow(of: w.pid), front.id != w.id
+    else { return }
+    throw ComputerError(
+      code: "busy",
+      message: "The user is working in another \(appName(w.pid)) window: wait, or use visible: true")
+  }
+
+  /// The enabled menu item of [pid] whose shortcut is [flags] + the key of [combo], and its
+  /// title.
+  private func menuItem(pid: pid_t, combo: String, flags: CGEventFlags) -> (AXUIElement, String)? {
+    guard let key = combo.split(separator: "+", omittingEmptySubsequences: false).last.map(String.init),
+      key.count == 1 || key.isEmpty
+    else { return nil }
+    let char = (key.isEmpty ? "+" : key).uppercased()
+    // AXMenuItemCmdModifiers: shift 1, option 2, control 4, no command 8.
+    var mods = 0
+    if flags.contains(.maskShift) { mods |= 1 }
+    if flags.contains(.maskAlternate) { mods |= 2 }
+    if flags.contains(.maskControl) { mods |= 4 }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1)
+    var bar: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &bar) == .success, let bar = bar,
+      CFGetTypeID(bar) == AXUIElementGetTypeID()
+    else { return nil }
+    let attrs = [kAXChildrenAttribute, "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", kAXEnabledAttribute, kAXTitleAttribute]
+      as CFArray
+    var seen = 0
+    func find(_ el: AXUIElement, depth: Int) -> (AXUIElement, String)? {
+      var kids: CFTypeRef?
+      guard depth < 6, AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids) == .success,
+        let list = kids as? [AnyObject]
+      else { return nil }
+      for case let child as AXUIElement in list.filter({ CFGetTypeID($0) == AXUIElementGetTypeID() }) {
+        seen += 1
+        if seen > 3000 { return nil }
+        // One round trip for all of an item's attributes (menus such as Bookmarks are long).
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(child, attrs, [], &values) == .success,
+          let v = values as? [AnyObject], v.count == 5
+        else { continue }
+        if (v[1] as? String)?.uppercased() == char, ((v[2] as? NSNumber)?.intValue ?? 0) == mods,
+          v[3] as? Bool ?? false
+        {
+          return (child, v[4] as? String ?? "")
+        }
+        if (v[0] as? [AnyObject])?.isEmpty == false, let hit = find(child, depth: depth + 1) { return hit }
+      }
+      return nil
+    }
+    return find(bar as! AXUIElement, depth: 0)
   }
 
   /// Modifier keys alone ("cmd", "cmd+shift") for a click, drag or scroll; [] when nil or empty.
@@ -1142,30 +1686,68 @@ final class ComputerControl: NSObject {
 
   // MARK: - Apps
 
-  func open(_ target: String) throws -> String {
+  /// Opens an app (name or bundle id), a URL or a file. In the background the app does not come
+  /// to the front (and is sent back if it comes anyway) and becomes the worker's app.
+  func open(_ target: String, visible: Bool = false) throws -> String {
     let ws = NSWorkspace.shared
     let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let url = URL(string: t), let scheme = url.scheme, scheme.count > 1, !t.hasPrefix("/") {
-      guard ws.open(url) else { throw ComputerError(code: "open", message: "Nothing could open \(t)") }
-      return "opened \(t)"
-    }
-    if t.hasPrefix("/") || t.hasPrefix("~") {
+    var url: URL?
+    var app: URL?
+    if let u = URL(string: t), let scheme = u.scheme, scheme.count > 1, !t.hasPrefix("/") {
+      url = u
+    } else if t.hasPrefix("/") || t.hasPrefix("~") {
       let path = (t as NSString).expandingTildeInPath
       guard FileManager.default.fileExists(atPath: path) else {
         throw ComputerError(code: "not_found", message: "No such file: \(path)")
       }
-      if path.hasSuffix(".app") { return try launch(URL(fileURLWithPath: path)) }
-      guard ws.open(URL(fileURLWithPath: path)) else { throw ComputerError(code: "open", message: "Could not open \(path)") }
-      return "opened \(path)"
+      if path.hasSuffix(".app") { app = URL(fileURLWithPath: path) } else { url = URL(fileURLWithPath: path) }
+    } else if let a = ws.urlForApplication(withBundleIdentifier: t) ?? Self.findApp(named: t) {
+      app = a
+    } else if !t.contains(" "), t.contains("."), let u = URL(string: "https://" + t), u.host != nil {
+      // A bare domain such as "elpais.com".
+      url = u
+    } else {
+      throw ComputerError(code: "not_found", message: "No app, URL or file matches \"\(t)\"")
     }
-    if let url = ws.urlForApplication(withBundleIdentifier: t) { return try launch(url) }
-    if let url = Self.findApp(named: t) { return try launch(url) }
-    // A bare domain such as "elpais.com".
-    if !t.contains(" "), t.contains("."), let url = URL(string: "https://" + t), url.host != nil {
-      guard ws.open(url) else { throw ComputerError(code: "open", message: "Nothing could open \(t)") }
-      return "opened https://\(t)"
+    let what = url.map { $0.isFileURL ? $0.path : $0.absoluteString }
+    guard let handler = app ?? url.flatMap({ ws.urlForApplication(toOpen: $0) }) else {
+      throw ComputerError(code: "open", message: "Nothing could open \(what ?? t)")
     }
-    throw ComputerError(code: "not_found", message: "No app, URL or file matches \"\(t)\"")
+    let user = Self.frontPid()
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = visible
+    let done = DispatchSemaphore(value: 0)
+    var failure: Error?
+    var opened: NSRunningApplication?
+    let finish = { (a: NSRunningApplication?, e: Error?) in
+      opened = a
+      failure = e
+      done.signal()
+    }
+    if let url = url {
+      ws.open([url], withApplicationAt: handler, configuration: config, completionHandler: finish)
+    } else {
+      ws.openApplication(at: handler, configuration: config, completionHandler: finish)
+    }
+    var name = opened?.localizedName ?? handler.deletingPathExtension().lastPathComponent
+    if done.wait(timeout: .now() + 15) == .timedOut { return "launching \(name)" }
+    name = opened?.localizedName ?? name
+    if let e = failure {
+      throw ComputerError(code: "open", message: "Could not open \(what ?? name): \(e.localizedDescription)")
+    }
+    let said = what.map { "opened \($0) in \(name)" } ?? "opened \(name)"
+    guard let pid = opened?.processIdentifier, pid != Self.ownPid else { return said }
+    workApp = pid
+    if visible { return said }
+    // Some apps (Chrome opening a URL) come to the front anyway: give the user theirs back.
+    for _ in 0..<8 {
+      usleep(100_000)
+      if Self.frontPid() == pid, user != pid {
+        giveBackFront(user)
+        break
+      }
+    }
+    return said + " in the background"
   }
 
   private static func findApp(named name: String) -> URL? {
@@ -1188,33 +1770,22 @@ final class ComputerControl: NSObject {
     return nil
   }
 
-  private func launch(_ url: URL) throws -> String {
-    let config = NSWorkspace.OpenConfiguration()
-    config.activates = true
-    let done = DispatchSemaphore(value: 0)
-    var failure: Error?
-    var name = url.deletingPathExtension().lastPathComponent
-    NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
-      failure = error
-      if let n = app?.localizedName { name = n }
-      done.signal()
-    }
-    if done.wait(timeout: .now() + 15) == .timedOut { return "launching \(name)" }
-    if let e = failure { throw ComputerError(code: "open", message: "Could not open \(name): \(e.localizedDescription)") }
-    return "opened \(name)"
-  }
-
-  func activate(_ pid: pid_t) throws -> String {
+  /// Makes [pid] the worker's app; [visible]: also brings it to the front.
+  func activate(_ pid: pid_t, visible: Bool = false) throws -> String {
     guard NSRunningApplication(processIdentifier: pid) != nil else {
       throw ComputerError(code: "not_found", message: "No running app with pid \(pid)")
     }
-    bringToFront(pid)
-    return "activated \(appName(pid))"
+    if pid != Self.ownPid { workApp = pid }
+    if visible || !Self.background {
+      bringToFront(pid)
+      return "activated \(appName(pid))"
+    }
+    return "working in \(appName(pid)) in the background"
   }
 
   /// Makes [pid] the frontmost app (no-op when it already is, or when it is Minerva itself).
   private func bringToFront(_ pid: pid_t) {
-    guard pid > 0, pid != Self.ownPid, NSWorkspace.shared.frontmostApplication?.processIdentifier != pid,
+    guard pid > 0, pid != Self.ownPid, Self.frontPid() != pid,
       let app = NSRunningApplication(processIdentifier: pid)
     else { return }
     app.activate(options: [.activateAllWindows])

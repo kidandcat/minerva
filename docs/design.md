@@ -491,8 +491,8 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 | `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). `wait` (seconds, ≤ 30) waits first, for a page or app that is still loading. |
 | `ui_tree` | Compact accessibility tree of the front window (or app `pid`): only what is visible, `[n]` targets for `click`/`type_text` (see "ui_tree is back" below); `region` `[x0, y0, x1, y1]` in pixels of the last `screen` reads one part. |
 | `zoom` | `region` `[x0, y0, x1, y1]` in pixels of the last `screen`, captured again at higher resolution (see "Screenshots only" below). Only to look: x,y stay pixels of the last `screen`. |
-| `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `index` (an `[n]` of the last `ui_tree`) or at pixels of the last `screen`. `click`: `button` left/right/middle, `count` 2/3 double/triple (0: only move the pointer there, a hover), `modifiers` held (`cmd`, `shift+alt`…), `to_x,to_y` drags there (pixels only). `type_text` `index` focuses that field first. `press_key`: a combo, `repeat` times. `scroll`: `direction` up/down/left/right by `amount` lines (default 5). Each takes `screenshot: true` (below). The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside the element under it. |
-| `open`, `activate`, `apps`, `windows` | Apps, URLs and files; `activate` brings a running app to the front by `pid` or app name (or bundle id). |
+| `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `index` (an `[n]` of the last `ui_tree`) or at pixels of the last `screen`. `click`: `button` left/right/middle, `count` 2/3 double/triple (0: only move the pointer there, a hover), `modifiers` held (`cmd`, `shift+alt`…), `to_x,to_y` drags there (pixels only). `type_text` `index` focuses that field first. `press_key`: a combo, `repeat` times. `scroll`: `direction` up/down/left/right by `amount` lines (default 5). Each takes `screenshot: true` (below). They run in the background (the real pointer and the user's front app stay as they are, see "Background input" below); with `visible: true` the pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside the element under it. |
+| `open`, `activate`, `apps`, `windows` | Apps, URLs and files; `open` leaves the user's app in front unless `visible`; `activate` picks a running app to work in by `pid` or app name (or bundle id), and brings it to the front only with `visible`. |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
 | `set_language` | Minerva's language (UI and voice): `system`, `en` or `es` (see 7.1). |
 | `vault_list`, `vault_request`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
@@ -525,8 +525,8 @@ for it. Now:
   `windows`, `click`, `type_text`, `press_key`, `scroll`, `open`, `activate`) and `PhoneTools` (9
   `phone_*`) (`computerTools` given to `Workers` by `Assistant`), of the host tools only
   `Workers.computerHostTools` (`run_command`, `read_file`, `write_file`, `list_dir`, `vault_list`;
-  `_handle` refuses the others too), and `report_progress`: 26 tools, 7,407 bytes. No memories,
-  history, skills, external MCP, routines, webhooks or workers: the list stays on the screens. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`)
+  `_handle` refuses the others too), and `report_progress`: 26 tools, 7,748 bytes (7,407 before `visible`). No memories,
+  history, skills, external MCP, routines, webhooks or workers: the list stays on the screens. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`: a full-display `screen` and visible actions; background ones leave Minerva as it is)
   `beforeComputerTool` shrinks Minerva's window to the orb (`_useMac(true)`, 3.8); results are scrubbed
   of vault values like any worker's.
 - Its prompt (`Workers._computerPrompt`) says: on the Mac read `ui_tree` first and act by index
@@ -558,7 +558,7 @@ cache, `click`/`move`/`type` with `index`):
   tooltip, Chrome's "Unnamed bookmark for https://x" by "x". At most 200 elements, then a note that
   suggests `region`. Fewer than 5 elements adds a hint to use `screen` and pixels. Chromium/Electron
   get `AXManualAccessibility` set so their web tree exists.
-- `click index`: the app and the element's window come to the front, then a real click lands a few
+- `click index` (with `visible: true`; in the background see "Background input" below): the app and the element's window come to the front, then a real click lands a few
   points off the middle of the part of the element that shows (its frame cut to the scroll areas, web
   areas and window around it; one `AXScrollToVisible` when it is out of sight). An AX hit test at that
   point checks what gets the click: when something else covers the element there (a cookie banner, a
@@ -578,6 +578,83 @@ cache, `click`/`move`/`type` with `index`):
 - `ui_tree` does not shrink Minerva to the orb (it reads the app, not the pixels); `targetPid` skips
   Minerva when it is in front. `activate` is its own tool again (by `pid` or app name/bundle id),
   instead of `open`'s `pid`.
+
+**Background input (2026-12-01).** The computer-use worker acts **in the background** by default:
+the real pointer stays where the user has it, the user's front app keeps the front and the keyboard, and
+the target app can stay behind other windows. Every action takes `visible: true` for the old way (app and
+window to the front, the real pointer glides there, Minerva shrinks to the orb). It ports the recipe of
+cua-driver (trycua/cua, MIT, `libs/cua-driver/rust/crates/platform-macos/src/input/`; the research is
+the project note `background-computer-use-2026-12-01.md`) to `macos/Runner/SkyLight.swift` and
+`ComputerControl.swift`'s "Background input" part; no virtual display.
+
+- `SkyLight.swift` looks up private SkyLight symbols at run time (`dlopen` + `dlsym`, nil when a
+  future macOS drops one, then the public `CGEventPostToPid` or the visible path):
+  `SLEventPostToPid` (posts to one pid through `CGSTickleActivityMonitor`, which Chromium takes as
+  real input; the public `CGEventPostToPid` is not enough), `SLEventSetAuthenticationMessage` +
+  `SLSEventAuthenticationMessage messageWithEventRecord:pid:version:` (macOS 14+, without it Chromium
+  drops synthetic keys), `CGEventSetWindowLocation`, `SLEventSetIntegerValueField`, the 248-byte focus
+  record of `SLPSPostEventRecordTo` (byte 0x8A 1 = focus, 2 = defocus, window id at 0x3C; to the PSN of
+  `SLSGetWindowOwner` → `SLSGetConnectionPSN`, else `GetProcessForPID`), `_SLPSGetFrontProcess` and
+  `SLPSGetKeyFocusProcess` (who really is in front and has the keyboard: `NSWorkspace`'s
+  `frontmostApplication` lags behind an app that activates itself), `_AXUIElementGetWindow`.
+- **Clicks** (`backgroundClick`): the target window comes from the element's AXWindow (by index), or
+  from `windowId` (the last `screen window_id`) when it contains the point, else the topmost normal
+  window there (Minerva's own windows skipped). Inside `inBackground`: a focus record to that window
+  (only when its app is not in front; no defocus to the user's app, which made it lose typing),
+  50 ms, then cua-driver's left click: a `mouseMoved` at the point, 15 ms, a primer down/up at (-1,-1),
+  100 ms, then the real down/up pairs (`clickState` 1…count, 80 ms apart), every event stamped with
+  fields 40 (pid), 51/91/92 (window), 58 (gesture id), 7 = 3, 3 (button) and the window-local location,
+  posted with `SLEventPostToPid`. Right/middle: move, down, 28 ms, up. Afterwards `giveBack` watches
+  200 ms: if the target app took the front (`_SLPSGetFrontProcess`) the user's app is activated again,
+  and the key focus record goes back to the user's window. A plain left click on a *native* pressable
+  (not in a web area) is an `AXPress` with no events at all.
+- **Keys** (`type_text`, `press_key`): text in chunks of ≤ 16 UTF-16 units on keycode 0 with the
+  Unicode string (so ñ, é, emoji work in any layout), Return and Tab as real keys; posted to the pid with
+  the auth message, inside the focus window of `inBackground`. `type_text index` focuses the field
+  through AX, else with a background click. **Menu shortcuts**: background keys never reach `NSMenu`,
+  so a `cmd+…` combo first looks for the app's menu item with that key (`AXMenuItemCmdChar` +
+  `AXMenuItemCmdModifiers`, ≤ 3,000 items, one `AXUIElementCopyMultipleAttributeValues` per level) and
+  presses it ("pressed cmd+t (menu New Tab)"); else it goes as keys without the auth message (with it
+  the event skips the path menus listen on). Chrome's New Tab activates Chrome by itself up to ~1 s
+  later, so after a menu press `giveBack` watches 1.2 s.
+- **Keyboard guard**: before typing or a key, if the user pressed a key in the last 1.5 s
+  (`CGEventSource.secondsSinceLastEventType(.hidSystemState, .keyDown)`, minus Minerva's own keys within
+  0.3 s) it waits, up to 3 s, then fails with `busy` ("the user is typing… try again in a few
+  seconds"); also `busy` when the target app is the user's front app but its front window is another
+  one (keys would land in the user's window).
+- **Scroll**: a primer `mouseMoved`, then line wheel events (one per line, both axes) with the
+  location, the window-local location and fields 40/51/91/92, posted to the pid. Without a point:
+  the middle of the work app's window.
+- **Hover** (`click count 0`): a `mouseMoved` posted to the window (SkyLight and public). Best effort:
+  live in Chrome it fired `mouseenter` once and then not again (Chrome seems to track hover only while
+  the real pointer is over its window); hover menus need `visible: true`.
+- **open / activate**: `open` starts apps and opens URLs/files with
+  `NSWorkspace.OpenConfiguration.activates = false` and gives the front back if the app took it within
+  0.8 s; `activate` only makes the app the **work app** (`workApp`, the pid `ui_tree`, keys and a scroll
+  without a point go to while it runs) and says "working in X in the background".
+- `ui_tree`'s first line carries the window number (`Google Chrome window "…" (window 21072)`), so the
+  worker can take `screen window_id` of a covered window and click its pixels (`windowId` goes with
+  pixel clicks, hovers and scrolls).
+- Always **visible**: `visible: true`, drags, modifier clicks (pages read modifiers from the real
+  keyboard state), right/middle clicks on web content (Chromium turns synthetic ones into left clicks),
+  a modifier scroll, and every action when SkyLight's `SLEventPostToPid` is missing. Only these shrink
+  Minerva to the orb (`ComputerTools.needsScreen`).
+- **Ghost cursor** (`macos/Runner/GhostCursor.swift`): a small violet arrow in a click-through panel at
+  screen-saver level shows where a background action lands (glides between points, pulses on clicks,
+  fades 2.5 s after the last one). It is drawn by Minerva; the real pointer never moves.
+- The worker's prompt says: background by default, `screen window_id` for a covered app, `visible: true`
+  only when the user wants to watch or a background action had no effect (check first, so nothing
+  happens twice), `busy` = wait and retry.
+- Live check (2026-12-01, a separate Chrome with its own `--user-data-dir`, a local test page that logs
+  events, TextEdit in front covering it; the user's own Chrome untouched): for every action the real
+  pointer, the front app (TextEdit) and the key focus stayed the same and nothing reached TextEdit.
+  Pixel click on a covered window: trusted `pointerdown`, `mousedown`, `pointerup`, `mouseup`, `click`
+  (~360 ms); click by index ~480 ms; double click `dblclick` detail 2; `type_text` "Hola ñé 😀 Ünïcode"
+  as trusted `keydown`/`input`; omnibox typing + Return navigated; shift+left, backspace trusted;
+  native Reload by `AXPress` 42 ms; scroll 3 lines = 3 wheel events, 120 px; `cmd+t` through the menu
+  (Chrome activated itself, the front went back to TextEdit, maybe a short flash); user typing → `busy`
+  after ~3 s. Seen with the old visible scroll: Chrome reported wheel deltaY −120/−240 for dy = 3
+  (inverted or accelerated); not looked into.
 
 **Screenshots only (2026-11-30), like Anthropic's computer use tool.** The brain uses the Mac the way
 Claude's [computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)

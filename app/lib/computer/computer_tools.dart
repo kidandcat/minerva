@@ -21,6 +21,12 @@ import 'computer.dart';
 /// `screen`), which saves the model the round trip of calling `screen` next; off by default,
 /// since every image costs ~900 tokens and stays in the agent's context until it is compacted.
 ///
+/// Actions go to the target app in the background (design §3.5 "Background input"): the real
+/// pointer stays where the user has it and their app keeps the front and the keyboard, so an app
+/// covered by others is still usable (x,y then come from `screen window_id`). `visible: true`
+/// moves the real pointer and brings the app to the front instead, for a user who wants to watch
+/// or an app that ignored the background input. Drags are always visible.
+///
 /// Every action runs at once; nothing is confirmed by the user (design §3.5).
 class ComputerTools extends ToolProvider {
   ComputerTools({
@@ -48,10 +54,18 @@ class ComputerTools extends ToolProvider {
 
   /// Tools that act on (or look at) the whole screen of the Mac: Minerva's window gets out of
   /// the way first (it shrinks to the orb), so it neither covers the apps nor takes their
-  /// keyboard. `screen` of one window does not need it, nor `zoom` (it looks again at what the
-  /// last `screen` already showed), nor `ui_tree` (it reads the app, not the pixels).
+  /// keyboard. Background actions do not need it (they go to the app's window, not to the
+  /// screen), nor `screen` of one window, nor `zoom` (it looks again at what the last `screen`
+  /// already showed), nor `ui_tree` (it reads the app, not the pixels). Visible ones do, and so do
+  /// those that are visible anyway: drags, right or middle clicks, anything with modifiers.
   static bool needsScreen(String name, Map<String, dynamic> args) => switch (name) {
-        'click' || 'type_text' || 'press_key' || 'scroll' || 'open' || 'activate' => true,
+        'click' => args['visible'] == true ||
+            args['to_x'] != null ||
+            args['to_y'] != null ||
+            _modifiersOf(args) != null ||
+            (args['button'] != null && args['button'] != 'left'),
+        'scroll' => args['visible'] == true || _modifiersOf(args) != null,
+        'type_text' || 'press_key' || 'open' || 'activate' => args['visible'] == true,
         'screen' => args['window_id'] == null,
         _ => false,
       };
@@ -63,6 +77,7 @@ class ComputerTools extends ToolProvider {
   static const _index = {'type': 'integer'};
   static const _px = {'type': 'number'};
   static const _look = {'type': 'boolean'};
+  static const _visible = {'type': 'boolean'};
 
   // Kept short: every byte counts against Antigravity's tool budget (test/mcp/tool_budget_test.dart).
   // Anthropic's separate actions are folded in where it costs no clarity: wait into screen,
@@ -122,7 +137,8 @@ class ComputerTools extends ToolProvider {
       'click',
       'Click element index (from ui_tree; a real click on it) or pixel x,y; count '
           '2/3: double/triple, 0: only move there (hover); modifiers held (cmd, shift+alt…); to_x,to_y: '
-          'drag from x,y there. screenshot: the screen after.',
+          'drag from x,y there. screenshot: the screen after. Actions run in the background (user\'s '
+          'pointer and front app untouched); visible: real pointer, app to front.',
       {
         'type': 'object',
         'properties': {
@@ -138,6 +154,7 @@ class ComputerTools extends ToolProvider {
           'to_x': _px,
           'to_y': _px,
           'screenshot': _look,
+          'visible': _visible,
         },
       },
     ),
@@ -151,6 +168,7 @@ class ComputerTools extends ToolProvider {
           'text': {'type': 'string'},
           'index': _index,
           'screenshot': _look,
+          'visible': _visible,
         },
         'required': ['text'],
       },
@@ -164,13 +182,14 @@ class ComputerTools extends ToolProvider {
           'combo': {'type': 'string'},
           'repeat': {'type': 'integer'},
           'screenshot': _look,
+          'visible': _visible,
         },
         'required': ['combo'],
       },
     ),
     McpTool(
       'scroll',
-      'Scroll amount lines (default 5) over pixel x,y (default: the pointer).',
+      'Scroll amount lines (default 5) over pixel x,y (default: the middle of the app\'s window).',
       {
         'type': 'object',
         'properties': {
@@ -182,28 +201,32 @@ class ComputerTools extends ToolProvider {
           'x': _px,
           'y': _px,
           'screenshot': _look,
+          'visible': _visible,
         },
       },
     ),
     McpTool(
       'open',
-      'Open an app (name or bundle id), a URL (default browser) or a file.',
+      'Open an app (name or bundle id), a URL (default browser) or a file, behind the user\'s app '
+          'unless visible.',
       {
         'type': 'object',
         'properties': {
           'target': {'type': 'string'},
+          'visible': _visible,
         },
         'required': ['target'],
       },
     ),
     McpTool(
       'activate',
-      'Bring a running app to the front: pid (from apps/windows) or app name.',
+      'Work in a running app: pid (from apps/windows) or app name. visible: bring it to the front.',
       {
         'type': 'object',
         'properties': {
           'pid': {'type': 'integer'},
           'app': {'type': 'string'},
+          'visible': _visible,
         },
       },
     ),
@@ -356,17 +379,24 @@ class ComputerTools extends ToolProvider {
   Future<String> _click(Map<String, dynamic> args) async {
     final button = switch (args['button']) { 'right' => 'right', 'middle' => 'middle', _ => 'left' };
     final count = (_int(args['count']) ?? 1).clamp(0, 3);
+    final visible = args['visible'] == true;
     final index = _element(args);
-    if (index != null) return _clickElement(index, button: button, count: count, modifiers: _modifiersOf(args));
+    if (index != null) {
+      return _clickElement(index, button: button, count: count, modifiers: _modifiersOf(args), visible: visible);
+    }
     final p = _point(args, required: true, names: 'index or x,y')!;
+    // A window's screenshot: its pixels go to that window, even when another covers it.
+    final windowId = _shot?.windowId;
     if (count == 0) {
-      await computer.move(p.x, p.y);
-      return 'moved the pointer to image (${p.px},${p.py})${_on(await _hit(p))}';
+      final r = await computer.move(p.x, p.y, windowId: windowId, visible: visible);
+      final how = r.startsWith('hovered') ? 'hovered' : 'moved the pointer to';
+      return '$how image (${p.px},${p.py})${_on(await _hit(p))}';
     }
     final modifiers = _modifiersOf(args);
     // What is under the point names the target in the result, which confirms it.
     final hit = await _hit(p);
-    await computer.click(x: p.x, y: p.y, button: button, count: count, modifiers: modifiers);
+    await computer.click(
+        x: p.x, y: p.y, button: button, count: count, modifiers: modifiers, windowId: windowId, visible: visible);
     final how = [
       ?modifiers,
       if (button != 'left') button,
@@ -375,13 +405,20 @@ class ComputerTools extends ToolProvider {
     return '${[...how, 'clicked'].join('-')} image (${p.px},${p.py})${_on(hit)}';
   }
 
-  Future<String> _clickElement(int index, {required String button, required int count, String? modifiers}) async {
+  Future<String> _clickElement(
+    int index, {
+    required String button,
+    required int count,
+    String? modifiers,
+    bool visible = false,
+  }) async {
     final line = _tree!.line(index);
     if (count == 0) {
-      await computer.moveTo(index);
-      return 'moved the pointer to [$index] $line';
+      final r = await computer.moveTo(index, visible: visible);
+      return '${r.startsWith('hovered') ? 'hovered' : 'moved the pointer to'} [$index] $line';
     }
-    final r = await computer.click(index: index, button: button, count: count, modifiers: modifiers);
+    final r =
+        await computer.click(index: index, button: button, count: count, modifiers: modifiers, visible: visible);
     // Pressed through AX (a native button, link… that a click could not reach): native says so.
     if (r.startsWith('pressed')) return r;
     final how = [
@@ -414,7 +451,7 @@ class ComputerTools extends ToolProvider {
     } on VaultException catch (e) {
       throw _ArgError('error: $e');
     }
-    final r = await computer.type(typed, index: index);
+    final r = await computer.type(typed, index: index, visible: args['visible'] == true);
     // Not even the length of a credential goes back.
     return typed == text ? r : r.replaceFirst(RegExp(r'typed \d+ characters'), 'typed the text with its vault values');
   }
@@ -422,7 +459,7 @@ class ComputerTools extends ToolProvider {
   Future<String> _key(Map<String, dynamic> args) async {
     final combo = (args['combo'] as String?)?.trim() ?? '';
     if (combo.isEmpty) throw const _ArgError('combo is required');
-    return computer.key(combo, repeat: (_int(args['repeat']) ?? 1).clamp(1, 50));
+    return computer.key(combo, repeat: (_int(args['repeat']) ?? 1).clamp(1, 50), visible: args['visible'] == true);
   }
 
   Future<String> _scroll(Map<String, dynamic> args) async {
@@ -435,20 +472,29 @@ class ComputerTools extends ToolProvider {
       _ => throw const _ArgError('direction is up, down, left or right.'),
     };
     final p = _point(args);
-    final r = await computer.scroll(dx: dx, dy: dy, x: p?.x, y: p?.y, modifiers: _modifiersOf(args));
+    final r = await computer.scroll(
+      dx: dx,
+      dy: dy,
+      x: p?.x,
+      y: p?.y,
+      modifiers: _modifiersOf(args),
+      windowId: p == null ? null : _shot?.windowId,
+      visible: args['visible'] == true,
+    );
     return p == null ? r : 'scrolled ${args['direction']} $amount at image (${p.px},${p.py})';
   }
 
   Future<String> _open(Map<String, dynamic> args) async {
     final target = (args['target'] as String?)?.trim() ?? '';
     if (target.isEmpty) throw const _ArgError('target is required (an app, URL or file).');
-    return computer.open(target);
+    return computer.open(target, visible: args['visible'] == true);
   }
 
   /// By pid, or by the name or bundle id of a running app.
   Future<String> _activate(Map<String, dynamic> args) async {
+    final visible = args['visible'] == true;
     final pid = _int(args['pid']);
-    if (pid != null) return computer.activate(pid);
+    if (pid != null) return computer.activate(pid, visible: visible);
     final name = (args['app'] as String?)?.trim().toLowerCase() ?? '';
     if (name.isEmpty) throw const _ArgError('Give pid or app.');
     final apps = await computer.apps();
@@ -458,7 +504,7 @@ class ComputerTools extends ToolProvider {
         apps.where((a) => named(a, (v) => v.contains(name))).firstOrNull;
     final found = _int(app?['pid']);
     if (found == null) throw _ArgError('No running app "${args['app']}": open it instead.');
-    return computer.activate(found);
+    return computer.activate(found, visible: visible);
   }
 
   // Helpers.
@@ -511,7 +557,7 @@ class ComputerTools extends ToolProvider {
   /// The element under a point, best effort: only used to describe the target.
   Future<HitElement?> _hit(({double x, double y, num px, num py}) p) async {
     try {
-      return await computer.elementAt(p.x, p.y);
+      return await computer.elementAt(p.x, p.y, windowId: _shot?.windowId);
     } on PlatformException {
       return null;
     }

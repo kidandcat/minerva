@@ -75,7 +75,13 @@ typedef HitElement = ({String line, String app, int pid});
 /// Dart side of the `minerva/computer` method channel (macos/Runner/ComputerControl.swift).
 ///
 /// Coordinates are global screen points. Errors arrive as [PlatformException] with codes such as
-/// `no_accessibility`, `no_screen`, `bad_index`, `gone`, `bad_args`, `not_found`.
+/// `no_accessibility`, `no_screen`, `bad_index`, `gone`, `bad_args`, `not_found`, `busy` (the user
+/// is typing: try again in a few seconds).
+///
+/// Input goes to the target app in the background by default: the real pointer stays put and the
+/// user's app keeps the front and the keyboard. [visible] moves the real pointer and brings the app
+/// to the front instead (design §3.5 "Background input"). [windowId] (the captured window of a
+/// screenshot) picks the window a screen point belongs to when another one covers it.
 class Computer {
   Computer({MethodChannel? channel}) : _channel = channel ?? const MethodChannel(channelName);
 
@@ -118,9 +124,9 @@ class Computer {
   Future<AxTree> tree({int? pid, int maxNodes = 200, List<double>? region}) async =>
       AxTree.fromMap((await _call<Map>('tree', {'pid': pid, 'maxNodes': maxNodes, 'region': region}))!);
 
-  /// The element under a screen point, or null.
-  Future<HitElement?> elementAt(double x, double y) async {
-    final m = await _call<Map>('elementAt', {'x': x, 'y': y});
+  /// The element under a screen point (in window [windowId] when given), or null.
+  Future<HitElement?> elementAt(double x, double y, {int? windowId}) async {
+    final m = await _call<Map>('elementAt', {'x': x, 'y': y, 'windowId': windowId});
     if (m == null) return null;
     return (line: m['line'] as String? ?? '', app: m['app'] as String? ?? '', pid: (m['pid'] as num?)?.toInt() ?? 0);
   }
@@ -135,18 +141,30 @@ class Computer {
     String button = 'left',
     int count = 1,
     String? modifiers,
+    int? windowId,
+    bool visible = false,
   }) async =>
-      await _call<String>('click',
-          {'index': index, 'x': x, 'y': y, 'button': button, 'count': count, 'modifiers': modifiers}) ??
+      await _call<String>('click', {
+        'index': index,
+        'x': x,
+        'y': y,
+        'button': button,
+        'count': count,
+        'modifiers': modifiers,
+        'windowId': windowId,
+        'visible': _flag(visible),
+      }) ??
       '';
 
-  /// Moves the pointer to the screen point [x],[y] and leaves it there.
-  Future<String> move(double x, double y) async => await _call<String>('move', {'x': x, 'y': y}) ?? '';
+  /// Hovers the screen point [x],[y] (the real pointer goes there and stays when [visible]).
+  Future<String> move(double x, double y, {int? windowId, bool visible = false}) async =>
+      await _call<String>('move', {'x': x, 'y': y, 'windowId': windowId, 'visible': _flag(visible)}) ?? '';
 
-  /// Moves the pointer onto element [index] of the last [tree] and leaves it there.
-  Future<String> moveTo(int index) async => await _call<String>('move', {'index': index}) ?? '';
+  /// Hovers element [index] of the last [tree] (the real pointer goes there and stays when [visible]).
+  Future<String> moveTo(int index, {bool visible = false}) async =>
+      await _call<String>('move', {'index': index, 'visible': _flag(visible)}) ?? '';
 
-  /// Drags with the left button from [x],[y] to [toX],[toY], holding [modifiers].
+  /// Drags with the left button from [x],[y] to [toX],[toY], holding [modifiers]. Always visible.
   Future<String> drag({
     required double x,
     required double y,
@@ -158,21 +176,45 @@ class Computer {
 
   /// Types [text] at the keyboard focus (newlines press Return), focusing element [index] of the
   /// last [tree] first.
-  Future<String> type(String text, {int? index}) async =>
-      await _call<String>('type', {'text': text, 'index': index}) ?? '';
+  Future<String> type(String text, {int? index, bool visible = false}) async =>
+      await _call<String>('type', {'text': text, 'index': index, 'visible': _flag(visible)}) ?? '';
 
   /// Presses a key combo such as `cmd+t`, `return`, `cmd+shift+4`, [repeat] times.
-  Future<String> key(String combo, {int repeat = 1}) async =>
-      await _call<String>('key', {'combo': combo, 'repeat': repeat == 1 ? null : repeat}) ?? '';
+  Future<String> key(String combo, {int repeat = 1, bool visible = false}) async =>
+      await _call<String>(
+          'key', {'combo': combo, 'repeat': repeat == 1 ? null : repeat, 'visible': _flag(visible)}) ??
+      '';
 
   /// Scrolls by lines (dy > 0 down, dx > 0 right), at screen point [x],[y] when given, holding
   /// [modifiers].
-  Future<String> scroll({int dx = 0, int dy = 0, double? x, double? y, String? modifiers}) async =>
-      await _call<String>('scroll', {'dx': dx, 'dy': dy, 'x': x, 'y': y, 'modifiers': modifiers}) ?? '';
+  Future<String> scroll({
+    int dx = 0,
+    int dy = 0,
+    double? x,
+    double? y,
+    String? modifiers,
+    int? windowId,
+    bool visible = false,
+  }) async =>
+      await _call<String>('scroll', {
+        'dx': dx,
+        'dy': dy,
+        'x': x,
+        'y': y,
+        'modifiers': modifiers,
+        'windowId': windowId,
+        'visible': _flag(visible),
+      }) ??
+      '';
 
-  /// Opens an app (name or bundle id), a URL or a file path.
-  Future<String> open(String target) async => await _call<String>('open', {'target': target}) ?? '';
+  /// Opens an app (name or bundle id), a URL or a file path; behind the user's app unless [visible].
+  Future<String> open(String target, {bool visible = false}) async =>
+      await _call<String>('open', {'target': target, 'visible': _flag(visible)}) ?? '';
 
-  /// Brings the app [pid] to the front.
-  Future<String> activate(int pid) async => await _call<String>('activate', {'pid': pid}) ?? '';
+  /// Makes [pid] the app the next actions go to; brings it to the front only when [visible].
+  Future<String> activate(int pid, {bool visible = false}) async =>
+      await _call<String>('activate', {'pid': pid, 'visible': _flag(visible)}) ?? '';
+
+  /// Sent only when set, so calls in the default background mode carry no flag.
+  static bool? _flag(bool visible) => visible ? true : null;
 }

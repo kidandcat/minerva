@@ -73,8 +73,11 @@ void main() {
         (tools.tools.firstWhere((t) => t.name == name).inputSchema['properties'] as Map).keys;
     expect(props('click'), containsAll(['index', 'x', 'y', 'button', 'count', 'modifiers', 'to_x', 'to_y']));
     expect(props('type_text'), containsAll(['text', 'index']));
-    expect(props('open'), ['target']);
-    expect(props('activate'), ['pid', 'app']);
+    expect(props('open'), ['target', 'visible']);
+    expect(props('activate'), ['pid', 'app', 'visible']);
+    for (final n in ['click', 'type_text', 'press_key', 'scroll']) {
+      expect(props(n), contains('visible'), reason: n);
+    }
   });
 
   group('ui_tree', () {
@@ -389,6 +392,40 @@ void main() {
     expect(callsOf('activate'), hasLength(3));
   });
 
+  test('background by default; visible: true reaches native for every action', () async {
+    await tools.call('ui_tree', {});
+    await tools.call('click', {'index': 2, 'visible': true});
+    expect(argsOf('click'), {'index': 2, 'button': 'left', 'count': 1, 'visible': true});
+    await tools.call('click', {'index': 5, 'count': 0, 'visible': true});
+    expect(argsOf('move'), {'index': 5, 'visible': true});
+    await tools.call('type_text', {'text': 'x', 'visible': true});
+    expect(argsOf('type'), {'text': 'x', 'visible': true});
+    await tools.call('press_key', {'combo': 'cmd+t', 'visible': true});
+    expect(argsOf('key'), {'combo': 'cmd+t', 'visible': true});
+    await tools.call('scroll', {'direction': 'down', 'visible': true});
+    expect(argsOf('scroll'), {'dx': 0, 'dy': 5, 'visible': true});
+    await tools.call('open', {'target': 'Safari', 'visible': true});
+    expect(argsOf('open'), {'target': 'Safari', 'visible': true});
+    await tools.call('activate', {'app': 'chrome', 'visible': true});
+    expect(argsOf('activate'), {'pid': 9, 'visible': true});
+    // Background is the default: no flag sent.
+    await tools.call('press_key', {'combo': 'tab', 'visible': false});
+    expect(argsOf('key'), {'combo': 'tab'});
+  });
+
+  test('pixels of a window screenshot go to that window, even when it is covered', () async {
+    await tools.call('screen', {'window_id': 77});
+    await tools.call('click', {'x': 10, 'y': 20});
+    expect(argsOf('elementAt'), {'x': 15.0, 'y': 55.0, 'windowId': 77});
+    expect(argsOf('click'), {'x': 15.0, 'y': 55.0, 'button': 'left', 'count': 1, 'windowId': 77});
+    replies['move'] = (_) => 'hovered (15,55) in Safari';
+    final hover = await tools.call('click', {'x': 10, 'y': 20, 'count': 0});
+    expect(argsOf('move'), {'x': 15.0, 'y': 55.0, 'windowId': 77});
+    expect(hover.text, 'hovered image (10,20) on button "Comprar ahora" in Safari');
+    await tools.call('scroll', {'direction': 'down', 'x': 10, 'y': 20});
+    expect(argsOf('scroll'), {'dx': 0, 'dy': 5, 'x': 15.0, 'y': 55.0, 'windowId': 77});
+  });
+
   test('screen of a window passes windowId', () async {
     await tools.call('screen', {'window_id': 77});
     expect(argsOf('screenshot'), {'windowId': 77});
@@ -412,10 +449,18 @@ void main() {
     expect(tools.handles('show'), isFalse);
   });
 
-  test('actions on the screen move Minerva out of the way; reads do not', () {
+  test('visible actions move Minerva out of the way; background ones and reads do not', () {
     for (final n in ['click', 'type_text', 'press_key', 'scroll', 'open', 'activate']) {
-      expect(ComputerTools.needsScreen(n, {}), isTrue, reason: n);
+      expect(ComputerTools.needsScreen(n, {}), isFalse, reason: n);
+      expect(ComputerTools.needsScreen(n, {'visible': true}), isTrue, reason: n);
     }
+    // Visible anyway: drags, modifier clicks and scrolls, right or middle clicks.
+    expect(ComputerTools.needsScreen('click', {'to_x': 1, 'to_y': 2}), isTrue);
+    expect(ComputerTools.needsScreen('click', {'modifiers': 'cmd'}), isTrue);
+    expect(ComputerTools.needsScreen('click', {'modifiers': ' '}), isFalse);
+    expect(ComputerTools.needsScreen('click', {'button': 'right'}), isTrue);
+    expect(ComputerTools.needsScreen('click', {'button': 'left'}), isFalse);
+    expect(ComputerTools.needsScreen('scroll', {'modifiers': 'shift'}), isTrue);
     expect(ComputerTools.needsScreen('screen', {}), isTrue);
     expect(ComputerTools.needsScreen('screen', {'window_id': 7}), isFalse);
     for (final n in ['ui_tree', 'zoom', 'apps', 'windows', 'run_command', 'show']) {
