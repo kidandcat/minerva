@@ -120,7 +120,7 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'click',
-      'Click element index (from ui_tree; buttons and links are pressed directly) or pixel x,y; count '
+      'Click element index (from ui_tree; a real click on it) or pixel x,y; count '
           '2/3: double/triple, 0: only move there (hover); modifiers held (cmd, shift+alt…); to_x,to_y: '
           'drag from x,y there. screenshot: the screen after.',
       {
@@ -382,14 +382,17 @@ class ComputerTools extends ToolProvider {
       return 'moved the pointer to [$index] $line';
     }
     final r = await computer.click(index: index, button: button, count: count, modifiers: modifiers);
-    // Pressed through AX (a plain left click on a button, link, checkbox…): native says so.
+    // Pressed through AX (a native button, link… that a click could not reach): native says so.
     if (r.startsWith('pressed')) return r;
     final how = [
       ?modifiers,
       if (button != 'left') button,
       if (count > 1) const {2: 'double', 3: 'triple'}[count]!,
     ];
-    return '${[...how, 'clicked'].join('-')} [$index] $line';
+    // Native adds a line when something else covered the element there (it got the click).
+    final newline = r.indexOf('\n');
+    final covered = newline < 0 ? '' : ', but ${r.substring(newline + 1)}';
+    return '${[...how, 'clicked'].join('-')} [$index] $line$covered';
   }
 
   Future<String> _drag(Map<String, dynamic> args) async {

@@ -558,10 +558,21 @@ cache, `click`/`move`/`type` with `index`):
   tooltip, Chrome's "Unnamed bookmark for https://x" by "x". At most 200 elements, then a note that
   suggests `region`. Fewer than 5 elements adds a hint to use `screen` and pixels. Chromium/Electron
   get `AXManualAccessibility` set so their web tree exists.
-- `click index`: a plain left click (no modifiers) on a button, link, checkbox, radio, menu item,
-  popup, tab… is an `AXPress` (exact even when something covers it), after the pointer glides there;
-  otherwise (right, double, modifiers, other roles) the app comes to the front and a real click lands
-  inside the element. `count: 0` with `index` hovers over it. A drag stays in pixels. `type_text index`
+- `click index`: the app and the element's window come to the front, then a real click lands a few
+  points off the middle of the part of the element that shows (its frame cut to the scroll areas, web
+  areas and window around it; one `AXScrollToVisible` when it is out of sight). An AX hit test at that
+  point checks what gets the click: when something else covers the element there (a cookie banner, a
+  tour popup), the result says so on a second line (`…, but group "Cookie banner" was on top of it
+  there`). Only a plain left click on a *native* button, link, checkbox, radio, menu item, popup, tab…
+  that is covered or out of sight is an `AXPress` instead (reported as `pressed [n] …`); inside a web
+  area (Chrome, Safari, Electron) it is always a real click. `count: 0` with `index` hovers over it.
+  - Why (2026-12-01, worker 178 in Google Analytics: "the mouse moves, but the clicks do nothing"):
+    before, every plain left click on a pressable role was an `AXPress`. In Chrome it returns success
+    and fires nothing: on a test page it fired no `pointerdown`, `mousedown`, `mouseup` nor even
+    `click`, while the new real click fires all four (`isTrusted`), also on an element that only
+    listens to `mousedown`. Chrome's native Reload button takes the real click too. The CGEvent path
+    itself (`postClick`: glide, 30–70 ms, down/up with `mouseEventClickState`, posted at the HID tap
+    with Minerva's windows ignoring the mouse) was already sound. A drag stays in pixels. `type_text index`
   focuses the field through AX (a click if that fails), then types. An index not in the last tree is
   refused in Dart; one whose element is gone comes back from native as `gone` ("call ui_tree again").
 - `ui_tree` does not shrink Minerva to the orb (it reads the app, not the pixels); `targetPid` skips

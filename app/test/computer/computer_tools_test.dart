@@ -148,6 +148,11 @@ void main() {
       final right = await tools.call('click', {'index': 3, 'button': 'right', 'count': 2, 'modifiers': 'cmd'});
       expect(argsOf('click'), {'index': 3, 'button': 'right', 'count': 2, 'modifiers': 'cmd'});
       expect(right.text, 'cmd-right-double-clicked [3] link "Ayuda"');
+
+      // Something on top of the element got the click: native says what, on a line of its own.
+      replies['click'] = (_) => 'clicked [3] link "Ayuda"\nbutton "Aceptar cookies" was on top of it there';
+      final covered = await tools.call('click', {'index': 3});
+      expect(covered.text, 'clicked [3] link "Ayuda", but button "Aceptar cookies" was on top of it there');
     });
 
     test('count 0 hovers over the element; a drag stays in pixels', () async {

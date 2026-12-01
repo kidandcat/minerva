@@ -7,7 +7,7 @@ import ScreenCaptureKit
 /// Computer use for the computer-use workers: see the screen or zoom into part of it, read the
 /// accessibility tree of a window (ui_tree, `[n]` per element), move the pointer, click, drag,
 /// type, press keys, scroll, open and activate apps. Elements of the last tree are targeted by
-/// index (exact, and buttons are pressed through AX); anything else by screen point. The AX API
+/// index (a real click inside the part that shows); anything else by screen point. The AX API
 /// also names the element under a click (elementAt), so the result can confirm the target.
 ///
 /// All coordinates are global screen points with the origin at the top-left of the main display
@@ -315,7 +315,7 @@ final class ComputerControl: NSObject {
     "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXSlider", "AXMenuItem", "AXDisclosureTriangle",
     "AXIncrementor", "AXColorWell", "AXTab", "AXSwitch", "AXSegmentedControl", "AXDateField",
   ]
-  /// Roles worth pressing with AXPress instead of a synthetic click.
+  /// Roles pressed with AXPress when a real click cannot reach them (covered or out of sight).
   private static let pressableRoles: Set<String> = [
     "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXPopUpButton", "AXMenuButton",
     "AXDisclosureTriangle", "AXTab", "AXSwitch",
@@ -621,41 +621,115 @@ final class ComputerControl: NSObject {
     return el
   }
 
-  /// Where a click on [el] lands: near its center, inside its frame.
-  private func target(_ el: AXUIElement) throws -> CGPoint {
-    let f = read(el).frame
-    guard Self.hasArea(f) else {
+  /// Where a click on [el] lands: a few points off the middle of the part of it that shows (its
+  /// frame cut to the scroll areas, web areas and window around it; nil when it is out of sight
+  /// even after AXScrollToVisible), whether it sits in a web page, and its ancestors, nearest
+  /// first. Its window is raised when another window of the app is in front of it.
+  private func aim(_ el: AXUIElement) throws -> (point: CGPoint?, web: Bool, ancestors: [AXUIElement]) {
+    var frame = read(el).frame
+    guard Self.hasArea(frame) else {
       throw ComputerError(code: "gone", message: "The element is no longer on screen: call ui_tree again")
     }
-    return Self.landing(near: CGPoint(x: f.midX, y: f.midY), in: f)
+    var ancestors: [(AXUIElement, Node)] = []
+    var current = el
+    while ancestors.count < 100 {
+      var v: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &v) == .success, let v = v,
+        CFGetTypeID(v) == AXUIElementGetTypeID()
+      else { break }
+      current = v as! AXUIElement
+      let n = read(current)
+      if n.role == "AXApplication" { break }
+      ancestors.append((current, n))
+      if n.role == "AXWindow" {
+        var main: CFTypeRef?
+        if AXUIElementCopyAttributeValue(current, kAXMainAttribute as CFString, &main) == .success,
+          (main as? Bool) == false
+        {
+          AXUIElementPerformAction(current, kAXRaiseAction as CFString)
+          usleep(150_000)
+        }
+        break
+      }
+    }
+    let web = ancestors.contains { $0.1.role == "AXWebArea" }
+    func shown() -> CGRect {
+      var r = frame
+      for (_, n) in ancestors where Self.viewportRoles.contains(n.role) || n.role == "AXWindow" {
+        if Self.hasArea(n.frame) { r = r.intersection(n.frame) }
+      }
+      return r.isNull || r.width < 1 || r.height < 1 ? .null : r
+    }
+    var seen = shown()
+    if seen.isNull, AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success {
+      usleep(250_000)
+      frame = read(el).frame
+      // The viewports stay where they are; only the element moved.
+      seen = Self.hasArea(frame) ? shown() : .null
+    }
+    let point = seen.isNull ? nil : Self.landing(near: CGPoint(x: seen.midX, y: seen.midY), in: seen)
+    return (point, web, ancestors.map { $0.0 })
+  }
+
+  /// What a click at [p] would hit instead of [el] (nil when it reaches [el], something inside it,
+  /// or one of its [ancestors], or when the AX API cannot tell).
+  private func covering(_ el: AXUIElement, at p: CGPoint, ancestors: [AXUIElement]) -> AXUIElement? {
+    guard let hit = element(at: p)?.0 else { return nil }
+    if ancestors.contains(where: { CFEqual($0, hit) }) { return nil }
+    var current = hit
+    for _ in 0..<100 {
+      if CFEqual(current, el) { return nil }
+      var v: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &v) == .success, let v = v,
+        CFGetTypeID(v) == AXUIElementGetTypeID()
+      else { break }
+      current = v as! AXUIElement
+    }
+    return hit
+  }
+
+  /// [aim]'s point, or an error when the element is out of sight.
+  private func target(_ el: AXUIElement, _ index: Int) throws -> CGPoint {
+    guard let p = try aim(el).point else { throw Self.outOfSight(index) }
+    return p
+  }
+
+  private static func outOfSight(_ index: Int) -> ComputerError {
+    ComputerError(code: "hidden", message: "[\(index)] is out of sight: scroll to it, then call ui_tree again")
   }
 
   private static func hasArea(_ r: CGRect) -> Bool { !r.isNull && r.width > 0 && r.height > 0 }
 
   // MARK: - Mouse
 
-  /// Clicks element [index] of the last tree: a plain left click on a button, link, checkbox… is
-  /// an AXPress (exact, even when something covers it); anything else a real click on it.
+  /// Clicks element [index] of the last tree with a real click inside the part of it that shows,
+  /// after bringing its app and window to the front, as a hand would. Web pages (Chrome, Safari,
+  /// Electron apps) only run their handlers on real mouse events: AXPress there often reports
+  /// success while nothing happens. Only a plain left click on a native button, link, checkbox…
+  /// that something else covers (or that is out of sight) is an AXPress instead.
   func click(index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
     try requireAccessibility()
     let el = try cached(index)
     let n = read(el)
-    if button == .left, count == 1, flags.isEmpty, Self.pressableRoles.contains(n.role) {
-      // Pressed directly, but the pointer still goes there first, as a hand would.
-      if Self.hasArea(n.frame) {
-        let near = Self.landing(near: CGPoint(x: n.frame.midX, y: n.frame.midY), in: n.frame)
-        try passingThroughOwnWindows { glide(to: near) }
-      }
+    var pid: pid_t = 0
+    AXUIElementGetPid(el, &pid)
+    bringToFront(pid)
+    let aimed = try aim(el)
+    let blocker = aimed.point.flatMap { covering(el, at: $0, ancestors: aimed.ancestors) }
+    if aimed.point == nil || blocker != nil, !aimed.web, button == .left, count == 1, flags.isEmpty,
+      Self.pressableRoles.contains(n.role)
+    {
+      // Pressed directly, but the pointer still goes there first.
+      if let p = aimed.point { try passingThroughOwnWindows { glide(to: p) } }
       if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
         return "pressed [\(index)] \(Self.describe(n))"
       }
     }
-    var pid: pid_t = 0
-    AXUIElementGetPid(el, &pid)
-    bringToFront(pid)
-    let p = try target(el)
+    guard let p = aimed.point else { throw Self.outOfSight(index) }
     try postClick(at: p, button: button, count: count, flags: flags)
-    return "clicked [\(index)] \(Self.describe(n))"
+    // On a line of its own (labels never hold one), so Dart can pass it on after its own line.
+    let on = blocker.map { "\n\(Self.describe(read($0))) was on top of it there" } ?? ""
+    return "clicked [\(index)] \(Self.describe(n))\(on)"
   }
 
   func click(at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
@@ -700,7 +774,10 @@ final class ComputerControl: NSObject {
   func move(index: Int) throws -> String {
     try requireAccessibility()
     let el = try cached(index)
-    let p = try target(el)
+    var pid: pid_t = 0
+    AXUIElementGetPid(el, &pid)
+    bringToFront(pid)
+    let p = try target(el, index)
     try passingThroughOwnWindows { glide(to: p) }
     return "moved the pointer to [\(index)] \(Self.describe(read(el)))"
   }
@@ -890,7 +967,7 @@ final class ComputerControl: NSObject {
       var focused: CFTypeRef?
       let isFocused = AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focused) == .success
         && (focused as? Bool ?? false)
-      if !ok || !isFocused { try postClick(at: try target(el), button: .left, count: 1, flags: []) }
+      if !ok || !isFocused { try postClick(at: try target(el, index), button: .left, count: 1, flags: []) }
       usleep(100_000)
       prefix = "focused [\(index)], "
     }
