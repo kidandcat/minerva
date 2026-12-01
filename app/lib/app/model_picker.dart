@@ -45,47 +45,62 @@ String effortName(AppLocalizations l, String effort) =>
     effort;
 
 /// Picks the provider (Claude, Antigravity or Codex), model, effort and speed of the conversation
-/// and, on its second tab, of the workers, each with its ordered backups (the next one takes over
-/// when a provider hits its usage limit). The list comes from the provider's installed agent
-/// (Claude Code's newest model of each family, then the previous ones folded away; Antigravity's
-/// and Codex's as they list them). The third tab shows each provider's status. Above the status
-/// bar on the desktop; on a phone, across the screen.
+/// and, on its next tabs, of the workers and of computer use (the agent that uses the Mac's and
+/// the phone's screens), each with its ordered backups (the next one takes over when a provider
+/// hits its usage limit). The list comes from the provider's installed agent (Claude Code's newest
+/// model of each family, then the previous ones folded away; Antigravity's and Codex's as they
+/// list them). The last tab shows each provider's status. Above the status bar on the desktop; on
+/// a phone, across the screen.
 class ModelPicker extends StatefulWidget {
-  const ModelPicker({super.key, required this.assistant, this.workers = false});
+  const ModelPicker({super.key, required this.assistant, this.role = ModelRole.conversation});
 
   final AssistantSettings assistant;
 
-  /// Opens on the workers' tab.
-  final bool workers;
+  /// The tab it opens on.
+  final ModelRole role;
 
   @override
   State<ModelPicker> createState() => _ModelPickerState();
 }
 
-enum _Tab { conversation, workers, providers }
-
 class _ModelPickerState extends State<ModelPicker> {
-  late _Tab _tab = widget.workers ? _Tab.workers : _Tab.conversation;
+  /// The role whose model the tab picks; null: the providers' tab.
+  late ModelRole? _tab = widget.role;
   bool _showPrevious = false;
   bool _showBackups = false;
   String _query = '';
 
   AssistantSettings get _a => widget.assistant;
 
-  bool get _workers => _tab == _Tab.workers;
+  ModelRole get _role => _tab ?? ModelRole.conversation;
 
-  ModelChoice get _choice => _workers ? _a.workerModel : _a.brainModel;
+  ModelChoice get _choice => switch (_role) {
+        ModelRole.conversation => _a.brainModel,
+        ModelRole.workers => _a.workerModel,
+        ModelRole.computer => _a.computerModel,
+      };
 
-  List<ModelChoice> get _backups => _workers ? _a.workerFallbacks : _a.brainFallbacks;
+  List<ModelChoice> get _backups => switch (_role) {
+        ModelRole.conversation => _a.brainFallbacks,
+        ModelRole.workers => _a.workerFallbacks,
+        ModelRole.computer => _a.computerFallbacks,
+      };
 
-  void _setBackups(List<ModelChoice> b) => _workers ? _a.setWorkerFallbacks(b) : _a.setBrainFallbacks(b);
+  void _setBackups(List<ModelChoice> b) => switch (_role) {
+        ModelRole.conversation => _a.setBrainFallbacks(b),
+        ModelRole.workers => _a.setWorkerFallbacks(b),
+        ModelRole.computer => _a.setComputerFallbacks(b),
+      };
 
-  ModelChoice get _default =>
-      defaultModel(_choice.provider, workers: _workers, catalog: _a.catalogFor(_choice.provider));
+  ModelChoice get _default => defaultModel(_choice.provider, role: _role, catalog: _a.catalogFor(_choice.provider));
 
   bool _narrow(BuildContext context) => MediaQuery.sizeOf(context).width < 600;
 
-  void _set(ModelChoice c) => _workers ? _a.setWorkerModel(c) : _a.setBrainModel(c);
+  void _set(ModelChoice c) => switch (_role) {
+        ModelRole.conversation => _a.setBrainModel(c),
+        ModelRole.workers => _a.setWorkerModel(c),
+        ModelRole.computer => _a.setComputerModel(c),
+      };
 
   void _pick(BrainModel m) => _set(_choice.copyWith(model: m.value));
 
@@ -99,7 +114,7 @@ class _ModelPickerState extends State<ModelPicker> {
       _setBackups([...backups]..[i] = _choice);
       _set(backups[i]);
     } else {
-      final d = defaultModel(p, workers: _workers, catalog: _a.catalogFor(p));
+      final d = defaultModel(p, role: _role, catalog: _a.catalogFor(p));
       _set(d.copyWith(effort: _choice.effort));
     }
     setState(() {
@@ -136,7 +151,7 @@ class _ModelPickerState extends State<ModelPicker> {
           ),
           clipBehavior: Clip.antiAlias,
           child: SizedBox(
-            width: narrow ? double.infinity : 380,
+            width: narrow ? double.infinity : 440,
             child: ListenableBuilder(listenable: _a, builder: (context, _) => _body(context)),
           ),
         ),
@@ -180,21 +195,25 @@ class _ModelPickerState extends State<ModelPicker> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: SegmentedButton<_Tab>(
+          child: SegmentedButton<ModelRole?>(
             showSelectedIcon: false,
             segments: [
-              ButtonSegment(value: _Tab.conversation, label: Text(l.modelConversation)),
-              ButtonSegment(value: _Tab.workers, label: Text(l.modelWorkers)),
-              ButtonSegment(value: _Tab.providers, label: Text(l.modelProviders)),
+              ButtonSegment(value: ModelRole.conversation, label: _tabLabel(l.modelConversation)),
+              ButtonSegment(value: ModelRole.workers, label: _tabLabel(l.modelWorkers)),
+              ButtonSegment(value: ModelRole.computer, label: _tabLabel(l.modelComputer)),
+              ButtonSegment(value: null, label: _tabLabel(l.modelProviders)),
             ],
             selected: {_tab},
             onSelectionChanged: (s) => setState(() => _tab = s.first),
           ),
         ),
-        if (_tab == _Tab.providers) ..._providers(context) else ..._modelTab(context),
+        if (_tab == null) ..._providers(context) else ..._modelTab(context),
       ],
     );
   }
+
+  /// Four tabs share a phone's width: a long name is cut rather than overflowing.
+  Widget _tabLabel(String text) => Text(text, maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis);
 
   /// The conversation's or the workers' choice: provider, model, effort and speed, and backups.
   List<Widget> _modelTab(BuildContext context) {
@@ -274,7 +293,7 @@ class _ModelPickerState extends State<ModelPicker> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!_workers && _a.activeBrainModel.provider != provider)
+              if (_role == ModelRole.conversation && _a.activeBrainModel.provider != provider)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                   child: Text(l.modelOnBackup(provider.label, _modelName(_a.activeBrainModel)),
@@ -284,7 +303,12 @@ class _ModelPickerState extends State<ModelPicker> {
               ..._backupList(context),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-                child: Text(_workers ? l.modelWorkersNote : '${l.modelConversationNote} ${l.modelProviderNote}',
+                child: Text(
+                    switch (_role) {
+                      ModelRole.conversation => '${l.modelConversationNote} ${l.modelProviderNote}',
+                      ModelRole.workers => l.modelWorkersNote,
+                      ModelRole.computer => l.modelComputerNote,
+                    },
                     style: theme.textTheme.bodySmall?.copyWith(color: Colors.white38)),
               ),
             ],
@@ -309,12 +333,14 @@ class _ModelPickerState extends State<ModelPicker> {
   List<Widget> _providers(BuildContext context) {
     final l = AppLocalizations.of(context);
     final unavailable = _a.unavailableProviders;
-    final workersOn = fallbackChain(_a.workerModel, _a.workerFallbacks)
+    BrainProvider? on(ModelChoice choice, List<ModelChoice> backups) => fallbackChain(choice, backups)
         .where((c) => !unavailable.contains(c.provider) && _a.providerOut(c.provider) == null)
         .firstOrNull
         ?.provider;
+    final workersOn = on(_a.workerModel, _a.workerFallbacks);
+    final computerOn = on(_a.computerModel, _a.computerFallbacks);
     return [
-      for (final p in BrainProvider.values) _providerTile(context, p, workersOn),
+      for (final p in BrainProvider.values) _providerTile(context, p, workersOn, computerOn),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
         child: Text(l.providersNote, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white38)),
@@ -322,7 +348,7 @@ class _ModelPickerState extends State<ModelPicker> {
     ];
   }
 
-  Widget _providerTile(BuildContext context, BrainProvider p, BrainProvider? workersOn) {
+  Widget _providerTile(BuildContext context, BrainProvider p, BrainProvider? workersOn, BrainProvider? computerOn) {
     final l = AppLocalizations.of(context);
     final out = _a.providerOut(p);
     final catalog = _a.catalogFor(p);
@@ -336,6 +362,7 @@ class _ModelPickerState extends State<ModelPicker> {
     final uses = [
       if (_a.activeBrainModel.provider == p) l.modelConversation,
       if (workersOn == p) l.modelWorkers,
+      if (computerOn == p) l.modelComputer,
     ];
     return ListTile(
       dense: true,
@@ -392,7 +419,7 @@ class _ModelPickerState extends State<ModelPicker> {
               tooltip: l.fallbackAdd,
               itemBuilder: (_) => [for (final p in addable) PopupMenuItem(value: p, child: Text(p.label))],
               onSelected: (p) =>
-                  _setBackups([...backups, defaultModel(p, workers: _workers, catalog: _a.catalogFor(p))]),
+                  _setBackups([...backups, defaultModel(p, role: _role, catalog: _a.catalogFor(p))]),
               child: Padding(
                 padding: const EdgeInsets.all(8),
                 child: Row(

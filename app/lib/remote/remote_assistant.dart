@@ -91,9 +91,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   ModelChoice workerModel = defaultWorkerModel;
   @override
+  ModelChoice computerModel = defaultComputerModel;
+  @override
   List<ModelChoice> brainFallbacks = const [];
   @override
   List<ModelChoice> workerFallbacks = const [];
+  @override
+  List<ModelChoice> computerFallbacks = const [];
   @override
   ModelChoice activeBrainModel = defaultBrainModel;
   Map<BrainProvider, ProviderOut> _out = const {};
@@ -264,6 +268,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     workerModel = ModelChoice.fromJson(m['workers']) ?? workerModel;
     brainFallbacks = fallbacksFromJson(m['brain_fallbacks']) ?? brainFallbacks;
     workerFallbacks = fallbacksFromJson(m['worker_fallbacks']) ?? workerFallbacks;
+    // A desktop from before there was a computer-use model sends neither.
+    computerModel = ModelChoice.fromJson(m['computer']) ?? computerModel;
+    computerFallbacks = fallbacksFromJson(m['computer_fallbacks']) ?? computerFallbacks;
     // A desktop from before there were backups runs on the conversation's model.
     activeBrainModel = ModelChoice.fromJson(m['active_brain']) ?? brainModel;
     final limits = m['limits'] is Map ? m['limits'] as Map : const {};
@@ -311,6 +318,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   }
 
   @override
+  void setComputerModel(ModelChoice choice) {
+    computerModel = choice;
+    _set({'computer': choice.toJson()});
+  }
+
+  @override
   void setBrainFallbacks(List<ModelChoice> fallbacks) {
     brainFallbacks = fallbacks;
     _set({'brain_fallbacks': [for (final f in fallbacks) f.toJson()]});
@@ -320,6 +333,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void setWorkerFallbacks(List<ModelChoice> fallbacks) {
     workerFallbacks = fallbacks;
     _set({'worker_fallbacks': [for (final f in fallbacks) f.toJson()]});
+  }
+
+  @override
+  void setComputerFallbacks(List<ModelChoice> fallbacks) {
+    computerFallbacks = fallbacks;
+    _set({'computer_fallbacks': [for (final f in fallbacks) f.toJson()]});
   }
 
   @override

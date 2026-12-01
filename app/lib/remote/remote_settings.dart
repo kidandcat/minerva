@@ -53,8 +53,9 @@ class RemoteSettingsPage extends StatelessWidget {
                 const Divider(height: 24, color: Colors.white12),
               ],
               _Section(l.modelTitle),
-              _modelTile(context, l.modelConversation, a.brainModel, workers: false, enabled: on),
-              _modelTile(context, l.modelWorkers, a.workerModel, workers: true, enabled: on),
+              _modelTile(context, l.modelConversation, a.brainModel, role: ModelRole.conversation, enabled: on),
+              _modelTile(context, l.modelWorkers, a.workerModel, role: ModelRole.workers, enabled: on),
+              _modelTile(context, l.modelComputer, a.computerModel, role: ModelRole.computer, enabled: on),
               const Divider(height: 24, color: Colors.white12),
               _menuTile<String>(
                 context,
@@ -73,13 +74,17 @@ class RemoteSettingsPage extends StatelessWidget {
   }
 
   Widget _modelTile(BuildContext context, String title, ModelChoice choice,
-      {required bool workers, required bool enabled}) {
+      {required ModelRole role, required bool enabled}) {
     final l = AppLocalizations.of(context);
     final model = assistant.catalogFor(choice.provider)?.find(choice.model);
     final effort = effortFor(model, choice.effort);
     return ListTile(
       enabled: enabled,
-      leading: Icon(workers ? Icons.engineering_outlined : Icons.memory),
+      leading: Icon(switch (role) {
+        ModelRole.conversation => Icons.memory,
+        ModelRole.workers => Icons.engineering_outlined,
+        ModelRole.computer => Icons.mouse_outlined,
+      }),
       title: Text(title),
       subtitle: Text(
         [
@@ -93,7 +98,7 @@ class RemoteSettingsPage extends StatelessWidget {
       trailing: const Icon(Icons.chevron_right),
       onTap: () => showDialog<void>(
         context: context,
-        builder: (_) => ModelPicker(assistant: assistant, workers: workers),
+        builder: (_) => ModelPicker(assistant: assistant, role: role),
       ),
     );
   }

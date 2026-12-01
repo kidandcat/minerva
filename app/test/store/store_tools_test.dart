@@ -416,10 +416,12 @@ void main() {
     });
   });
 
-  test('a v5 database gains the routine project and level and the worker origin, keeping its rows', () async {
+  test('a v5 database gains the routine project and level and the worker origin and kind, keeping its rows',
+      () async {
     final dir = '${tmp.path}/v5';
     final old = await Store.open(dir);
     old.db.execute('''
+      ALTER TABLE workers DROP COLUMN kind;
       ALTER TABLE routines DROP COLUMN level;
       ALTER TABLE routines DROP COLUMN project;
       ALTER TABLE workers DROP COLUMN origin;
@@ -428,10 +430,10 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 7);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 8);
     final r = s.db.select('SELECT name, project, level FROM routines').single;
     expect((r['name'], r['project'], r['level']), ('Agua', null, null));
-    expect(s.db.select('SELECT origin FROM workers'), isEmpty);
+    expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
     s.close();
   });
 }

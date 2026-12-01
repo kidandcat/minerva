@@ -44,6 +44,7 @@ void main() {
   late Directory tmp;
   late List<McpTool> brain;
   late List<McpTool> worker;
+  late List<McpTool> computer;
 
   setUpAll(() async {
     tmp = Directory.systemTemp.createTempSync('minerva-tool-budget');
@@ -62,7 +63,6 @@ void main() {
     final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {});
     brain = Assistant.brainTools([
       CommandTools(vault: vault),
-      ComputerTools(vault: vault),
       VaultTools(vault),
       McpTools(mcp),
       MemoryTools(store),
@@ -73,7 +73,6 @@ void main() {
       WebhookTools(Webhooks(relay: 'wss://example.com', dir: '${tmp.path}/webhooks', onWebhook: (_) {})),
       TelegramTools(Telegram(token: () => null, chatId: () => null, dir: '${tmp.path}/telegram', onMessage: (_) {})),
       CameraTools(onPhone: () => false, phone: (_) async => null),
-      PhoneTools(phone: () => null),
       VoiceTools(
         speakers: VoiceSpeakers('${tmp.path}/voice_speakers.json', model: 'm'),
         levels: VoiceLevels(get: store.get, set: store.set),
@@ -81,7 +80,12 @@ void main() {
         knownTools: () => const {},
       ),
     ]);
-    worker = [for (final p in hostTools) ...p.tools];
+    worker = [for (final p in hostTools) ...p.tools, Workers.progressTool];
+    // A computer-use worker's: the host tools, the Mac's and the phone's screens, report_progress.
+    computer = [
+      for (final p in [...hostTools, ComputerTools(vault: vault), PhoneTools(phone: () => null)]) ...p.tools,
+      Workers.progressTool,
+    ];
   });
 
   tearDownAll(() => tmp.deleteSync(recursive: true));
@@ -118,12 +122,33 @@ void main() {
     expect([for (final t in worker) if (_size(t) > toolCap) t.name], isEmpty);
   });
 
+  test('and a computer-use worker\'s, with the screens\' tools', () {
+    final total = computer.fold(0, (a, t) => a + _size(t));
+    printOnFailure('computer-use worker: ${computer.length} tools, $total bytes');
+    expect(total, lessThanOrEqualTo(totalCap));
+    expect([for (final t in computer) if (_size(t) > toolCap) t.name], isEmpty);
+    expect(computer.map((t) => t.name), containsAll(['screen', 'click', 'type_text', 'phone_click', 'run_command']));
+  });
+
+  test('the brain has no screen tools: it hands screens to computer_use', () {
+    final names = {for (final t in brain) t.name};
+    expect(names, contains('computer_use'));
+    expect(ToolCatalog.core, contains('computer_use'));
+    for (final t in [...ComputerTools(vault: null).tools, ...PhoneTools(phone: () => null).tools]) {
+      expect(names, isNot(contains(t.name)), reason: t.name);
+    }
+  });
+
   test('what loads upfront stays small', () {
     final deferred = ToolCatalog.deferredOf(brain);
     final catalog = utf8.encode(ToolCatalog.promptSection(brain, DisplayMcpServer.loaderHint)).length;
     final server = DisplayMcpServer(tools: brain, handler: (_, _) => const ToolResult(''), deferred: deferred, loader: true);
     final tools = server.listed.fold(0, (a, t) => a + _size(t));
     printOnFailure('upfront: ${server.listed.length} tools, $tools bytes, catalog $catalog bytes');
+    // ignore: avoid_print
+    print('brain: ${brain.length} tools, ${brain.fold(0, (a, t) => a + _size(t))} bytes; upfront ${server.listed.length} '
+        'tools $tools bytes + catalog $catalog = ${tools + catalog}; worker ${worker.fold(0, (a, t) => a + _size(t))}; '
+        'computer-use worker ${computer.length} tools ${computer.fold(0, (a, t) => a + _size(t))}');
     expect(server.listed.map((t) => t.name), containsAll(['load_tools', 'use_tool', 'show', 'run_command']));
     expect(server.listed.map((t) => t.name), isNot(contains('routine')));
     expect(tools + catalog, lessThanOrEqualTo(upfrontCap));

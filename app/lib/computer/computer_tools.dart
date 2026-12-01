@@ -8,7 +8,8 @@ import 'computer.dart';
 /// Computer use by screenshots and pixels only, like Anthropic's computer use tool: see the
 /// screen (after a wait), zoom into part of it, click (also double, triple, right, middle, with
 /// modifiers, a drag, or just a hover), type, press keys, scroll, open apps and bring them to the
-/// front. There is no accessibility tree for the model (design §3.5).
+/// front. There is no accessibility tree for the model (design §3.5). They are the computer-use
+/// workers' alone (lib/workers/workers.dart), not the conversation brain's.
 ///
 /// Coordinates the model passes (x, y) are pixels of the LAST `screen` image; they are converted
 /// to screen points here, so the model never deals with scale or origin. A `zoom` image is only
@@ -16,7 +17,7 @@ import 'computer.dart';
 ///
 /// Actions take `screenshot: true` to return a fresh screenshot after them (it becomes the last
 /// `screen`), which saves the model the round trip of calling `screen` next; off by default,
-/// since every image costs ~900 tokens and stays in the brain's context until it is compacted.
+/// since every image costs ~900 tokens and stays in the agent's context until it is compacted.
 ///
 /// Every action runs at once; nothing is confirmed by the user (design §3.5).
 class ComputerTools extends ToolProvider {

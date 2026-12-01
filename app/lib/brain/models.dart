@@ -271,6 +271,19 @@ String? effortFor(BrainModel? model, String wanted) {
   return model.efforts.first;
 }
 
+/// What a model setting is for: the conversation (the main brain), the background workers, or
+/// computer use (the workers that see and use the Mac's and the phone's screens). [prefix] is
+/// where its choice and backups are saved in the store.
+enum ModelRole {
+  conversation('brain'),
+  workers('workers'),
+  computer('computer');
+
+  const ModelRole(this.prefix);
+
+  final String prefix;
+}
+
 /// What the conversation and the workers run on unless the user picks otherwise.
 const defaultBrainModel = ModelChoice(model: 'opus', effort: 'low');
 const defaultWorkerModel = ModelChoice(model: 'opus', effort: 'medium');
@@ -284,20 +297,38 @@ const antigravityWorkerModel =
 const codexBrainModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'low');
 const codexWorkerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'medium');
 
-/// The default choice on [provider], for the conversation or the [workers]; when [catalog] no
-/// longer lists its model, the catalog's first one.
-ModelChoice defaultModel(BrainProvider provider, {required bool workers, ModelCatalog? catalog}) {
-  final d = switch (provider) {
-    BrainProvider.claude => workers ? defaultWorkerModel : defaultBrainModel,
-    BrainProvider.antigravity => workers ? antigravityWorkerModel : antigravityBrainModel,
-    BrainProvider.codex => workers ? codexWorkerModel : codexBrainModel,
+/// What computer use runs on unless the user picks otherwise: a fast model at low thinking, as it
+/// takes many short steps (look, click, look again), each with a screenshot. On Antigravity out of
+/// the box, with Claude's as its backup ([defaultComputerFallbacks]).
+const defaultComputerModel =
+    ModelChoice(provider: BrainProvider.antigravity, model: 'gemini-4-hydrogen', effort: 'low');
+const claudeComputerModel = ModelChoice(model: 'sonnet', effort: 'low');
+const codexComputerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-5.6-luna', effort: 'low');
+
+/// Computer use's backups until the user sets its model: a Mac without Antigravity (or with it
+/// out) still has one.
+const defaultComputerFallbacks = [claudeComputerModel];
+
+/// The default choice on [provider] for [role]; when [catalog] no longer lists its model, the
+/// catalog's first one.
+ModelChoice defaultModel(BrainProvider provider, {required ModelRole role, ModelCatalog? catalog}) {
+  final d = switch ((provider, role)) {
+    (BrainProvider.claude, ModelRole.conversation) => defaultBrainModel,
+    (BrainProvider.claude, ModelRole.workers) => defaultWorkerModel,
+    (BrainProvider.claude, ModelRole.computer) => claudeComputerModel,
+    (BrainProvider.antigravity, ModelRole.conversation) => antigravityBrainModel,
+    (BrainProvider.antigravity, ModelRole.workers) => antigravityWorkerModel,
+    (BrainProvider.antigravity, ModelRole.computer) => defaultComputerModel,
+    (BrainProvider.codex, ModelRole.conversation) => codexBrainModel,
+    (BrainProvider.codex, ModelRole.workers) => codexWorkerModel,
+    (BrainProvider.codex, ModelRole.computer) => codexComputerModel,
   };
   if (catalog == null || catalog.all.isEmpty || catalog.find(d.model) != null) return d;
   return d.copyWith(model: catalog.all.first.value);
 }
 
 /// The provider, model, effort and speed one kind of brain session runs with (the conversation,
-/// or the workers), saved in the store under `<prefix>.provider`, `.model`, `.effort` and `.fast`.
+/// the workers or computer use: [ModelRole]), saved in the store under `<prefix>.provider`, `.model`, `.effort` and `.fast`.
 class ModelChoice {
   const ModelChoice({
     this.provider = BrainProvider.claude,

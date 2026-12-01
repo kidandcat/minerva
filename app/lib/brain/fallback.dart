@@ -208,6 +208,20 @@ List<ModelChoice> loadFallbacks(Store store, String prefix) {
   }
 }
 
+/// The computer-use model in [store], else [defaultComputerModel]. Its default is not Claude, and
+/// [ModelChoice.save] leaves Claude out: a saved choice (it always has a model) without a provider
+/// is Claude's.
+ModelChoice loadComputerModel(Store store) =>
+    store.get('computer.model') == null ? defaultComputerModel : ModelChoice.load(store, 'computer', claudeComputerModel);
+
+/// Computer use's backups in [store], else [defaultComputerFallbacks]: none is kept as an empty
+/// list, so removing them all sticks.
+List<ModelChoice> loadComputerFallbacks(Store store) =>
+    store.get('computer.fallbacks') == null ? defaultComputerFallbacks : loadFallbacks(store, 'computer');
+
+void saveComputerFallbacks(Store store, List<ModelChoice> fallbacks) =>
+    store.set('computer.fallbacks', jsonEncode([for (final f in fallbacks) f.toJson()]));
+
 void saveFallbacks(Store store, String prefix, List<ModelChoice> fallbacks) =>
     store.set('$prefix.fallbacks', fallbacks.isEmpty ? null : jsonEncode([for (final f in fallbacks) f.toJson()]));
 

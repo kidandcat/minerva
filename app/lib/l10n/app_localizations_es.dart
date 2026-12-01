@@ -278,6 +278,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get modelWorkers => 'Workers';
 
   @override
+  String get modelComputer => 'Ordenador';
+
+  @override
   String get modelSearch => 'Buscar modelos';
 
   @override
@@ -351,6 +354,10 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get modelWorkersNote =>
       'Se aplica a los workers que empiecen a partir de ahora.';
+
+  @override
+  String get modelComputerNote =>
+      'Uso del ordenador: el agente al que Minerva pasa las tareas en las pantallas del Mac y del móvil (apps, navegador). Lo mejor es un modelo rápido con poco esfuerzo. Se aplica desde su próxima tarea.';
 
   @override
   String get modelProviders => 'Proveedores';

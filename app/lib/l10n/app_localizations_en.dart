@@ -277,6 +277,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelWorkers => 'Workers';
 
   @override
+  String get modelComputer => 'Computer';
+
+  @override
   String get modelSearch => 'Search models';
 
   @override
@@ -348,6 +351,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelWorkersNote => 'Applies to workers started from now on.';
+
+  @override
+  String get modelComputerNote =>
+      'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with low effort works best. Applies from its next task.';
 
   @override
   String get modelProviders => 'Providers';

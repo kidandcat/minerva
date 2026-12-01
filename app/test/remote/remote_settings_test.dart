@@ -229,6 +229,66 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final (locale, tab) in [('es', 'Ordenador'), ('en', 'Computer')]) {
+    testWidgets('the phone sets the computer-use model ($locale)', (tester) async {
+      tester.view.physicalSize = const Size(360, 702);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
+      final settings = _settings()
+        ..['computer'] = defaultComputerModel.toJson()
+        ..['computer_fallbacks'] = [claudeComputerModel.toJson()]
+        ..['catalogs'] = {
+          'claude': _settings()['catalog'],
+          'antigravity': {
+            'provider': 'antigravity',
+            'version': '1.5.20',
+            'models': [
+              {
+                'value': 'gemini-4-hydrogen',
+                'displayName': 'Gemini 4 Hydrogen',
+                'supportsEffort': true,
+                'supportedEffortLevels': ['low', 'medium', 'high'],
+              },
+            ],
+          },
+        }
+        ..['unavailable'] = <String>[];
+      a
+        ..handleMessage({'t': 'hello'})
+        ..handleMessage(settings);
+      expect(a.computerModel, defaultComputerModel);
+      expect(a.computerFallbacks, [claudeComputerModel]);
+
+      await tester.pumpWidget(MaterialApp(
+        locale: Locale(locale),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: RemoteSettingsPage(assistant: a),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(find.text(tab));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(tab));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Gemini 4 Hydrogen'), findsWidgets);
+      await tester.tap(find.text('Claude').first);
+      await tester.pumpAndSettle();
+      expect(a.computerModel.provider, BrainProvider.claude);
+      await tester.tap(find.text('Opus 5.5').last);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(a.computerModel.model, 'opus');
+      // The conversation's and the workers' models stay as they were.
+      expect(a.brainModel.model, 'opus');
+      expect(a.workerModel.model, 'sonnet');
+
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   group('confirming the owner\'s voice on the phone', () {
     RemoteAssistant connected() {
       final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);

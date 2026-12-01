@@ -351,6 +351,10 @@
   },
   "modelConversation": "Conversation",
   "modelWorkers": "Workers",
+  "modelComputer": "Computer",
+  "@modelComputer": {
+    "description": "Tab of the model picker (and settings row) for computer use: the agent that uses the Mac's and the phone's screens."
+  },
   "modelSearch": "Search models",
   "modelDefault": "default",
   "modelPrevious": "Previous models ({count})",
@@ -400,6 +404,7 @@
   "fastExtraUsageDisabled": "extra usage is turned off on your Claude account",
   "modelConversationNote": "The conversation goes on with the new model.",
   "modelWorkersNote": "Applies to workers started from now on.",
+  "modelComputerNote": "Computer use: the agent Minerva hands tasks on the Mac's and the phone's screens to (apps, browser). A fast model with low effort works best. Applies from its next task.",
   "modelProviders": "Providers",
   "@modelProviders": {
     "description": "Model picker tab: the AI providers (Claude, Antigravity, Codex) and their status."

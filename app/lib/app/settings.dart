@@ -9,9 +9,11 @@ import '../l10n/l10n.dart';
 /// to the desktop (see [RemoteProtocol]), which applies them and sends back what it now has. The
 /// language is [languageSetting] on both.
 abstract interface class AssistantSettings implements Listenable {
-  /// The conversation's model (the main brain) and the workers'.
+  /// The conversation's model (the main brain), the workers' and computer use's (the
+  /// computer-use workers, which use the Mac's and the phone's screens).
   ModelChoice get brainModel;
   ModelChoice get workerModel;
+  ModelChoice get computerModel;
 
   /// The models of [provider]'s installed agent (null until it first reported them).
   ModelCatalog? catalogFor(BrainProvider provider);
@@ -24,14 +26,17 @@ abstract interface class AssistantSettings implements Listenable {
 
   void setBrainModel(ModelChoice choice);
   void setWorkerModel(ModelChoice choice);
+  void setComputerModel(ModelChoice choice);
 
-  /// Backups of the conversation's model and the workers', in order: when a provider hits its
+  /// Backups of the conversation's model, the workers' and computer use's, in order: when a provider hits its
   /// usage limit, Minerva goes on with the next one whose provider is not out, and back to the
   /// first once its limit is over (see lib/brain/fallback.dart).
   List<ModelChoice> get brainFallbacks;
   List<ModelChoice> get workerFallbacks;
+  List<ModelChoice> get computerFallbacks;
   void setBrainFallbacks(List<ModelChoice> fallbacks);
   void setWorkerFallbacks(List<ModelChoice> fallbacks);
+  void setComputerFallbacks(List<ModelChoice> fallbacks);
 
   /// What the conversation runs on now: [brainModel], or a backup while its provider is out.
   ModelChoice get activeBrainModel;

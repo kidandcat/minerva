@@ -566,6 +566,12 @@ abstract class AppLocalizations {
   /// **'Workers'**
   String get modelWorkers;
 
+  /// Tab of the model picker (and settings row) for computer use: the agent that uses the Mac's and the phone's screens.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer'**
+  String get modelComputer;
+
   /// No description provided for @modelSearch.
   ///
   /// In en, this message translates to:
@@ -691,6 +697,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Applies to workers started from now on.'**
   String get modelWorkersNote;
+
+  /// No description provided for @modelComputerNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with low effort works best. Applies from its next task.'**
+  String get modelComputerNote;
 
   /// Model picker tab: the AI providers (Claude, Antigravity, Codex) and their status.
   ///

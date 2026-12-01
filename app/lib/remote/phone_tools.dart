@@ -5,7 +5,7 @@ import '../tools/tool_provider.dart';
 import '../vault/vault.dart';
 import 'phone_host.dart';
 
-/// The brain's hands on the phone: the same as the Mac's computer tools, run on the connected
+/// Computer use's hands on the phone: the same as the Mac's computer tools, run on the connected
 /// phone over the link (lib/remote/phone_control.dart there, with its accessibility service).
 ///
 /// They only work while a phone is connected: otherwise they say so at once. x,y are pixels of

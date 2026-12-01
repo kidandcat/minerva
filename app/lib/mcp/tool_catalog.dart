@@ -5,7 +5,7 @@ import 'display_mcp_server.dart';
 /// most turns need are; the brain loads the others when a task needs them (Claude Code's tool
 /// search, or [DisplayMcpServer.loader] for Antigravity) from a one-line catalog in its prompt.
 abstract final class ToolCatalog {
-  /// Loaded upfront: the display, the Mac, files and commands, memory, history and workers.
+  /// Loaded upfront: the display, files and commands, memory, history, workers and computer use.
   static const core = {
     'show',
     'update',
@@ -14,13 +14,6 @@ abstract final class ToolCatalog {
     'snapshot',
     'html',
     'minerva_window',
-    'screen',
-    'zoom',
-    'click',
-    'type_text',
-    'press_key',
-    'scroll',
-    'open',
     'run_command',
     'read_file',
     'write_file',
@@ -30,6 +23,7 @@ abstract final class ToolCatalog {
     'search_history',
     'read_skill',
     'start_worker',
+    'computer_use',
     'message_worker',
     'telegram_send_file',
   };
@@ -40,7 +34,6 @@ abstract final class ToolCatalog {
     (['form'], 'show a form to get several values from the user; then wait for its submission'),
     (['video'], 'play a video file or stream on the display'),
     (['set_language'], 'switch Minerva\'s language for good'),
-    (['apps', 'windows'], 'the running apps, and the on-screen windows (ids for screen)'),
     (['camera'], 'take a photo with the Mac\'s or the phone\'s camera and look at it'),
     (['vault_list'], 'the saved credentials: names and fields, never values'),
     (['vault_request'], 'ask the user for a missing credential with a form on the display'),
@@ -54,20 +47,6 @@ abstract final class ToolCatalog {
     (['list_routines'], 'the routines and reminders, or one\'s run history'),
     (['webhook'], 'webhooks: create, update, rotate, pause, delete'),
     (['webhook_list'], 'the webhooks'),
-    (
-      [
-        'phone_screen',
-        'phone_ui_tree',
-        'phone_apps',
-        'phone_open',
-        'phone_click',
-        'phone_type',
-        'phone_key',
-        'phone_scroll',
-        'phone_swipe',
-      ],
-      'see and use the user\'s phone while they are on the phone app',
-    ),
     (['voice'], 'voice profiles and levels (owner only): list, name, level, merge, delete, level_tools'),
   ];
 

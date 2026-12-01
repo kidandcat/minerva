@@ -11,7 +11,8 @@ import 'dart:convert';
 ///
 /// Levels add up: level 2 may use level 1's tools too. Levels 1 and 2 are the owner's to change
 /// (the voice tool's level_tools); they are kept in the store under [key]. The voice tool is level
-/// 3's alone, whatever the lists say: a speaker could raise their own level with it.
+/// 3's alone, whatever the lists say: a speaker could raise their own level with it. So is
+/// computer use: its agent acts on the owner's Mac and phone, logged in everywhere.
 class VoiceLevels {
   VoiceLevels({required this.get, required this.set});
 
@@ -29,7 +30,7 @@ class VoiceLevels {
   };
 
   /// Tools that never go below level 3.
-  static bool ownerOnly(String tool) => tool == 'voice' || tool.startsWith('voice_');
+  static bool ownerOnly(String tool) => tool == 'voice' || tool.startsWith('voice_') || tool == 'computer_use';
 
   /// Tools that became actions of one tool (2026-11-30), as lists saved before name them. A
   /// routine's own level keeps a level 2 speaker off the owner's routines (see Routines).

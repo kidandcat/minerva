@@ -82,17 +82,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   final ModelStore models;
 
-  /// The conversation's model (the main brain) and the workers', saved in the store.
+  /// The conversation's model (the main brain), the workers' and computer use's, saved in the store.
   @override
   ModelChoice brainModel = defaultBrainModel;
   @override
   ModelChoice workerModel = defaultWorkerModel;
+  @override
+  ModelChoice computerModel = defaultComputerModel;
 
   /// Their backups, in order (see [AssistantSettings.brainFallbacks]).
   @override
   List<ModelChoice> brainFallbacks = const [];
   @override
   List<ModelChoice> workerFallbacks = const [];
+  @override
+  List<ModelChoice> computerFallbacks = defaultComputerFallbacks;
 
   /// The conversation's choices in order: [brainModel] then its backups.
   List<ModelChoice> get brainChain => fallbackChain(brainModel, brainFallbacks);
@@ -253,7 +257,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Store store;
 
   /// Minerva's own tools besides the display (served from our MCP server, not the brain's
-  /// built-ins): commands, computer use, memories, history, skills, workers and routines.
+  /// built-ins): commands, memories, history, skills, workers (computer use among them) and
+  /// routines. The Mac's and the phone's screens are the computer-use workers' alone.
   late final List<ToolProvider> providers;
   late final Workers workers;
   late final Routines routines;
@@ -309,15 +314,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   static const _snapshotTool = McpTool(
     'snapshot',
-    'Image of Minerva\'s own display now, to check a view you showed (layout, fit). For the rest '
-        'of the Mac: screen.',
+    'Image of Minerva\'s own display now, to check a view you showed (layout, fit).',
     {'type': 'object', 'properties': {}},
   );
 
   static const _windowTool = McpTool(
     'minerva_window',
-    'Minerva\'s window. It shrinks to the orb by itself when you act on other apps (show and html '
-        'then pop up as widgets; form and video bring it back). orb: shrink now; full: bring it back.',
+    'Minerva\'s window. It shrinks to the orb by itself while computer use acts on other apps (show '
+        'and html then pop up as widgets; form and video bring it back). orb: shrink now; full: bring it back.',
     {
       'type': 'object',
       'properties': {
@@ -484,6 +488,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       workerModel = ModelChoice.load(store, 'workers', defaultWorkerModel);
       brainFallbacks = loadFallbacks(store, 'brain');
       workerFallbacks = loadFallbacks(store, 'workers');
+      computerModel = loadComputerModel(store);
+      computerFallbacks = loadComputerFallbacks(store);
       limits = ProviderLimits(store: store, onChange: notifyListeners);
       activeBrainModel = limits.pick(brainChain);
       wakeMode = WakeMode.values.where((m) => m.name == store.get('wake_mode')).firstOrNull ?? defaultWakeMode;
@@ -545,6 +551,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           return '${c.provider.label} · ${m?.name ?? c.model}${level == null ? '' : ' ($level)'}';
         },
         catalog: catalogFor,
+        // A computer-use worker's own screens' tools (its last screenshot is its own).
+        computerTools: () => [ComputerTools(vault: vault), PhoneTools(phone: () => phone, vault: vault)],
+        beforeComputerTool: (name, args) async {
+          if (ComputerTools.needsScreen(name, args)) await _useMac(true);
+        },
       )
         ..addListener(notifyListeners)
         ..addListener(() => presence.workers = workers.runningIds);
@@ -584,7 +595,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       }
       providers = [
         CommandTools(vault: vault, protect: _protectedFiles),
-        ComputerTools(vault: vault),
         VaultTools(vault),
         McpTools(externalMcp),
         MemoryTools(store),
@@ -599,7 +609,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           // Time for the phone to ask for the camera permission and focus.
           phone: (args) async => phone?.call(CameraTools.tool.name, args, timeout: const Duration(seconds: 45)),
         ),
-        PhoneTools(phone: () => phone, vault: vault),
         VoiceTools(speakers: _speakers, levels: _levels, owner: _profile, knownTools: () => _toolNames),
       ];
       _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: speechLanguage);
@@ -631,7 +640,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       }
       unawaited(_listModels(BrainProvider.antigravity, AntigravitySession.listModels));
       unawaited(_listModels(BrainProvider.codex, CodexSession.listModels));
-      usage = UsageMonitor(providers: () => {for (final c in [...brainChain, ...workers.chain]) c.provider})
+      usage = UsageMonitor(
+          providers: () => {for (final c in [...brainChain, ...workers.chain, ...workers.computerChain]) c.provider})
         ..addListener(_pushUsage)
         ..start();
       window.onOpenRequested = () => unawaited(_useMac(false));
@@ -1012,7 +1022,26 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
-  void _applyWorkerModel() => workers.chain = fallbackChain(workerModel, workerFallbacks);
+  /// Switches the model, effort or speed of computer-use workers started from now on.
+  @override
+  void setComputerModel(ModelChoice choice) {
+    computerModel = choice;
+    choice.save(store, 'computer');
+    _applyWorkerModel();
+    notifyListeners();
+  }
+
+  @override
+  void setComputerFallbacks(List<ModelChoice> fallbacks) {
+    computerFallbacks = List.unmodifiable(fallbacks);
+    saveComputerFallbacks(store, fallbacks);
+    _applyWorkerModel();
+    notifyListeners();
+  }
+
+  void _applyWorkerModel() => workers
+    ..chain = fallbackChain(workerModel, workerFallbacks)
+    ..computerChain = fallbackChain(computerModel, computerFallbacks);
 
   /// The brain (re)started: keep its model list, and (Claude Code) note whether the account can
   /// use fast mode.
@@ -1209,8 +1238,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     p.pushSettings({
       'brain': brainModel.toJson(),
       'workers': workerModel.toJson(),
+      'computer': computerModel.toJson(),
       'brain_fallbacks': [for (final f in brainFallbacks) f.toJson()],
       'worker_fallbacks': [for (final f in workerFallbacks) f.toJson()],
+      'computer_fallbacks': [for (final f in computerFallbacks) f.toJson()],
       'active_brain': activeBrainModel.toJson(),
       'limits': {
         for (final e in limits.all().entries)
@@ -1243,6 +1274,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (brainBackups != null && !listEquals(brainBackups, brainFallbacks)) setBrainFallbacks(brainBackups);
     final workerBackups = fallbacksFromJson(m['worker_fallbacks']);
     if (workerBackups != null && !listEquals(workerBackups, workerFallbacks)) setWorkerFallbacks(workerBackups);
+    final computer = ModelChoice.fromJson(m['computer']);
+    if (computer != null && computer != computerModel) setComputerModel(computer);
+    final computerBackups = fallbacksFromJson(m['computer_fallbacks']);
+    if (computerBackups != null && !listEquals(computerBackups, computerFallbacks)) {
+      setComputerFallbacks(computerBackups);
+    }
     if (m.containsKey('language')) {
       final code = m['language'] is String ? m['language'] as String : null;
       if (validLanguage(code) != languageSetting.value) unawaited(setLanguage(code));
@@ -1723,13 +1760,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   // ---------------------------------------------------------------- tools
 
   Future<ToolResult> _handleTool(String name, Map<String, dynamic> args) async {
-    if (_thirdPartyTurn && !Untrusted.webhookTools.contains(name) && !_displayTools.contains(name)) {
+    // A message to a computer-use worker is more computer use: the same limits.
+    final guarded = guardedAs(name, args, isComputer: workers.isComputer);
+    if (_thirdPartyTurn && !Untrusted.webhookTools.contains(guarded) && !_displayTools.contains(guarded)) {
       debugPrint('tool $name withheld: the turn was started by a webhook');
-      return ToolResult.error(Untrusted.withheld(name));
+      return ToolResult.error(Untrusted.withheld(guarded));
     }
     var elevated = false;
-    if (!_levels.allows(_turnLevel, name)) {
-      final error = await _elevate(name);
+    if (!_levels.allows(_turnLevel, guarded)) {
+      final error = await _elevate(guarded);
       if (error != null) return ToolResult.error(error);
       elevated = true;
     }
@@ -1739,6 +1778,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (!elevated) return r;
     return ToolResult('[the owner confirmed with their fingerprint: this turn is level 3 now]\n${r.text}',
         png: r.png, jpeg: r.jpeg, isError: r.isError);
+  }
+
+  /// The tool whose limits (webhook turns, voice levels) a call of [name] gets: computer_use for
+  /// message_worker to a computer-use worker ([isComputer]), else [name] itself.
+  @visibleForTesting
+  static String guardedAs(String name, Map<String, dynamic> args, {required bool Function(int id) isComputer}) {
+    final id = (args['id'] as num?)?.toInt();
+    return name == 'message_worker' && id != null && isComputer(id) ? 'computer_use' : name;
   }
 
   /// [name] is beyond what the turn's speaker may do: the owner confirms with their fingerprint
@@ -1779,8 +1826,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     for (final p in providers) {
       if (p.handles(name)) {
         _setActivity(_activityFor(name, strings));
-        if (ComputerTools.needsScreen(name, args)) await _useMac(true);
         final r = await p.call(name, args);
+        // Computer use keeps the screen as it is: its agent works on it now.
         if (name == 'start_worker' && !r.isError) await _toIdle();
         return r;
       }
@@ -1902,6 +1949,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'remember' || 'search_memories' || 'forget_memory' => l.activityRemembering,
         'search_history' => l.activitySearchingHistory,
         'read_skill' || 'save_skill' || 'delete_skill' => l.activityReadingSkill,
+        'computer_use' => l.activityUsingComputer,
         'start_worker' || 'message_worker' => l.activityStartingWorker,
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
         'routine' || 'list_routines' => l.activityScheduling,
@@ -1911,10 +1959,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'run_command' => l.activityRunningCommand,
         'read_file' || 'list_dir' => l.activityReadingFiles,
         'write_file' => l.activityWritingFile,
-        'screen' || 'zoom' => l.activityLookingAtScreen,
-        'apps' || 'windows' || 'phone_ui_tree' || 'phone_apps' => l.activityReadingUi,
-        'phone_screen' => l.activityLookingAtScreen,
-        _ when tool.startsWith('phone_') => l.activityUsingPhone,
         _ => l.activityUsingComputer,
       };
 

@@ -37,9 +37,9 @@ import 'dart:typed_data';
 ///                     confirm_cancel                  give up on the confirm in progress
 ///                     partial {name, json}            streaming tool input (progressive show)
 ///                     cancel_partial
-///                     settings {brain, workers, brain_fallbacks, worker_fallbacks,
-///                               active_brain, limits, catalogs, catalog, unavailable,
-///                               fast_unavailable, language}
+///                     settings {brain, workers, computer, brain_fallbacks, worker_fallbacks,
+///                               computer_fallbacks, active_brain, limits, catalogs, catalog,
+///                               unavailable, fast_unavailable, language}
 ///                                                     the desktop's settings, when they change
 ///                     usage {providers: [{provider, read_at, windows: [{kind, used, resets_at?,
 ///                                         scope?, minutes?}]}]}
@@ -62,9 +62,10 @@ import 'dart:typed_data';
 ///                                                     a credential typed in a vault form; the
 ///                                                     host saves it in its vault, never in the
 ///                                                     brain's conversation
-///                     set {brain?, workers?, brain_fallbacks?, worker_fallbacks?, language?}
+///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
+///                          computer_fallbacks?, language?}
 ///                                                     the user changed settings on the phone
-///                                                     (brain/workers: {model, effort, fast};
+///                                                     (brain/workers/computer: {model, effort, fast};
 ///                                                     language null: follow the OS)
 class RemoteProtocol {
   static const kindMic = 1;

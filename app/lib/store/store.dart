@@ -155,6 +155,14 @@ class Store {
         PRAGMA user_version = 7;
       ''');
     }
+    if (version < 8) {
+      // What kind of worker it is: 'computer' for a computer-use worker (the Mac's and the phone's
+      // screens, on the computer-use model); null: a plain background worker.
+      db.execute('''
+        ALTER TABLE workers ADD COLUMN kind TEXT;
+        PRAGMA user_version = 8;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;

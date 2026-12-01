@@ -148,7 +148,7 @@ void main() {
     expect(c.copyWith(model: 'gemini-pro-orchestrator').resolve(agy),
         (model: 'gemini-pro-orchestrator', effort: null, fast: false));
     expect(c.copyWith(effort: 'low').resolve(null), (model: 'gemini-4-neon-low', effort: null, fast: false));
-    expect(defaultModel(BrainProvider.antigravity, workers: false, catalog: agy).model, 'gemini-4-neon');
+    expect(defaultModel(BrainProvider.antigravity, role: ModelRole.conversation, catalog: agy).model, 'gemini-4-neon');
   });
 
   test('each provider keeps its catalog, and the choice its provider', () {
@@ -205,9 +205,9 @@ void main() {
         (model: 'gpt-6-astra', effort: 'high', fast: true));
     expect(codexBrainModel.copyWith(model: 'gpt-5.5', fast: true).resolve(codex),
         (model: 'gpt-5.5', effort: 'low', fast: false));
-    expect(defaultModel(BrainProvider.codex, workers: true), codexWorkerModel);
+    expect(defaultModel(BrainProvider.codex, role: ModelRole.workers), codexWorkerModel);
     final other = ModelCatalog.codex(version: '1', models: [model('gpt-7')]);
-    expect(defaultModel(BrainProvider.codex, workers: false, catalog: other).model, 'gpt-7');
+    expect(defaultModel(BrainProvider.codex, role: ModelRole.conversation, catalog: other).model, 'gpt-7');
     expect(ModelCatalog.fromJson(jsonDecode(jsonEncode(codex.toJson())))!.find('gpt-6-astra')!.fast, isTrue);
     expect(BrainProvider.parse('codex'), BrainProvider.codex);
   });

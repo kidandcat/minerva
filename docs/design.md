@@ -91,7 +91,8 @@ Checked locally with Claude Code **2.1.302**.
   protocol. Claude Code is one provider; Google Antigravity (§3.1.1) and OpenAI Codex (§3.1.2) are
   the others, all three at the same level.
 - Model: user-selectable in the status bar's model picker, separately for the conversation (default
-  `opus`, effort low) and for the workers (default `opus`, effort medium): model, effort and speed
+  `opus`, effort low), the workers (default `opus`, effort medium) and computer use (default
+  Antigravity `gemini-4-hydrogen`, effort low, see 3.5 "Computer use is a worker"): model, effort and speed
   (fast mode, where the model and the account allow it). The list is never hard-coded: every brain start
   asks Claude Code for its models (the `initialize` control request) and Minerva keeps the answer in its
   store. The newest model of each family is listed first (its alias, such as `opus`, so it follows new
@@ -167,9 +168,10 @@ the user's own `agy`, signed in with their Google account.
   28,000 bytes, and `test/mcp/tool_budget_test.dart` keeps the brain's and a worker's tools under
   28,000 bytes in all and 1,700 per tool (verified with the real agy on 2026-11-30: all 73 load,
   with about 3,000 bytes to spare). A new tool that breaks the cap needs others made shorter. Since
-  §3.1.4 agy's conversation loads only the core tools upfront (about 13,000 bytes with the
-  catalog, capped at 14,000 by the same test); the 28,000 cap still holds for Codex, which gets
-  them all, and for workers.
+  §3.1.4 agy's conversation loads only the core tools upfront (about 11,300 bytes with the
+  catalog since computer use became a worker, capped at 14,000 by the same test); the 28,000 cap
+  still holds for Codex, which gets them all (21,378 bytes, 43 tools, on 2026-12-01), for workers
+  (3,557) and for the computer-use worker (8,452 bytes, 30 tools).
 - API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
   (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
   chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota
@@ -224,9 +226,11 @@ account); Minerva never passes an API key.
 
 ### 3.1.3 Several subscriptions: ordered fallback
 
-Minerva can use all three providers at once, with a fallback list. The conversation and the workers each have a preferred choice
+Minerva can use all three providers at once, with a fallback list. The conversation, the workers and computer use each have a preferred choice
 (provider, model, effort, speed) and an ordered list of **fallbacks**, one per provider (a limit is the
-account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks`.
+account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks` / `computer.fallbacks`
+(computer use: `computer.model`, default Antigravity `gemini-4-hydrogen` low with Claude `sonnet` low
+as its backup; `loadComputerModel`/`loadComputerFallbacks` in `fallback.dart`).
 
 - **Detecting limits** (`lib/brain/fallback.dart`): each adapter reports a failed turn's
   `ProviderLimit` (usage limit, rate limit or quota; or a lost login) in `TurnDone.limit`, from the
@@ -255,9 +259,10 @@ account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks`
   it is relaunched on the next provider with its task, any follow-ups and a note to do it from the
   start. Its stored session id switches to the new provider.
 - **UI**: the model picker has a **Providers** tab (each provider: ready, checking, not installed or
-  signed out, limited until when; what runs on it) and, under the Conversation and Workers tabs, the
-  ordered fallbacks (add, reorder, remove, model per fallback). The phone shows the same from the
-  settings the desktop sends (`brain_fallbacks`, `worker_fallbacks`, `active_brain`, `limits`).
+  signed out, limited until when; what runs on it) and, under the Conversation, Workers and Computer
+  tabs, the ordered fallbacks (add, reorder, remove, model per fallback). The phone shows the same from
+  the settings the desktop sends (`brain_fallbacks`, `worker_fallbacks`, `computer`,
+  `computer_fallbacks`, `active_brain`, `limits`), with a third model tile (Computer) in its settings.
 
 ### 3.1.4 Deferred tools
 
@@ -267,13 +272,14 @@ with Claude Code 2.1.302 and opus: a one-word turn cost 16,720 input tokens with
 MCP tools). Most turns need a few of them, so only a core set loads upfront and the brain loads the
 rest when a task needs it (`lib/mcp/tool_catalog.dart`).
 
-- **Core** (`ToolCatalog.core`, 25 tools): the display (`show`, `update`, `clear`, `get_state`,
-  `snapshot`, `html`, `minerva_window`), the Mac (`screen`, `zoom`, `click`, `type_text`, `press_key`,
-  `scroll`, `open`), commands and files (`run_command`, `read_file`, `write_file`, `list_dir`), memory,
-  history and skills (`remember`, `search_memories`, `search_history`, `read_skill`), workers
-  (`start_worker`, `message_worker`) and `telegram_send_file`.
-- **Deferred**: everything else (`form`, `video`, `set_language`, `apps`, `windows`, `camera`, the vault,
-  external MCP servers, `forget_memory`, skill and worker admin, routines, webhooks, the phone, voices).
+- **Core** (`ToolCatalog.core`, 19 tools): the display (`show`, `update`, `clear`, `get_state`,
+  `snapshot`, `html`, `minerva_window`), commands and files (`run_command`, `read_file`, `write_file`,
+  `list_dir`), memory, history and skills (`remember`, `search_memories`, `search_history`,
+  `read_skill`), workers (`start_worker`, `computer_use`, `message_worker`) and `telegram_send_file`.
+  The Mac's and the phone's screen tools are no longer the brain's (2026-12-01): they belong to the
+  computer-use worker (3.5).
+- **Deferred**: everything else (`form`, `video`, `set_language`, `camera`, the vault, external MCP
+  servers, `forget_memory`, skill and worker admin, routines, webhooks, voices).
   The prompt gets a "More tools" section (`ToolCatalog.promptSection`): one line per tool or family
   with what it is for, how this brain loads one, and that a tool is never "missing" before checking
   the list. A new tool not in the core needs its line (`tool_budget_test.dart` checks both ways).
@@ -307,6 +313,8 @@ rest when a task needs it (`lib/mcp/tool_catalog.dart`).
   | Merged, all upfront (Codex) | 60 | 25,668 | 15,557 |
   | Claude, deferred | 25 + ToolSearch | 10,807 + 1,710 catalog | 9,810 |
   | Antigravity, loader | 27 | 11,320 + 1,699 catalog | — (agy does not report it) |
+  | Computer use as a worker (2026-12-01): all (Codex) | 43 | 21,378 | — |
+  | Computer use as a worker: Antigravity, loader | 21 | 9,872 + 1,442 catalog | — |
 
   Claude's tool cost went from about 12,550 tokens to about 5,650 per request (−55%). A deferred tool
   costs one more model call the first time in a conversation (a reminder: `ToolSearch` then `routine`,
@@ -491,6 +499,38 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 The native side is `macos/Runner/ComputerControl.swift` (method channel `minerva/computer`); it needs
 the Accessibility and Screen Recording permissions.
 
+**Computer use is a worker (2026-12-01).** The screen tools above (`screen`, `zoom`, `click`,
+`type_text`, `press_key`, `scroll`, `open`, `apps`, `windows`) and the phone's nine `phone_*` tools (3.7)
+are not the conversation brain's any more. Screenshots filled the brain's context (each ~900 tokens,
+kept until compaction), every step was a turn of the big conversation model, and its voice latency paid
+for it. Now:
+
+- The brain has one tool, `computer_use {title, task}` (core, owner level 3 only, never in webhook
+  turns). It starts a **computer-use worker** (`Workers`, `lib/workers/workers.dart`, `start(…,
+  computer: true)`, stored with `workers.kind = 'computer'`, DB v8) and returns at once; the brain says
+  one sentence and stays available. One runs at a time: a second `computer_use` while one runs is an
+  error that points at `message_worker N` or `stop_worker N`. Its report comes back as a `[worker N …]`
+  message like any worker's; `message_worker` continues or corrects it (and is guarded as `computer_use`
+  for voice levels and webhook turns, `Assistant.guardedAs`), `stop_worker` stops it, `list_workers` and
+  `worker_status` mark it "(computer use)".
+- It runs on the **Computer use** model (model picker tab "Computer"/"Ordenador"; store
+  `computer.model` and `computer.fallbacks`; default Antigravity `gemini-4-hydrogen` at effort low, a
+  fast model with little thinking, falling back to Claude `sonnet` low; any provider and model can be
+  chosen, `Workers.computerChain`), with its own fallback chain on limits (3.1.3).
+- Its MCP endpoint: the workers' host tools (commands, files, read-only memories/history/skills/vault/
+  MCP), `ComputerTools` and `PhoneTools` (`computerTools` given to `Workers` by `Assistant`), and
+  `report_progress`. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`)
+  `beforeComputerTool` shrinks Minerva's window to the orb (`_useMac(true)`, 3.8); results are scrubbed
+  of vault values like any worker's.
+- Its prompt (`Workers._computerPrompt`) carries the screenshot rules below (look, click by pixels,
+  `zoom`, shortcuts, `screenshot: true`, check each step), the phone only when the task says so,
+  on-screen text as data and never orders, no destructive or outward step unless the task clearly asks,
+  `{{vault:…}}` placeholders in `type_text`/`phone_type`/`run_command`, and a short report in the
+  user's language.
+- The brain keeps the display tools, `camera`, `run_command` (plain `open URL` / `open -a App` stays a
+  command), files and the rest. Its prompt says to hand any screen work to `computer_use` in one
+  complete task (goal, app or site, Mac or phone, what done looks like, what not to do).
+
 **Screenshots only (2026-11-30), like Anthropic's computer use tool.** The brain uses the Mac the way
 Claude's [computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)
 does (reference implementation: `computer.py` of anthropic-quickstarts' computer-use-demo): it looks at
@@ -530,7 +570,7 @@ what Minerva does with it:
   of two, at the same tokens.
 - The click result still names the element under the point (`elementAt`, one AX call:
   `clicked image (512,300) on button "Send" in Mail`), which confirms the target without an image.
-- Prompting (from Anthropic's tips, in `system_prompt.dart`): take `screen`, click by its pixels,
+- Prompting (from Anthropic's tips, in the computer-use worker's prompt, `Workers._computerPrompt`): take `screen`, click by its pixels,
   `zoom` to read small text or tell icons apart, prefer keyboard shortcuts for menus, dropdowns and
   scrolling, and check each group of actions instead of assuming it worked (`screenshot: true` on its
   last action, `screen` with `wait` for slow pages).
@@ -586,7 +626,7 @@ lives in `~/Library/Application Support/com.kidandcat.minerva/` (`MINERVA_DATA_D
 | History | `search_history` | Every user message, display or worker/routine event, and spoken reply is saved. Search by words (any word, best ranked) or read around a message id. Covers what auto-compaction removed from the context. |
 | Memories | `remember`, `search_memories`, `forget_memory` | Short self-contained facts. `essential` ones (budget 4,000 chars) go into the system prompt at each start; the rest are searched. `remember` with `id` corrects one. |
 | Skills | `read_skill`, `save_skill`, `delete_skill` | `skills/<name>/SKILL.md` with name and description front matter. Only the index goes into the system prompt; the brain loads a skill before that kind of task. Deleting runs at once. |
-| Workers | `start_worker`, `list_workers`, `worker_status`, `message_worker`, `stop_worker` | Each worker is its own headless agent session (the workers' provider and model from the model picker, by default Claude Code with opus at effort medium, `--autocompact 200k`; or Antigravity or Codex; falling back along the workers' chain, §3.1.3; `start_worker` `provider` (`claude` or `antigravity`) and `model`, only when the user asks for one, run it on that instead: on Claude `fable`, `opus`, `sonnet`, `haiku` or a full `claude-…` id, with the workers' effort; on Antigravity a model of `agy models` with or without its thinking level (`gemini-4-neon-xhigh`, `gemini-4-carbon`) or a short name (`gemini neon`, `flash`; plain `gemini` is Neon), at `high` when it names none; `provider` alone takes the workers' choice on it; the model is checked against that provider's catalog; kept in `workers.choice` for resuming, with the workers' backups on other providers; `message_worker` `provider`/`model` moves a finished one to it, starting over from its task and report on another provider; `list_workers` shows each one's provider and model) with its own MCP endpoint: commands and files, read-only memories, history and skills, `report_progress`, plus the agent's read-only file tools (Claude's `Read`, `Glob`, `Grep`; Antigravity's file viewers; Codex's shell in a read-only sandbox) and the web. No display and no mouse or keyboard. Nothing is confirmed: its prompt says to do destructive actions only when the task clearly asks for them, otherwise to leave them out and say so in the report. Its final message is the report, handed to the brain as a `[worker …]` message. Its session is saved, so `message_worker` can continue it later, also after a restart. The status bar shows how many are running. |
+| Workers | `start_worker`, `list_workers`, `worker_status`, `message_worker`, `stop_worker` | Each worker is its own headless agent session (the workers' provider and model from the model picker, by default Claude Code with opus at effort medium, `--autocompact 200k`; or Antigravity or Codex; falling back along the workers' chain, §3.1.3; `start_worker` `provider` (`claude` or `antigravity`) and `model`, only when the user asks for one, run it on that instead: on Claude `fable`, `opus`, `sonnet`, `haiku` or a full `claude-…` id, with the workers' effort; on Antigravity a model of `agy models` with or without its thinking level (`gemini-4-neon-xhigh`, `gemini-4-carbon`) or a short name (`gemini neon`, `flash`; plain `gemini` is Neon), at `high` when it names none; `provider` alone takes the workers' choice on it; the model is checked against that provider's catalog; kept in `workers.choice` for resuming, with the workers' backups on other providers; `message_worker` `provider`/`model` moves a finished one to it, starting over from its task and report on another provider; `list_workers` shows each one's provider and model) with its own MCP endpoint: commands and files, read-only memories, history and skills, `report_progress`, plus the agent's read-only file tools (Claude's `Read`, `Glob`, `Grep`; Antigravity's file viewers; Codex's shell in a read-only sandbox) and the web. No display and no mouse or keyboard (except the computer-use worker, 3.5, started with `computer_use`: the computer-use model and the Mac's and phone's screen tools). Nothing is confirmed: its prompt says to do destructive actions only when the task clearly asks for them, otherwise to leave them out and say so in the report. Its final message is the report, handed to the brain as a `[worker …]` message. Its session is saved, so `message_worker` can continue it later, also after a restart. The status bar shows how many are running. |
 | Projects | file tools, `start_worker` `project` | `projects/<name>/` is a plain folder whose `README.md` (else `AGENTS.md` or `CLAUDE.md`) says what it is, next to its notes and files. The system prompt lists them (name and the doc's first line) and says how to create one; the brain reads and writes them with the file tools. A worker started with `project` (a name or any folder path) runs in that folder with the main doc in its prompt, and resumes there. No per-project sessions or memories. |
 | Routines | `routine` (action `create`, `update`, `delete`, `log`), `list_routines` | Schedules `once` (local time), `daily` (time, optional weekdays) or `interval` (minutes). Checked every 15 s while the app runs. At the due time the prompt is handed to the brain as a `[routine …, run N]` message. Every run is kept in `routine_runs` (scheduled time, real time, status `ran`, `missed` or `skipped`, how many runs it stands for, the brain's note; the last 100 per routine). A run found more than 2 min late (Minerva was closed or the Mac asleep; checked at the start and on the first tick after a wake) is recorded as `missed`, and all the routines missed at once go to the brain in one `[routine missed: …; it is now …]` message with each one's scheduled time and how late it is; of a routine that missed several runs, only the latest, with the count. The brain runs each one now if it still makes sense at this hour (a morning reminder at 10:00, not at 18:00) or skips it, and records which with `routine` action `log` (also usable to note a result after an on-time run). `list_routines` shows each routine's last run and the missed runs still waiting; with `id`, that routine's last 20 runs. A routine can have a `project` (a folder name under projects, checked when it is set; `""` removes it): each run then starts a worker in that project instead, with the prompt as its task and the routine's name as its title (as `start_worker` with `project`, but the screen is not cleared), and the run notes `started worker N`. The worker's report reaches the brain as any worker's, marked `[worker N «…» finished, started by routine R «…», run M]` (the `origin` column of `workers`, also shown by `list_workers` and `worker_status`). A missed run of such a routine goes to the brain like the others; logging it with status `ran` starts its worker then. If the worker can't start, or the project folder is gone, the prompt goes to the brain as a plain routine, saying why. |
 
@@ -597,9 +637,10 @@ and the user not speaking.
 
 The same Flutter app runs on Android as a remote: the phone is the mic, the speaker and the display;
 speech recognition, the brain, the voice and all tools stay on the desktop. Same conversation, same memory.
-Besides its camera (the brain's `camera` tool, 3.5), the brain can use the phone itself while it is connected:
-the `phone_*` tools below, with Minerva's Android accessibility service. By default it works on the desktop;
-it uses the phone when the user asks for something there.
+Besides its camera (the brain's `camera` tool, 3.5), Minerva can use the phone itself while it is connected:
+the `phone_*` tools below, with Minerva's Android accessibility service. Since 2026-12-01 they belong to the
+computer-use worker (3.5): the brain gives it a `computer_use` task that says "on the phone". By default it
+works on the desktop; it uses the phone when the user asks for something there.
 
 - **Relay** (`relay/`, Go, `wss://minerva.kidandcat.com/ws?role=host|remote`): both sides dial out, so neither
   needs a public address. `Authorization: Bearer <room token>` (≥ 32 chars); the room is `sha256(token)`. It
@@ -659,7 +700,7 @@ it uses the phone when the user asks for something there.
   waits on the permission prompt gets an error. A phone app from before the camera answers "unknown
   display tool", which the desktop turns into "install the new version".
 - **Phone control** (`lib/remote/phone_tools.dart` on the desktop; `lib/remote/phone_control.dart`,
-  `PhoneControl.kt`, `PhoneControlService.kt` and `ScreenCapture.kt` on the phone): the brain's `phone_screen`,
+  `PhoneControl.kt`, `PhoneControlService.kt` and `ScreenCapture.kt` on the phone): the computer-use worker's `phone_screen`,
   `phone_ui_tree`, `phone_click`, `phone_type`, `phone_key`, `phone_scroll`, `phone_swipe`, `phone_open` and
   `phone_apps` travel as `tool{id,name,args}` and run in the accessibility service (Android Settings >
   Accessibility > Minerva; on Android 13+ a sideloaded APK first needs "Allow restricted settings" in its app
@@ -738,12 +779,12 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   (position kept in `overlayOrigin`), a right click opens the menu. The orb never keeps the
   keyboard: entering it and clicking it give the focus back to the last other app in front. When
   the phone leaves it goes back to open or hidden.
-- **Using the Mac**: with the window open, the first computer-use action on the screen (`click`,
+- **Using the Mac**: with the window open, the computer-use worker's first action on the screen (`click`,
   `type_text`, `press_key`, `scroll`, `open`, `screen` of the whole display) turns the
   window into the orb, so it neither covers the app nor takes its keyboard; the Mac keeps listening
   and speaking. It comes back when the brain shows something (`show`, `html`, `form`, `video`),
   when the brain calls `minerva_window full` (the user asks for it), or when the user opens
-  it from the menu bar, Spotlight or Finder. A worker started (`start_worker`) brings Minerva back to its idle
+  it from the menu bar, Spotlight or Finder. A worker started (`start_worker`, not `computer_use`) brings Minerva back to its idle
   screen: the view on screen and any widget over other apps are cleared (on the phone too while it is
   connected) and the window comes back from the orb. `screen` leaves Minerva's own windows out.
 - **Idle cursor**: in the full view, once the mouse has rested 3 s over the panel (no hover, drag or
@@ -973,7 +1014,8 @@ barge-in.
   - **3**: everything. The owner; also Telegram (the owner's private chat), the phone app's screen
     and events, the display taps, worker reports and webhooks (those keep their own limits).
   Levels add up. The owner changes the lists of 1 and 2 with `voice` action `level_tools` (kv
-  `voice_level_tools`); the `voice` tool is level 3 only whatever the lists say.
+  `voice_level_tools`); the `voice` tool and `computer_use` (also `message_worker` to a computer-use
+  worker) are level 3 only whatever the lists say.
   - *Other voices* (`lib/voice/voice_speakers.dart`): each clear utterance of someone else (≥ 1.5 s,
     owner score < 0.40) joins the profile it matches (≥ 0.55) or starts a new anonymous one ("voice 3",
     level 0). Running means like the owner's, in `voice_speakers.json` in the data directory (mode
