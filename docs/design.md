@@ -149,8 +149,20 @@ the user's own `agy`, signed in with their Google account.
 - Permissions: Antigravity's own tools (shell, file edits, browser, subagents) can't be turned off per
   session (`_meta.antigravity.disabledTools` had no effect), but each asks
   `session/request_permission`: Minerva allows its MCP tools and the web (`search_web`,
-  `read_url_content`; workers also the read-only file tools) once, and refuses the rest. The system
-  prompt append says so. Minerva's MCP tools are flagged `_meta["antigravity/alwaysLoad"]`: agy's
+  `read_url_content`; workers also the read-only file tools: `read_file` in agy 1.5.20, which has no
+  `view_file`/`list_dir`/`grep_search`/`find_by_name` any more) once, and refuses the rest. The system
+  prompt append says so.
+- Images: agy never hands an MCP `ImageContent` to the model. It saves it in the conversation's own
+  folder (`~/.gemini/antigravity-cli/brain/<session>/.system_generated/steps/<n>/media_0.jpg`) and
+  the model sees only `[Resource offloaded to file:///…/media_0.jpg]`. Antigravity's `read_file` on
+  that path puts the image in the model's context; agy 1.5.20 runs it without asking permission for
+  the conversation's own folder (any other path asks). The brain is allowed `read_file` only there
+  (`AntigravitySession._ownFiles`: every path of the call, symbolic links and `..` resolved, inside
+  `<conversationsDir>/<sessionId>/`), so Minerva's guards (protected files, voice levels) still hold
+  for every other file: to see another image the brain opens it with Minerva's `read_file` first and
+  then `read_file`s the offloaded copy. The prompt append tells it so. Before (until 2026-12-01) the
+  append said only the web tools were allowed, so the brain never tried and fell back to OCR scripts
+  (checked live with agy 1.5.20 and gemini-4-neon-low: it reads the offloaded copy and answers). Minerva's MCP tools are flagged `_meta["antigravity/alwaysLoad"]`: agy's
   own deferral does not work for them (§3.1.4), so the conversation gets the deferred ones through
   `load_tools` / `use_tool` instead.
 - Tool schemas: Gemini refuses the whole request, every turn, over a single array without `items`

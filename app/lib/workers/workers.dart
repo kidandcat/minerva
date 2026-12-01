@@ -181,7 +181,7 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
   /// Each agent's own read-only file tools.
   static const _fileTools = {
     BrainProvider.claude: 'Read, Glob, Grep',
-    BrainProvider.antigravity: 'view_file, grep_search, find_by_name',
+    BrainProvider.antigravity: "Antigravity's read_file (it also shows you images)",
     BrainProvider.codex: 'a read-only shell to look at files',
   };
 

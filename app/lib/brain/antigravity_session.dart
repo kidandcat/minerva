@@ -16,6 +16,11 @@ import 'models.dart';
 /// Antigravity has its own tools (shell, file edits, browser, subagents…) that can't be turned
 /// off per session: they ask for permission, and only [builtinTools] and Minerva's MCP tools get
 /// it. The rest are refused, so commands go through Minerva's (with the vault's placeholders).
+///
+/// An image that a Minerva tool returns never reaches the model: agy saves it in the conversation's
+/// own folder ([conversationsDir]) and shows only `[Resource offloaded to file:///…/media_0.jpg]`.
+/// Antigravity's `read_file` shows it to the model; it may read those files even when [builtinTools]
+/// leaves it out (the brain), so Minerva's guards on other files still hold.
 class AntigravitySession implements BrainSession {
   AntigravitySession({
     required this.model,
@@ -28,6 +33,7 @@ class AntigravitySession implements BrainSession {
     this.builtinTools = webTools,
     this.replayUserMessages = false,
     this.executable,
+    this.conversationsDir,
   });
 
   /// Antigravity model id, thinking level included (`gemini-4-neon-low`; see
@@ -55,8 +61,14 @@ class AntigravitySession implements BrainSession {
   /// The `agy` to run instead of the one on the PATH (tests).
   final String? executable;
 
+  /// Where Antigravity keeps each conversation's files (`<dir>/<sessionId>/`, with the offloaded
+  /// images under `.system_generated/steps/<n>/`); `~/.gemini/antigravity-cli/brain` by default.
+  final String? conversationsDir;
+
   static const webTools = {'search_web', 'read_url_content'};
-  static const fileTools = {...webTools, 'view_file', 'list_dir', 'grep_search', 'find_by_name'};
+
+  /// The read-only file tools: `read_file` (agy 1.5.20, files and images), and the older agys' names.
+  static const fileTools = {...webTools, 'read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name'};
 
   static const server = 'minerva';
   static const _prefix = 'mcp_${server}_';
@@ -133,7 +145,7 @@ class AntigravitySession implements BrainSession {
         ],
         '_meta': {
           'antigravity': {
-            'systemPrompt': {'append': '$systemPrompt\n\n${_toolsSection(builtinTools)}'},
+            'systemPrompt': {'append': '$systemPrompt\n\n${toolsSection(builtinTools)}'},
           },
         },
       };
@@ -178,11 +190,16 @@ class AntigravitySession implements BrainSession {
   static const notSignedIn = 'Antigravity is not signed in: run agy in a terminal and log in with Google.';
 
   /// What Antigravity is told about its tools, after Minerva's prompt.
-  static String _toolsSection(Set<String> builtins) => '''
+  static String toolsSection(Set<String> builtins) {
+    final anyFile = builtins.contains('read_file');
+    final allowed = [...builtins, if (!anyFile) "read_file (only for this conversation's own files, below)"];
+    return '''
 Tools in this session:
 - Minerva's tools are the ones named mcp_${server}_<name>: mcp_${server}_show is show, mcp_${server}_run_command is run_command, and so on. Use them for everything Minerva's prompt describes.
-- Of Antigravity's own tools only ${builtins.join(', ')} are allowed; any other is refused. Never use Antigravity's shell, file editing, browser, subagent or scheduling tools: Minerva's tools do that.'''
-      .trim();
+- Of Antigravity's own tools only ${allowed.join(', ')} are allowed; any other is refused. Never use Antigravity's shell, file editing, browser, subagent or scheduling tools: Minerva's tools do that.
+- An image from Minerva's tools (camera, mcp_${server}_read_file, snapshot…) reaches you only as "[Resource offloaded to file:///…/media_0.jpg]". To see it, call read_file with that file's absolute path. ${anyFile ? 'read_file shows any other image on the Mac too.' : 'For another image on the Mac, open it with mcp_${server}_read_file first, then read_file its offloaded copy.'}'''
+        .trim();
+  }
 
   void _exited(Process p, int code) {
     if (_proc != p) return;
@@ -382,8 +399,9 @@ Tools in this session:
     }
   }
 
-  /// Requests from Antigravity: tool permissions (Minerva's tools and [builtinTools] get it, the
-  /// rest are refused); nothing else is offered (files and terminals are not the client's here).
+  /// Requests from Antigravity: tool permissions (Minerva's tools, [builtinTools] and `read_file` of
+  /// the conversation's own files get it, the rest are refused); nothing else is offered (files
+  /// and terminals are not the client's here).
   void _answer(Object? id, String method, Map<String, dynamic> params) {
     if (method != 'session/request_permission') {
       _write({
@@ -395,7 +413,7 @@ Tools in this session:
     }
     final call = params['toolCall'] is Map ? params['toolCall'] as Map : const {};
     final name = '${call['name'] ?? ''}';
-    final allow = name.startsWith(_prefix) || builtinTools.contains(name);
+    final allow = name.startsWith(_prefix) || builtinTools.contains(name) || (name == 'read_file' && _ownFiles(call));
     final options = [for (final o in params['options'] as List? ?? const []) if (o is Map) o];
     // Once: "always" would be saved in the user's own Antigravity settings.
     final kinds = allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
@@ -411,6 +429,32 @@ Tools in this session:
         'outcome': pick == null ? {'outcome': 'cancelled'} : {'outcome': 'selected', 'optionId': pick['optionId']},
       },
     });
+  }
+
+  /// Whether [call] names only files inside this conversation's own folder (symbolic links and `..`
+  /// resolved), such as the images agy offloaded from Minerva's tools.
+  bool _ownFiles(Map call) {
+    final id = sessionId;
+    if (id == null) return false;
+    final paths = [
+      for (final l in call['locations'] as List? ?? const []) if (l is Map) l['path'],
+      for (final input in [call['rawInput'], call['args']]) if (input is Map) input['Path'],
+    ].whereType<String>();
+    final dir = conversationsDir ?? '${Platform.environment['HOME']}/.gemini/antigravity-cli/brain';
+    final base = _realPath('$dir/$id');
+    return base != null && paths.isNotEmpty && paths.every((p) => _realPath(p)?.startsWith('$base/') ?? false);
+  }
+
+  /// [path] (or a `file://` URI) with symbolic links and `..` resolved; null when it doesn't exist.
+  static String? _realPath(String path) {
+    try {
+      final file = path.startsWith('file://') ? Uri.parse(path).toFilePath() : path;
+      return FileSystemEntity.typeSync(file) == FileSystemEntityType.notFound
+          ? null
+          : File(file).resolveSymbolicLinksSync();
+    } catch (_) {
+      return null;
+    }
   }
 
   void _onUpdate(Map<String, dynamic> u) {
