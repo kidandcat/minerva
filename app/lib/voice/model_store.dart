@@ -29,11 +29,13 @@ class ModelSpec {
 const _base = 'https://github.com/k2-fsa/sherpa-onnx/releases/download';
 const vadFile = 'silero_vad_v5.onnx';
 const parakeetDir = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+const fastConformerEsDir = 'sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8';
 const supertonicDir = 'sherpa-onnx-supertonic-3-tts-int8-2026-05-11';
 const speakerFile = '3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx';
 
 String _vadLabel(AppLocalizations l) => l.modelVad;
 String _sttLabel(AppLocalizations l) => l.modelStt;
+String _sttEsLabel(AppLocalizations l) => l.modelSttEs;
 String _voiceLabel(AppLocalizations l) => l.modelVoice;
 
 const models = [
@@ -55,6 +57,19 @@ const models = [
       sha256: '82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427',
       archive: true),
 ];
+
+/// Spanish specialist STT model used for short Spanish utterances and cross-language fallback.
+const fastConformerEsModel = ModelSpec(
+    label: _sttEsLabel,
+    url: '$_base/asr-models/$fastConformerEsDir.tar.bz2',
+    checkPath: '$fastConformerEsDir/tokens.txt',
+    sha256: 'd6d29ffd560c366da1b177b71e79d8733a9a9910dd1ace282d9bfae94e056210',
+    archive: true);
+
+/// Language-specific STT models keyed by ISO 639-1 language code.
+const languageSttModels = <String, ModelSpec>{
+  'es': fastConformerEsModel,
+};
 
 String _speakerLabel(AppLocalizations l) => l.modelSpeaker;
 
@@ -82,6 +97,39 @@ class ModelStore extends ChangeNotifier {
   String get vad => '$dir/$vadFile';
   String get parakeet => '$dir/$parakeetDir';
   String get supertonic => '$dir/$supertonicDir';
+
+  final Map<String, Future<String>> _langStt = {};
+
+  bool hasLanguageStt(String lang) => languageSttModels.containsKey(lang);
+
+  String _dirForSpec(ModelSpec spec) => '$dir/${spec.checkPath.split('/').first}';
+
+  /// Directory of the language-specific STT model for [lang] if already installed locally, else null.
+  String? sttDirIfInstalled(String lang) {
+    final spec = languageSttModels[lang];
+    if (spec == null) return null;
+    return File('$dir/${spec.checkPath}').existsSync() ? _dirForSpec(spec) : null;
+  }
+
+  /// Directory of the language-specific STT model for [lang], downloading it first if needed,
+  /// or null when [lang] has no dedicated STT model.
+  Future<String?> sttForLanguage(String lang) {
+    final spec = languageSttModels[lang];
+    if (spec == null) return Future.value(null);
+    return _langStt[lang] ??= () async {
+      final path = '$dir/${spec.checkPath}';
+      try {
+        if (!File(path).existsSync()) {
+          await _download(spec);
+          status = '';
+        }
+        return _dirForSpec(spec);
+      } catch (e) {
+        _langStt.remove(lang);
+        rethrow;
+      }
+    }();
+  }
 
   /// The speaker-embedding model's path, downloaded first if needed (once at a time).
   Future<String> speaker() => _speaker ??= () async {

@@ -67,6 +67,8 @@ void main() {
       expect(WakeWord.strip('¿Minerva?'), '');
       expect(WakeWord.strip('Oye, Minerva…'), '');
       expect(WakeWord.strip('Hola Minerva'), '');
+      expect(WakeWord.strip('Hello, Minerva.'), '');
+      expect(WakeWord.strip('Hello, Mine.'), '');
     });
 
     test('"Minerva" alone heard as English by Parakeet counts, but only when that is all', () {
@@ -208,6 +210,40 @@ void main() {
       expect(w.take('apaga la luz', t0.add(const Duration(seconds: 1))), isNull);
     });
 
+    test('empty or punctuation-only transcripts do not disarm a pending wake word', () {
+      final w = WakeWord();
+      expect(w.take('Minerva', t0), '');
+      expect(w.take('', t0.add(const Duration(seconds: 1))), isNull);
+      expect(w.take('   ', t0.add(const Duration(seconds: 2))), isNull);
+      expect(w.take('...', t0.add(const Duration(seconds: 3))), isNull);
+      expect(w.take('apaga la luz', t0.add(const Duration(seconds: 4))), 'apaga la luz');
+      expect(w.take('y cierra la persiana', t0.add(const Duration(seconds: 5))), isNull);
+    });
+
+    test('long follow-up utterances are judged by speechStart, not STT completion time', () {
+      final w = WakeWord();
+      expect(w.take('Minerva', t0), '');
+      // User starts speaking 2 s after "Minerva" and talks for 11 s (STT finishes at t0 + 13 s).
+      expect(
+        w.take(
+          'pon agentes en segundo plano para revisar todo el proyecto',
+          t0.add(const Duration(seconds: 13)),
+          speechStart: t0.add(const Duration(seconds: 2)),
+        ),
+        'pon agentes en segundo plano para revisar todo el proyecto',
+      );
+
+      // Utterance that actually started after the 8 s window is rejected.
+      expect(w.take('Minerva', t0), '');
+      expect(
+        w.take(
+          'apaga la luz',
+          t0.add(const Duration(seconds: 10)),
+          speechStart: t0.add(const Duration(seconds: 9)),
+        ),
+        isNull,
+      );
+    });
   });
 
   group('interrupts', () {

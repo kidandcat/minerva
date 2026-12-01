@@ -140,6 +140,12 @@ abstract class AppLocalizations {
   /// **'Speech recognition (Parakeet v3)'**
   String get modelStt;
 
+  /// Name of the Spanish speech recognition model.
+  ///
+  /// In en, this message translates to:
+  /// **'Spanish speech recognition (FastConformer)'**
+  String get modelSttEs;
+
   /// Name of the text-to-speech model.
   ///
   /// In en, this message translates to:

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' show max;
 import 'dart:typed_data';
@@ -35,17 +36,38 @@ class Utterance extends HeardEvent {
   final DateTime sttDone;
 }
 
-/// Voice activity detection + speech recognition (Silero VAD + Parakeet v3) in a background isolate.
+/// Voice activity detection + speech recognition (Silero VAD + Parakeet v3 + optional language
+/// specialist) in a background isolate.
 ///
 /// Feed it echo-cancelled 16 kHz mic audio with [add]; it emits [SpeechStarted], then [Utterance]
 /// or [SpeechDropped]. The same recognizer also transcribes recorded audio ([transcribe]).
 /// With a speaker-embedding model ([identifySpeakers]) each utterance carries its voice too,
 /// computed in an isolate of its own while the utterance is transcribed, so it adds no latency.
 class Listener {
-  Listener._(this._isolate, this._send, this._rx, this.events, this._transcripts, this._speakerReplies, this._inOrder);
+  Listener._(
+    this._isolate,
+    this._send,
+    this._rx,
+    this.events,
+    this._transcripts,
+    this._langReplies,
+    this._speakerReplies,
+    this._inOrder,
+    this._language,
+  );
 
   static const double endSilence = 0.4;
   static const double bargeInSeconds = 0.3;
+
+  /// Utterances up to this length use the configured language's specialist model directly when
+  /// loaded (Parakeet v3 tends to decode short Spanish words like "Sí" or "Minerva" as English).
+  static const double shortSegmentSeconds = 2.2;
+
+  /// Hotword boosting score for [defaultHotwords] when decoding with `modified_beam_search`.
+  static const double hotwordsScore = 2.0;
+
+  /// Wake-word variants boosted at decode time on transducer models.
+  static const List<String> defaultHotwords = ['Minerva', 'minerva'];
 
   /// Audio put back before each segment: the VAD starts it late and cuts soft onsets (the "m" of
   /// "Minerva", so Parakeet wrote "Merva", "Nerva" or nothing). 0.3 s fixed most of them in a test
@@ -64,7 +86,13 @@ class Listener {
   Isolate? _speaker;
   final Map<int, Completer<String>> _transcripts;
   int _nextTranscript = 0;
+  final Map<int, Completer<void>> _langReplies;
+  int _nextLang = 0;
   final StreamController<Map<Object?, Object?>> _speakerReplies;
+  String _language;
+
+  /// The currently configured speech recognition language (ISO 639-1).
+  String get language => _language;
 
   /// Utterances shorter than this carry no voice (see [Utterance.voice]).
   static const double voiceMinSeconds = 1.0;
@@ -86,19 +114,170 @@ class Listener {
     return [for (var i = 0; i < n; i++) ((length - w) * i / (n - 1)).round()];
   }
 
+  /// Pre-tokenizes [words] against a SentencePiece `tokens.txt` vocabulary so sherpa-onnx can
+  /// boost them in `modified_beam_search` without an external BPE model file.
+  ///
+  /// Uses the fewest tokens possible, breaking ties by lowest token ID sum (which tracks the BPE
+  /// merge order in `tokens.txt`) and then longest initial piece.
+  static List<String> encodeHotwords(
+    Iterable<String> tokenLines,
+    Iterable<String> words, {
+    double score = hotwordsScore,
+  }) {
+    final vocab = <String, int>{};
+    var fallbackId = 0;
+    for (final line in tokenLines) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      final parts = trimmed.split(RegExp(r'\s+'));
+      final token = parts.first;
+      if (token.isEmpty) continue;
+      final id = parts.length >= 2 ? (int.tryParse(parts.last) ?? fallbackId) : fallbackId;
+      vocab.putIfAbsent(token, () => id);
+      fallbackId++;
+    }
+
+    final scoreSuffix = score.toStringAsFixed(1);
+    final seen = <String>{};
+    final out = <String>[];
+    for (final word in words) {
+      final clean = word.trim();
+      if (clean.isEmpty) continue;
+      final target = '\u2581$clean';
+      final n = target.length;
+      final bestCount = List<int?>.filled(n + 1, null)..[n] = 0;
+      final bestSum = List<int>.filled(n + 1, 0);
+      final bestPieces = List<List<String>?>.filled(n + 1, null)..[n] = const [];
+
+      for (var i = n - 1; i >= 0; i--) {
+        for (var end = n; end > i; end--) {
+          final tailCount = bestCount[end];
+          if (tailCount == null) continue;
+          final piece = target.substring(i, end);
+          final id = vocab[piece];
+          if (id == null) continue;
+          final candCount = tailCount + 1;
+          final candSum = bestSum[end] + id;
+          final curCount = bestCount[i];
+          if (curCount == null ||
+              candCount < curCount ||
+              (candCount == curCount && candSum < bestSum[i])) {
+            bestCount[i] = candCount;
+            bestSum[i] = candSum;
+            bestPieces[i] = [piece, ...bestPieces[end]!];
+          }
+        }
+      }
+
+      final pieces = bestPieces[0];
+      if (pieces == null || pieces.isEmpty || !pieces.first.startsWith('\u2581')) continue;
+      final entry = '${pieces.join(' ')} :$scoreSuffix';
+      if (seen.add(entry)) out.add(entry);
+    }
+    return out;
+  }
+
+  static final _nonSpanishChars = RegExp(r'[äöåøßãõçêîôûàèìòùœæ]', caseSensitive: false);
+  static final _latinWord = RegExp(r"[a-zñ']+");
+  static const _foldSpanish = {'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ü': 'u'};
+
+  static const _enContractions = {
+    "don't", "doesn't", "didn't", "can't", "won't", "isn't", "aren't", "wasn't", "weren't",
+    "i'm", "you're", "we're", "they're", "he's", "she's", "it's", "that's", "there's", "what's",
+    "i've", "i'll", "let's",
+  };
+
+  static const _esWords = {
+    'de', 'la', 'que', 'el', 'en', 'y', 'a', 'los', 'del', 'se', 'las', 'por', 'un', 'para',
+    'con', 'no', 'una', 'su', 'al', 'lo', 'como', 'mas', 'pero', 'sus', 'le', 'ya', 'o', 'este',
+    'si', 'porque', 'esta', 'entre', 'cuando', 'muy', 'sin', 'sobre', 'tambien', 'me', 'hasta',
+    'hay', 'donde', 'quien', 'desde', 'todo', 'nos', 'durante', 'todos', 'uno', 'les', 'ni',
+    'contra', 'otros', 'ese', 'eso', 'ante', 'ellos', 'e', 'esto', 'mi', 'antes', 'algunos',
+    'unos', 'yo', 'otro', 'otras', 'otra', 'tu', 'te', 'ti', 'es', 'son', 'soy', 'era', 'fue',
+    'tiene', 'tengo', 'tienes', 'hacer', 'hace', 'hecho', 'puede', 'puedo', 'puedes', 'quiero',
+    'quieres', 'vale', 'bueno', 'oye', 'hola', 'mira', 'dime', 'pon', 'abre', 'busca', 'ahora',
+    'aqui', 'ahi', 'asi', 'bien', 'mal', 'solo', 'nada', 'algo', 'mucho', 'poco', 'menos',
+    'siempre', 'nunca', 'hoy', 'manana', 'ayer', 'claro', 'espera', 'gracias', 'entonces',
+    'pues', 'aunque', 'creo', 'sabes', 'ver', 'ir', 'voy', 'vas', 'va', 'vamos', 'van', 'han',
+    'he', 'has', 'ha', 'hemos', 'estan', 'estoy', 'estas', 'estaba', 'ser', 'sido', 'verdad',
+    'cosa', 'cosas', 'vez', 'veces', 'tiempo', 'dia', 'dias', 'hora', 'horas', 'mejor', 'peor',
+    'nuevo', 'nueva', 'mismo', 'misma', 'cada', 'cual', 'quienes', 'cuales', 'cuanto', 'porfa',
+    'favor', 'luego', 'despues', 'todavia', 'aun', 'igual', 'tampoco', 'ademas', 'sino',
+  };
+
+  static const _enWords = {
+    'the', 'be', 'to', 'of', 'and', 'in', 'that', 'have', 'it', 'for', 'not', 'on', 'with', 'he',
+    'as', 'you', 'do', 'at', 'this', 'but', 'his', 'by', 'from', 'they', 'we', 'say', 'her',
+    'she', 'or', 'an', 'will', 'my', 'one', 'all', 'would', 'there', 'their', 'what', 'so', 'up',
+    'out', 'if', 'about', 'who', 'get', 'which', 'go', 'when', 'make', 'can', 'like', 'time',
+    'just', 'him', 'know', 'take', 'into', 'year', 'your', 'some', 'could', 'them', 'see',
+    'other', 'than', 'then', 'now', 'look', 'only', 'come', 'its', 'over', 'think', 'also',
+    'back', 'after', 'use', 'two', 'how', 'our', 'work', 'first', 'well', 'way', 'even', 'new',
+    'want', 'because', 'any', 'these', 'give', 'day', 'most', 'us', 'is', 'are', 'was', 'were',
+    'been', 'had', 'did', 'does', 'am', 'dont', 'doesnt', 'didnt', 'cant', 'wont', 'im',
+    'youre', 'thats', 'ive', 'hes', 'shes', 'theyre', 'isnt', 'arent', 'wasnt', 'werent',
+    'should', 'wouldnt', 'couldnt', 'here', 'where', 'why', 'yes', 'yeah', 'nope', 'sure',
+    'please', 'thanks', 'thank', 'really', 'actually', 'something', 'nothing', 'everything',
+    'anything', 'going', 'doing', 'using', 'getting', 'making', 'trying', 'saying', 'talking',
+    'neither', 'never', 'ever', 'much', 'many', 'more', 'less', 'very', 'too', 'still',
+    'already', 'always', 'right', 'left', 'down', 'off', 'again', 'another', 'each', 'every',
+    'both', 'few', 'same', 'such', 'own', 'uses', 'wants', 'looks', 'makes', 'takes', 'comes',
+    'goes', 'knows', 'thinks', 'says', 'gets', 'needs',
+  };
+
+  /// Whether [text] is empty or looks decoded in another language (English, Finnish, etc.) rather
+  /// than Spanish, so a longer Spanish utterance misdetected by Parakeet v3 falls back to the
+  /// Spanish recognizer.
+  static bool looksNonSpanish(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return true;
+    if (_nonSpanishChars.hasMatch(trimmed)) return true;
+
+    final folded = StringBuffer();
+    for (final r in trimmed.toLowerCase().runes) {
+      final c = String.fromCharCode(r);
+      folded.write(_foldSpanish[c] ?? c);
+    }
+
+    final words = <String>[];
+    var enContractions = 0;
+    var es = 0;
+    var en = 0;
+    for (final m in _latinWord.allMatches(folded.toString())) {
+      final raw = m[0]!;
+      final isContraction = _enContractions.contains(raw);
+      if (isContraction) enContractions++;
+      final w = raw.replaceAll("'", '');
+      if (w.isEmpty) continue;
+      words.add(w);
+      if (_esWords.contains(w) || w.contains('ñ')) es++;
+      if (isContraction || _enWords.contains(w)) en++;
+    }
+    if (words.isEmpty) return false;
+    if (enContractions >= 1 && (es == 0 || words.length <= 3)) return true;
+    if (en >= 2 && en > es * 1.5) return true;
+    if (words.length <= 2 && en >= 1 && es == 0) return true;
+    return false;
+  }
+
   static Future<Listener> start({
     required String vadModel,
     required String parakeetDir,
+    String language = 'en',
+    String? languageModelDir,
   }) async {
     final rx = ReceivePort();
     final isolate = await Isolate.spawn(_main, [
       rx.sendPort,
       vadModel,
       parakeetDir,
+      language,
+      languageModelDir,
     ]);
     final ready = Completer<SendPort>();
     final ctrl = StreamController<HeardEvent>.broadcast();
     final transcripts = <int, Completer<String>>{};
+    final langReplies = <int, Completer<void>>{};
     final speakerReplies = StreamController<Map<Object?, Object?>>.broadcast();
     final inOrder = _InOrder(ctrl);
     rx.listen((m) {
@@ -108,6 +287,14 @@ class Listener {
       } else if (m is Map && m.containsKey('speaker')) {
         // [identifySpeakers]: the speaker isolate loaded the model (and its port), or why not.
         speakerReplies.add(m);
+      } else if (m is Map && m.containsKey('lang')) {
+        // [setLanguage]: the listener isolate updated its active language and recognizer.
+        final c = langReplies.remove(m['lang'] as int);
+        if (m['error'] != null) {
+          c?.completeError(Exception(m['error'] as String));
+        } else {
+          c?.complete();
+        }
       } else if (m is Map) {
         // A recording's transcript ([transcribe]).
         final c = transcripts.remove(m['id'] as int);
@@ -129,7 +316,26 @@ class Listener {
         inOrder.utterance(m, m.length > 4 ? m[4] as int? : null);
       }
     });
-    return Listener._(isolate, await ready.future, rx.sendPort, ctrl.stream, transcripts, speakerReplies, inOrder);
+    return Listener._(
+      isolate,
+      await ready.future,
+      rx.sendPort,
+      ctrl.stream,
+      transcripts,
+      langReplies,
+      speakerReplies,
+      inOrder,
+      language,
+    );
+  }
+
+  /// Switches the active speech recognition language (and optional specialist [modelDir]) live.
+  Future<void> setLanguage(String language, {String? modelDir}) {
+    _language = language;
+    final id = _nextLang++;
+    final c = _langReplies[id] = Completer<void>();
+    _send.send(['language', id, language, modelDir]);
+    return c.future;
   }
 
   /// Computes each utterance's speaker embedding with the ONNX [model] from now on (null: stops).
@@ -184,6 +390,10 @@ class Listener {
       c.completeError(StateError('the listener stopped'));
     }
     _transcripts.clear();
+    for (final c in _langReplies.values) {
+      c.completeError(StateError('the listener stopped'));
+    }
+    _langReplies.clear();
     unawaited(_speakerReplies.close());
   }
 
@@ -236,10 +446,54 @@ class Listener {
     });
   }
 
-  static void _main(List<Object> args) {
+  static int _hwSeq = 0;
+
+  static so.OfflineRecognizer _openTransducer(String dir, {List<String> hotwords = defaultHotwords}) {
+    final tokensPath = '$dir/tokens.txt';
+    final lines = File(tokensPath).readAsLinesSync();
+    final encoded = encodeHotwords(lines, hotwords);
+    File? hwFile;
+    if (encoded.isNotEmpty) {
+      hwFile = File(
+        '${Directory.systemTemp.path}/minerva_hw_${pid}_${Isolate.current.hashCode}_${_hwSeq++}.txt',
+      );
+      hwFile.writeAsStringSync('${encoded.join('\n')}\n');
+    }
+    try {
+      return so.OfflineRecognizer(
+        so.OfflineRecognizerConfig(
+          model: so.OfflineModelConfig(
+            transducer: so.OfflineTransducerModelConfig(
+              encoder: '$dir/encoder.int8.onnx',
+              decoder: '$dir/decoder.int8.onnx',
+              joiner: '$dir/joiner.int8.onnx',
+            ),
+            tokens: tokensPath,
+            numThreads: 4,
+            modelType: 'nemo_transducer',
+            debug: false,
+          ),
+          decodingMethod: hwFile != null ? 'modified_beam_search' : 'greedy_search',
+          maxActivePaths: 4,
+          hotwordsFile: hwFile?.path ?? '',
+          hotwordsScore: hotwordsScore,
+        ),
+      );
+    } finally {
+      if (hwFile != null) {
+        try {
+          hwFile.deleteSync();
+        } catch (_) {}
+      }
+    }
+  }
+
+  static void _main(List<Object?> args) {
     final out = args[0] as SendPort;
     final vadModel = args[1] as String;
     final dir = args[2] as String;
+    var activeLanguage = args[3] as String;
+    final initialLangDir = args[4] as String?;
     try {
       so.initBindings();
       final vadConfig = so.VadModelConfig(
@@ -263,29 +517,49 @@ class Listener {
       SendPort? speaker;
       var nextVoice = 0;
 
-      final asr = so.OfflineRecognizer(
-        so.OfflineRecognizerConfig(
-          model: so.OfflineModelConfig(
-            transducer: so.OfflineTransducerModelConfig(
-              encoder: '$dir/encoder.int8.onnx',
-              decoder: '$dir/decoder.int8.onnx',
-              joiner: '$dir/joiner.int8.onnx',
-            ),
-            tokens: '$dir/tokens.txt',
-            numThreads: 4,
-            modelType: 'nemo_transducer',
-            debug: false,
-          ),
-        ),
-      );
+      final asr = _openTransducer(dir);
+      String? activeLangDir;
+      so.OfflineRecognizer? langAsr;
+
+      void loadLanguageModel(String? modelDir) {
+        if (modelDir == activeLangDir) return;
+        langAsr?.free();
+        langAsr = null;
+        activeLangDir = null;
+        if (modelDir != null && File('$modelDir/tokens.txt').existsSync()) {
+          langAsr = _openTransducer(modelDir);
+          activeLangDir = modelDir;
+        }
+      }
+
+      loadLanguageModel(initialLangDir);
+
+      String decodeWith(so.OfflineRecognizer rec, Float32List samples) {
+        final stream = rec.createStream();
+        try {
+          stream.acceptWaveform(samples: samples, sampleRate: 16000);
+          rec.decode(stream);
+          return rec.getResult(stream).text.trim();
+        } finally {
+          stream.free();
+        }
+      }
+
       const win = 512;
-      String recognize(Float32List samples) {
-        final stream = asr.createStream();
-        stream.acceptWaveform(samples: samples, sampleRate: 16000);
-        asr.decode(stream);
-        final text = asr.getResult(stream).text.trim();
-        stream.free();
-        return text;
+      String recognize(Float32List samples, {required double seconds}) {
+        final esRec = langAsr;
+        if (esRec != null && activeLanguage == 'es') {
+          if (seconds <= shortSegmentSeconds) {
+            return decodeWith(esRec, samples);
+          }
+          final text = decodeWith(asr, samples);
+          if (looksNonSpanish(text)) {
+            final esText = decodeWith(esRec, samples);
+            return esText.isNotEmpty ? esText : text;
+          }
+          return text;
+        }
+        return decodeWith(asr, samples);
       }
 
       // Recorded audio, one file at a time; it yields after each utterance so mic chunks queued
@@ -301,7 +575,7 @@ class Listener {
               final seg = fileVad.front().samples;
               fileVad.pop();
               found = true;
-              final text = recognize(seg);
+              final text = recognize(seg, seconds: seg.length / 16000);
               if (text.isNotEmpty) parts.add(text);
               await Future<void>.delayed(Duration.zero);
             }
@@ -318,7 +592,7 @@ class Listener {
           await take();
           // Speech the VAD missed (noise, music under it): a short clip is still worth a try.
           if (!found && samples.length <= 30 * 16000 && samples.isNotEmpty) {
-            final text = recognize(samples);
+            final text = recognize(samples, seconds: samples.length / 16000);
             if (text.isNotEmpty) parts.add(text);
           }
           out.send({'id': id, 'text': parts.join(' ')});
@@ -363,7 +637,7 @@ class Listener {
           final s = speaker;
           final id = s != null && seg.length >= voiceMinSeconds * 16000 ? nextVoice++ : null;
           if (id != null) s!.send([id, TransferableTypedData.fromList([seg])]);
-          final text = recognize(withPreRoll(front));
+          final text = recognize(withPreRoll(front), seconds: seg.length / 16000);
           final speechEnd = closedAt.subtract(
             Duration(milliseconds: (endSilence * 1000).round()),
           );
@@ -383,6 +657,19 @@ class Listener {
       rx.listen((m) {
         if (m is List && m.first == 'speaker') {
           speaker = m[1] as SendPort?;
+          return;
+        }
+        if (m is List && m.first == 'language') {
+          final id = m[1] as int;
+          final newLang = m[2] as String;
+          final newDir = m[3] as String?;
+          try {
+            activeLanguage = newLang;
+            loadLanguageModel(newDir);
+            out.send({'lang': id, 'error': null});
+          } catch (e) {
+            out.send({'lang': id, 'error': '$e'});
+          }
           return;
         }
         if (m is List && m.first == 'transcribe') {

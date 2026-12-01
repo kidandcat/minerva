@@ -37,6 +37,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get modelStt => 'Reconocimiento de voz (Parakeet v3)';
 
   @override
+  String get modelSttEs => 'Reconocimiento de voz en español (FastConformer)';
+
+  @override
   String get modelVoice => 'Voz (Supertonic 3)';
 
   @override

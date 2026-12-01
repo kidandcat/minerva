@@ -348,8 +348,8 @@ i.e. we would have to ship espeak-ng (GPL-3.0) ourselves. Supertonic does not ne
 | Piece | Choice | Size | License | Measured on M1 Pro (CPU, 4 threads) |
 |---|---|---|---|---|
 | VAD | Silero VAD v5 | 2 MB | MIT | 0.15–0.3 ms per 32 ms frame |
-| STT | NeMo Parakeet TDT 0.6B **v3** int8 (25 EU languages) | 464 MB | CC-BY-4.0 | 165–225 ms per 2.4–3.1 s utterance; 4/4 test phrases correct |
-| STT alt | NeMo FastConformer transducer es int8 | 102 MB | CC-BY-4.0 | 48–73 ms; dropped a leading "Oye" |
+| STT | NeMo Parakeet TDT 0.6B **v3** int8 (25 EU languages) | 464 MB | CC-BY-4.0 | 165–225 ms per 2.4–3.1 s utterance; `modified_beam_search` + pre-tokenized `"Minerva"` hotword (`Listener.encodeHotwords`) |
+| STT (`es` specialist) | NeMo FastConformer transducer es int8 | 102 MB | CC-BY-4.0 | 30–70 ms; downloaded on demand when language is `es`, handles short utterances (≤ 2.2 s) and cross-language fallback with `"Minerva"` hotword |
 | STT alt | Kroko streaming zipformer es | 118 MB | see model card | streaming, but cut the last words in our test |
 | TTS (default) | **Supertonic 3** int8 (31 languages incl. es) | 122 MB | code MIT, weights OpenRAIL-M | short sentence ~0.4–0.5 s, RTF ~0.17–0.2; no phonemizer |
 | TTS alt | Piper es_ES (miro-high, davefx) | 64 MB | per voice (miro: CC0) | short sentence ~75 ms, RTF ~0.04; **needs espeak-ng** |
@@ -1220,9 +1220,18 @@ barge-in.
   unsure, the third the owner), coloured by verdict: ice blue (owner), pale lilac (unsure), orange
   (another voice). It stays 6 s and fades; on the compact orb it is drawn on the base circle under the
   spectrum bars. The phone gets it in `state.voice {c, n}`.
-- Known STT issue: Parakeet v3 detects the language itself, and very short fragments ("for",
-  "Yeah") are sometimes decoded as English. To try: re-run short segments with the Spanish-only
-  FastConformer model, or bias with a language hint if sherpa-onnx exposes one.
+- **Language-aware STT & wake-word arming** (`lib/voice/listener.dart`, `lib/voice/wake_word.dart`):
+  Parakeet v3 has no native language parameter in sherpa-onnx, so short Spanish clips ("Minerva",
+  "Sí") used to flip to English. Both transducer recognizers now run `modified_beam_search` with
+  pre-tokenized `"Minerva"` hotwords (`Listener.encodeHotwords`). When Minerva's language is
+  Spanish (`es`), `ModelStore` provides `sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8`
+  (downloaded on demand if absent) and `Listener` routes segments ≤ 2.2 s directly through it,
+  while longer segments run through Parakeet v3 (preserving English tech loanwords) with automatic
+  fallback to FastConformer ES when `Listener.looksNonSpanish` detects a wrong-language decode.
+  `WakeWord.take` ignores empty/punctuation-only transcripts instead of disarming a pending
+  `"Minerva"`, accepts `"Hello"` as a greeting, and checks the 8 s arming window against
+  `speechStart` (computed in `Assistant._onHeard` from `speechEnd - seconds`) so long commands
+  spoken right after `"Minerva"` are not dropped while STT finishes.
 
 ## 6. Presence animation
 
@@ -1350,8 +1359,8 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 
 Minerva follows the OS language unless the user picks one: the language button in the bottom bar
 (System / English / Español), or by voice through the brain's `set_language` tool. The choice is
-stored in `kv.language` (absent = follow the OS) and applies at once to the UI, the voice, the
-native menus and the brain (told with a `[settings]` notice; its prompt has it from the next start).
+stored in `kv.language` (absent = follow the OS) and applies at once to the UI, the voice, speech
+recognition, the native menus and the brain (told with a `[settings]` notice; its prompt has it from the next start).
 When the user changes it on macOS, it is also saved as the app's own `AppleLanguages` (the per-app
 language of System Settings), so the menu bar and the system dialogs follow from the next launch;
 "System" then reads the user's languages for all apps (`systemLanguages` over the `minerva/window`
@@ -1367,7 +1376,11 @@ stays.
 - **Native**: macOS menu bar item and main menu in `macos/Runner/{en,es}.lproj`
   (`Localizable.strings`, `MainMenu.strings`), the microphone prompt in `InfoPlist.strings`
   (`CFBundleLocalizations` = en, es). Android has no texts of its own besides the name.
-- **Voice**: Parakeet v3 detects the spoken language itself (no setting). Supertonic 3 does not: each
+- **Voice**: Speech recognition (`Listener.setLanguage`) follows `speechLanguage` immediately on
+  launch and whenever `setLanguage` runs: Spanish (`es`) pairs Parakeet v3 with FastConformer ES
+  for short utterances and wrong-language fallback (downloaded in the background if not yet
+  present), while other languages unload the specialist and use Parakeet v3 directly. Supertonic 3
+  does not detect language: each
   sentence is synthesised with a language code. Replies use the setting's language, else the OS
   language when Supertonic has it
   (31 languages, `speechLanguages`), else English; the app's own lines (status, errors) use the UI

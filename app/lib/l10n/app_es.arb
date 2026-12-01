@@ -7,6 +7,7 @@
   "modelInstalling": "Instalando {model}…",
   "modelVad": "Detector de voz",
   "modelStt": "Reconocimiento de voz (Parakeet v3)",
+  "modelSttEs": "Reconocimiento de voz en español (FastConformer)",
   "modelVoice": "Voz (Supertonic 3)",
   "startFailed": "No se pudo arrancar: {error}",
   "loadingVoice": "Cargando la voz…",

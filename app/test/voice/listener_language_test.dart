@@ -1,0 +1,163 @@
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/voice/audio_file.dart';
+import 'package:minerva/voice/listener.dart';
+import 'package:minerva/voice/model_store.dart';
+import 'package:minerva/voice/wake_word.dart';
+
+void main() {
+  group('encodeHotwords', () {
+    test('pre-tokenizes hotwords with minimum token count and BPE merge order tie-break', () {
+      const parakeetTokens = [
+        '<unk> 0',
+        'er 277',
+        'va 526',
+        '▁min 626',
+        '▁mi 683',
+        'ner 1742',
+        '▁Min 3104',
+        '▁Mi 3533',
+      ];
+      expect(
+        Listener.encodeHotwords(parakeetTokens, ['Minerva', 'minerva']),
+        ['▁Min er va :2.0', '▁min er va :2.0'],
+      );
+
+      const fastConformerTokens = [
+        '<unk> 0',
+        'r 6',
+        'n 10',
+        'er 70',
+        '▁mi 74',
+        'ne 123',
+        'va 125',
+        '▁Mi 381',
+      ];
+      expect(
+        Listener.encodeHotwords(fastConformerTokens, ['Minerva', 'minerva'], score: 1.5),
+        ['▁Mi n er va :1.5', '▁mi n er va :1.5'],
+      );
+    });
+
+    test('skips words missing from vocab and deduplicates results', () {
+      const tokens = ['▁Min 1', 'er 2', 'va 3'];
+      expect(
+        Listener.encodeHotwords(tokens, ['', 'Minerva', 'Minerva', 'Desconocida']),
+        ['▁Min er va :2.0'],
+      );
+    });
+  });
+
+  group('looksNonSpanish', () {
+    test('keeps real Spanish and Spanglish utterances', () {
+      for (final text in [
+        'Es un modelo muy open source, pero mira los logs en GitHub.',
+        'Amazon acaba de sacar el modelo Amazon Ergo de 1,1 trillones.',
+        'Pon un vídeo de cómo hacer una tortilla de patatas.',
+        'El transcriptor y todo debe estar en el idioma configurado en Minerva.',
+      ]) {
+        expect(Listener.looksNonSpanish(text), isFalse, reason: text);
+      }
+    });
+
+    test('flags empty, English, and Finnish misdetections', () {
+      for (final text in [
+        '',
+        '   ',
+        'Me neither about.',
+        "See. That's it all.",
+        "It's a",
+        'Mine vähän.',
+        "But OpenBot, because else an escritous in MacOS and uses a punter virtual, or something, because I don't want to my rating.",
+      ]) {
+        expect(Listener.looksNonSpanish(text), isTrue, reason: text);
+      }
+    });
+  });
+
+  group('language-aware local STT', () {
+    final models = Platform.environment['MINERVA_MODELS_DIR'] ??
+        '${Platform.environment['HOME']}/Library/Application Support/com.kidandcat.minerva/models';
+    final ready = Platform.isMacOS &&
+        File('$models/$vadFile').existsSync() &&
+        File('$models/$parakeetDir/tokens.txt').existsSync() &&
+        File('$models/$fastConformerEsDir/tokens.txt').existsSync();
+
+    Future<Float32List> synth(Directory tmp, String name, String voice, String text) async {
+      final aiff = '${tmp.path}/$name.aiff';
+      final r = await Process.run('say', ['-v', voice, '-o', aiff, text]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final raw = await AudioFile.decode(aiff);
+      // Pad with realistic leading/trailing silence so VAD & encoder see full onsets/offsets.
+      return Float32List(4800 + raw.length + 8000)..setAll(4800, raw);
+    }
+
+    test('transcribes short Spanish words accurately and switches languages live', () async {
+      final lib = [
+        for (final mode in ['Debug', 'Release']) 'build/macos/Build/Products/$mode/libsherpa-onnx-c-api.dylib',
+      ].where((f) => File(f).existsSync());
+      if (lib.isEmpty) {
+        markTestSkipped('build the macOS app first (no libsherpa-onnx-c-api.dylib)');
+        return;
+      }
+      DynamicLibrary.open(lib.first);
+
+      final tmp = Directory.systemTemp.createTempSync('minerva-stt-lang-test');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final Listener listener;
+      try {
+        listener = await Listener.start(
+          vadModel: '$models/$vadFile',
+          parakeetDir: '$models/$parakeetDir',
+          language: 'es',
+          languageModelDir: '$models/$fastConformerEsDir',
+        );
+      } catch (e) {
+        markTestSkipped('sherpa-onnx did not load here: $e');
+        return;
+      }
+      addTearDown(listener.dispose);
+      expect(listener.language, 'es');
+
+      // Short Spanish utterances that Parakeet v3 alone tends to misdetect as English.
+      final si = await synth(tmp, 'si', 'Mónica', 'Sí');
+      final minerva = await synth(tmp, 'minerva', 'Mónica', 'Minerva');
+      final vale = await synth(tmp, 'vale', 'Mónica', 'Vale');
+      final dime = await synth(tmp, 'dime', 'Mónica', 'Dime');
+
+      expect((await listener.transcribe(si)).toLowerCase(), contains('sí'));
+      expect(WakeWord.strip(await listener.transcribe(minerva)), '');
+      expect((await listener.transcribe(vale)).toLowerCase(), contains('vale'));
+      expect((await listener.transcribe(dime)).toLowerCase(), contains('dime'));
+
+      // Silence must stay empty (no hotword hallucination).
+      expect(await listener.transcribe(Float32List(16000)), isEmpty);
+
+      // Streaming mic path (add + flush) also picks up "Minerva" cleanly in Spanish mode.
+      final nextUtterance = listener.events.where((e) => e is Utterance).cast<Utterance>().first;
+      listener.add(minerva);
+      listener.flush();
+      final streamed = await nextUtterance.timeout(const Duration(seconds: 10));
+      expect(WakeWord.strip(streamed.text), '');
+
+      // Live switch to English (unloads Spanish specialist, keeps Parakeet v3 + Minerva hotword).
+      await listener.setLanguage('en');
+      expect(listener.language, 'en');
+      final yesEn = await synth(tmp, 'yes_en', 'Daniel', 'Yes');
+      final breadEn = await synth(tmp, 'bread_en', 'Daniel', 'Remind me to buy bread tomorrow morning.');
+      expect((await listener.transcribe(yesEn)).toLowerCase(), contains('yes'));
+      final breadText = (await listener.transcribe(breadEn)).toLowerCase();
+      expect(breadText, contains('bread'));
+      expect(breadText, contains('tomorrow'));
+
+      // Live switch back to Spanish restores short-utterance Spanish recognition immediately.
+      await listener.setLanguage('es', modelDir: '$models/$fastConformerEsDir');
+      expect(listener.language, 'es');
+      expect((await listener.transcribe(si)).toLowerCase(), contains('sí'));
+    }, skip: ready ? false : 'speech models not installed', timeout: const Timeout(Duration(minutes: 2)));
+  });
+}

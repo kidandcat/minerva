@@ -38,6 +38,10 @@
   "@modelStt": {
     "description": "Name of the speech recognition model."
   },
+  "modelSttEs": "Spanish speech recognition (FastConformer)",
+  "@modelSttEs": {
+    "description": "Name of the Spanish speech recognition model."
+  },
   "modelVoice": "Voice (Supertonic 3)",
   "@modelVoice": {
     "description": "Name of the text-to-speech model."

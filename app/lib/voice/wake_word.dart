@@ -9,13 +9,20 @@ class WakeWord {
   DateTime? _armedUntil;
 
   /// What [text] asks Minerva, without the wake word: empty after "Minerva" alone (the next
-  /// utterance within [window] is hers), null when it is not addressed to her.
-  String? take(String text, DateTime now) {
+  /// utterance within [window] is hers, judged at [speechStart] if given so long commands do not
+  /// expire while being spoken), null when it is not addressed to her.
+  ///
+  /// Empty or punctuation-only transcripts do not disarm a pending wake word.
+  String? take(String text, DateTime now, {DateTime? speechStart}) {
+    if (!_wordy.hasMatch(text)) return null;
     final rest = strip(text);
     final armed = _armedUntil;
-    _armedUntil = rest != null && rest.isEmpty ? now.add(window) : null;
-    if (rest != null) return rest;
-    return armed != null && now.isBefore(armed) ? text : null;
+    if (rest != null) {
+      _armedUntil = rest.isEmpty ? now.add(window) : null;
+      return rest;
+    }
+    _armedUntil = null;
+    return armed != null && (speechStart ?? now).isBefore(armed) ? text : null;
   }
 
   /// Forgets a pending "Minerva" alone.
@@ -89,7 +96,9 @@ class WakeWord {
   static final _aloneStart = RegExp(r'^(m[iey]+n|m[iey]+r[aeiou]*b|n[iey]+[nr])');
 
   /// What may come before such an utterance ("Oye, mine vaan."), as [_sound] writes it.
-  static const _fillers = {'oye', 'oe', 'ey', 'ei', 'e', 'ola', 'y', 'i', 'a', 'bale', 'ok', 'okay', 'pues', 'bueno', 'ber', 'm', 'mm'};
+  static const _fillers = {
+    'oye', 'oe', 'ey', 'ei', 'e', 'ola', 'ello', 'y', 'i', 'a', 'bale', 'ok', 'okay', 'pues', 'bueno', 'ber', 'm', 'mm',
+  };
 
   /// Longest such utterance, in letters ("minerban", "minetaba").
   static const _aloneLetters = 10;

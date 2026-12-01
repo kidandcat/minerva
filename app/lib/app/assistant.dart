@@ -242,6 +242,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   bool get onPhone => phone?.active ?? false;
 
   late final Listener _listener;
+  bool _listenerReady = false;
+  int _langSyncSeq = 0;
   late final Speaker _speaker;
   /// The conversation, on [brainModel]'s provider (replaced when the user switches it).
   late BrainSession _brain;
@@ -624,8 +626,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         ),
         VoiceTools(speakers: _speakers, levels: _levels, owner: _profile, knownTools: () => _toolNames),
       ];
-      _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: speechLanguage);
-      _listener = await Listener.start(vadModel: models.vad, parakeetDir: models.parakeet);
+      final lang = speechLanguage;
+      final langDir = models.sttDirIfInstalled(lang);
+      _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: lang);
+      _listener = await Listener.start(
+        vadModel: models.vad,
+        parakeetDir: models.parakeet,
+        language: lang,
+        languageModelDir: langDir,
+      );
+      _listenerReady = true;
+      if (langDir == null && models.hasLanguageStt(lang)) unawaited(_syncListenerLanguage());
       final tools = brainTools(providers);
       DisplayMcpServer server({bool loader = false}) => DisplayMcpServer(
             tools: tools,
@@ -704,9 +715,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   // ---------------------------------------------------------------- language
 
   /// Changes Minerva's language ([code] one of [languageChoices], or null to follow the OS): the
-  /// UI, the voice and the native menus at once, and the brain (told now, and in its prompt from
-  /// the next start). Returns the brain's new language section. [tell]: notify the brain (not
-  /// needed when it asked for the change itself).
+  /// UI, the voice, speech recognition and the native menus at once, and the brain (told now,
+  /// and in its prompt from the next start). Returns the brain's new language section. [tell]:
+  /// notify the brain (not needed when it asked for the change itself).
   @override
   Future<String> setLanguage(String? code, {bool tell = true}) async {
     code = validLanguage(code);
@@ -715,10 +726,36 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     await window.setLanguage(code);
     languageSetting.value = code;
     _speaker.language = speechLanguage;
+    await _syncListenerLanguage();
     final section = languagePromptSection(speechLanguage, strings);
     if (tell) notify('[settings] The user changed Minerva\'s language.\n$section');
     notifyListeners();
     return section;
+  }
+
+  Future<void> _syncListenerLanguage() async {
+    if (!_listenerReady) return;
+    final seq = ++_langSyncSeq;
+    final lang = speechLanguage;
+    final installed = models.sttDirIfInstalled(lang);
+    try {
+      await _listener.setLanguage(lang, modelDir: installed);
+    } catch (e) {
+      debugPrint('stt language ($lang): $e');
+      return;
+    }
+    if (installed == null && models.hasLanguageStt(lang)) {
+      unawaited(() async {
+        try {
+          final dir = await models.sttForLanguage(lang);
+          if (seq == _langSyncSeq && dir != null && _listenerReady) {
+            await _listener.setLanguage(lang, modelDir: dir);
+          }
+        } catch (e) {
+          debugPrint('stt model ($lang): $e');
+        }
+      }());
+    }
   }
 
   // ---------------------------------------------------------------- wake word
@@ -1363,7 +1400,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         if (wakeActive) {
           // Only what begins with "Minerva" (or follows "Minerva" alone) is for her, also after it
           // stopped her voice.
-          final rest = _wake.take(said, DateTime.now());
+          final speechStart = e.speechEnd.subtract(Duration(microseconds: (e.seconds * 1000000).round()));
+          final rest = _wake.take(said, DateTime.now(), speechStart: speechStart);
           if (rest == null) {
             debugPrint('wake word: ignored ${e.seconds.toStringAsFixed(1)}s ("$said")'
                 '${wasBargeIn ? ', her voice stopped' : ''}');
@@ -2124,6 +2162,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       workers.dispose();
       _brainSub?.cancel();
       _brain.dispose();
+      _listenerReady = false;
       _listener.dispose();
       _speaker.dispose();
       unawaited(_mcp.stop());
