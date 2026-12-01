@@ -388,6 +388,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   void cancelPin() => _endPinEntry(null);
 
+  @override
+  void goHome() {
+    display.callTool('clear', const {});
+    // The desktop forgets the view too, or it would come back when the phone joins again.
+    link.send({'t': 'home'});
+  }
+
   void _endPinEntry(String? pin) {
     final e = _pinEntry;
     _pinEntry = null;

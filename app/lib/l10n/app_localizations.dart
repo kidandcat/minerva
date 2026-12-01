@@ -164,6 +164,12 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 worker working} other{{count} workers working}}'**
   String backgroundJobs(int count);
 
+  /// Tooltip of the small home button under a view: clears it and shows the idle screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to home'**
+  String get goHome;
+
   /// Status bar note while nobody can hear the Mac (output muted or at volume 0).
   ///
   /// In en, this message translates to:

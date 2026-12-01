@@ -58,6 +58,9 @@ import 'dart:typed_data';
 ///                                                     wrote it, EXIF orientation not applied)
 ///                     idle {n}                        voice queue drained after n voice frames
 ///                     event {text}                    a display action ("[display] ...")
+///                     home                            the user tapped the home button: the view
+///                                                     was cleared on the phone, the host forgets
+///                                                     it too (as with the clear tool)
 ///                     vault {name, description, fields: [{name, value, secret}]}
 ///                                                     a credential typed in a vault form; the
 ///                                                     host saves it in its vault, never in the

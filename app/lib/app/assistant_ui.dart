@@ -39,6 +39,10 @@ abstract interface class AssistantUi implements Listenable {
   /// The PIN typed for [pinPrompt], or giving up on it.
   void submitPin(String pin);
   void cancelPin();
+
+  /// The user tapped the home button under a view: the view goes away and the idle screen is
+  /// back, as with the clear tool (the brain is not told; get_state shows the display empty).
+  void goHome();
 }
 
 /// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry

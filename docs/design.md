@@ -815,6 +815,7 @@ works on the desktop; it uses the phone when the user asks for something there.
     `settings{brain,workers,catalog,fast_unavailable,language}` (whenever they change);
   - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
     control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
+    `home` (the user tapped the home button: the desktop clears its display and log too),
     `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
     `set{brain?,workers?,language?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
@@ -1308,6 +1309,10 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 - Full-window display, no chat. Bottom: mic state, thinking strip, last transcript (fades).
 - **One view at a time**: every `show`, `form`, `video` or `html` replaces what is on screen; there
   is no history of previous views.
+- **Home button**: while a view is on screen (`show`, `form`, `video`, `html`), a small, discreet
+  home button appears at the bottom-left of the status bar (after the usage rings, so it never
+  covers the view or changes its size or overflow). Tapping it clears the view and returns to the
+  idle screen, syncing with the phone/desktop (`home` / `clear`) without telling the brain.
 - **No scrolling**: one view = one screen; views are kept short.
 - **Side columns**: while nothing is shown, cards float at the orb's sides, the workers on the right
   and the projects on the left (`ProjectsPanel`, up to 30, the most recently active first). The

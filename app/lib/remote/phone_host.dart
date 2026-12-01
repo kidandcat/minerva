@@ -50,6 +50,8 @@ class PhoneHost extends ChangeNotifier {
   void Function(Float32List samples)? onMic;
   void Function(String text)? onEvent;
 
+  /// The user tapped the home button on the phone: its view is gone.
+  void Function()? onHome;
 
   /// A credential the user typed in a vault form on the phone (for the vault, not the brain).
   void Function(VaultSubmission submission)? onVault;
@@ -127,6 +129,8 @@ class PhoneHost extends ChangeNotifier {
         if (active && text is String && text.length < 8000 && (text.startsWith('[display] ') || text.startsWith('[page] '))) {
           onEvent?.call(text);
         }
+      case 'home':
+        if (active) onHome?.call();
       case 'vault':
         final submission = VaultSubmission.fromJson(m);
         if (active && submission != null) onVault?.call(submission);

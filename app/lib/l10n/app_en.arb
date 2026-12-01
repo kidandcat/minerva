@@ -64,6 +64,10 @@
       }
     }
   },
+  "goHome": "Back to home",
+  "@goHome": {
+    "description": "Tooltip of the small home button under a view: clears it and shows the idle screen."
+  },
   "micMuted": "Muted · turn the Mac's volume up to hear her",
   "@micMuted": {
     "description": "Status bar note while nobody can hear the Mac (output muted or at volume 0)."

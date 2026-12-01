@@ -59,6 +59,9 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get goHome => 'Volver al inicio';
+
+  @override
   String get micMuted => 'Silenciada · sube el volumen del Mac para oírla';
 
   @override

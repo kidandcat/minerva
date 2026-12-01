@@ -422,6 +422,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   @override
+  void goHome() {
+    if (onPhone) unawaited(_onPhoneTool('clear', const {}));
+    _clearDisplay();
+  }
+
+  /// The view on the display goes away, and from the log the phone and the Mac rebuild it from.
+  void _clearDisplay() {
+    display.callTool('clear', const {});
+    _displayLog.record('clear', const {});
+    notifyListeners();
+  }
+
+  @override
   bool ready = false;
   @override
   String? error;
@@ -1136,6 +1149,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final p = phone = PhoneHost(relay: _relay, key: phoneKeys.key!, playRate: _speaker.sampleRate, log: _displayLog)
       ..onMic = _onPhoneMic
       ..onEvent = _onDisplayEvent
+      // The phone already cleared its own display.
+      ..onHome = _clearDisplay
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
 

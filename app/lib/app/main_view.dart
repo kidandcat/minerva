@@ -133,8 +133,14 @@ class MainView extends StatelessWidget {
             ),
           ),
           // The workers' count only when their cards are not on screen (a view is shown, or the
-          // window is narrow).
-          StatusBar(assistant: a, actions: actions, leading: leading, jobs: right == null || !sides),
+          // window is narrow). Under a view, a home button clears it.
+          StatusBar(
+            assistant: a,
+            actions: actions,
+            leading: leading,
+            jobs: right == null || !sides,
+            onHome: showing ? a.goHome : null,
+          ),
         ],
       );
     });
@@ -142,9 +148,18 @@ class MainView extends StatelessWidget {
 }
 
 class StatusBar extends StatelessWidget {
-  const StatusBar({super.key, required this.assistant, this.actions = const [], this.leading, this.jobs = true});
+  const StatusBar({
+    super.key,
+    required this.assistant,
+    this.actions = const [],
+    this.leading,
+    this.jobs = true,
+    this.onHome,
+  });
 
   static const height = 52.0;
+
+  static const homeKey = ValueKey('home-button');
 
   final AssistantUi assistant;
   final List<Widget> actions;
@@ -152,6 +167,11 @@ class StatusBar extends StatelessWidget {
 
   /// Shows how many background jobs run.
   final bool jobs;
+
+  /// Back to the idle screen: a small home button after [leading] (null: no button, nothing is
+  /// on screen). It lives in the bar, under the view, so it never covers the view nor changes
+  /// its size.
+  final VoidCallback? onHome;
 
   @override
   Widget build(BuildContext context) {
@@ -165,6 +185,23 @@ class StatusBar extends StatelessWidget {
       child: Row(
         children: [
           ?leading,
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 250),
+            child: onHome == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: EdgeInsets.only(left: leading == null ? 0 : 8),
+                    child: IconButton(
+                      key: StatusBar.homeKey,
+                      tooltip: l.goHome,
+                      onPressed: onHome,
+                      iconSize: 20,
+                      color: Colors.white38,
+                      hoverColor: const Color(0x1FFFFFFF),
+                      icon: const Icon(Icons.home_outlined),
+                    ),
+                  ),
+          ),
           const Spacer(),
           if (!a.ready) ...[
             Text(a.linkNote.isNotEmpty ? a.linkNote : l.loadingVoice,

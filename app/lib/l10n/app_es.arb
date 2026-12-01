@@ -11,6 +11,7 @@
   "startFailed": "No se pudo arrancar: {error}",
   "loadingVoice": "Cargando la voz…",
   "backgroundJobs": "{count, plural, =1{1 worker trabajando} other{{count} workers trabajando}}",
+  "goHome": "Volver al inicio",
   "micMuted": "Silenciada · sube el volumen del Mac para oírla",
   "linkNoteOnPhone": "Móvil conectado · el Mac está en silencio",
   "phoneConnected": "Móvil conectado",

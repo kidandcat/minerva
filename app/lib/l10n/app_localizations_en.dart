@@ -58,6 +58,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get goHome => 'Back to home';
+
+  @override
   String get micMuted => 'Muted · turn the Mac\'s volume up to hear her';
 
   @override
