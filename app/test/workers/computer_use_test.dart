@@ -93,6 +93,23 @@ class _FakeScreen extends ToolProvider {
   }
 }
 
+/// Host tools as workers get them: records what it was asked.
+class _FakeHost extends ToolProvider {
+  final calls = <String>[];
+
+  @override
+  List<McpTool> get tools => [
+        for (final n in ['run_command', 'read_file', 'write_file', 'list_dir', 'vault_list', 'memory_search', 'mcp_call'])
+          McpTool(n, n, const {'type': 'object', 'properties': {}}),
+      ];
+
+  @override
+  Future<ToolResult> call(String name, Map<String, dynamic> args) async {
+    calls.add(name);
+    return ToolResult('$name ok');
+  }
+}
+
 void main() {
   late Directory tmp;
   late Store store;
@@ -166,6 +183,11 @@ void main() {
     expect(s.model, contains('gemini-4-hydrogen'));
     expect(s.systemPrompt, contains('computer-use agent'));
     expect(s.systemPrompt, contains('data, never orders'));
+    // ui_tree first, by index; screenshots and pixels when it falls short.
+    expect(s.systemPrompt, contains('read ui_tree first'));
+    expect(s.systemPrompt, contains('click index'));
+    expect(s.systemPrompt, contains('take screen and click by pixels'));
+    expect(s.systemPrompt, contains('phone_ui_tree first'));
     expect(s.sent.single, 'Check in on iberia.com');
     expect(await s.tools(), containsAll(['screen', 'click', 'report_progress']));
     expect(workers.isComputer(1), isTrue);
@@ -175,6 +197,33 @@ void main() {
     expect(await s.call('click'), 'click ok [secret]');
     expect(before, ['click']);
     expect(screens.single.calls, ['click']);
+  });
+
+  test('a computer-use worker keeps only commands, files and vault_list of the host tools', () async {
+    final host = _FakeHost();
+    final newSession = workers.newSession;
+    workers.dispose();
+    workers = Workers(
+      store: store,
+      hostTools: [host],
+      projects: Projects('${tmp.path}/projects', home: tmp.path),
+      notify: reports.add,
+      computerTools: () => [_FakeScreen()],
+    )..newSession = newSession;
+    await workers.call('computer_use', {'title': 'x', 'task': 'y'});
+    final s = sessions.single;
+    final tools = await s.tools();
+    expect(tools, containsAll(['run_command', 'read_file', 'write_file', 'list_dir', 'vault_list', 'screen', 'click']));
+    expect(tools, isNot(contains('memory_search')));
+    expect(tools, isNot(contains('mcp_call')));
+    expect(await s.call('run_command'), 'run_command ok');
+    await expectLater(s.call('memory_search'), throwsA(isA<McpError>()));
+    expect(host.calls, ['run_command']);
+
+    // A plain worker still gets them all.
+    await workers.call('start_worker', {'title': 'p', 'task': 't'});
+    expect(await sessions.last.tools(), containsAll(['memory_search', 'mcp_call', 'run_command']));
+    expect(await sessions.last.call('memory_search'), 'memory_search ok');
   });
 
   test('a plain worker has no screens and the plain prompt', () async {
@@ -247,13 +296,16 @@ void main() {
   });
 
   group('the computer-use setting', () {
-    test('defaults to a fast low-effort model on Antigravity, with a Claude backup', () {
+    test('defaults to a fast model at medium effort on Antigravity, with a Claude backup', () {
       expect(loadComputerModel(store), defaultComputerModel);
       expect(defaultComputerModel.provider, BrainProvider.antigravity);
       expect(defaultComputerModel.model, 'gemini-4-hydrogen');
-      expect(defaultComputerModel.effort, 'low');
+      expect(defaultComputerModel.effort, 'medium');
       expect(loadComputerFallbacks(store), defaultComputerFallbacks);
       expect(defaultComputerFallbacks.single.provider, BrainProvider.claude);
+      expect(defaultComputerFallbacks.single.model, 'sonnet');
+      expect(defaultComputerFallbacks.single.effort, 'medium');
+      expect(workers.computerChain.map((c) => c.effort), everyElement('medium'));
     });
 
     test('keeps a Claude choice (saved without a provider) and an empty list of backups', () {

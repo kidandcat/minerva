@@ -297,13 +297,14 @@ const antigravityWorkerModel =
 const codexBrainModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'low');
 const codexWorkerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'medium');
 
-/// What computer use runs on unless the user picks otherwise: a fast model at low thinking, as it
-/// takes many short steps (look, click, look again), each with a screenshot. On Antigravity out of
-/// the box, with Claude's as its backup ([defaultComputerFallbacks]).
+/// What computer use runs on unless the user picks otherwise: a fast model, as it takes many short
+/// steps (read the tree or look, click, check), at medium thinking: at low it guessed targets and
+/// skipped checks (worker 175). On Antigravity out of the box, with Claude's as its backup
+/// ([defaultComputerFallbacks]).
 const defaultComputerModel =
-    ModelChoice(provider: BrainProvider.antigravity, model: 'gemini-4-hydrogen', effort: 'low');
-const claudeComputerModel = ModelChoice(model: 'sonnet', effort: 'low');
-const codexComputerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-5.6-luna', effort: 'low');
+    ModelChoice(provider: BrainProvider.antigravity, model: 'gemini-4-hydrogen', effort: 'medium');
+const claudeComputerModel = ModelChoice(model: 'sonnet', effort: 'medium');
+const codexComputerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-5.6-luna', effort: 'medium');
 
 /// Computer use's backups until the user sets its model: a Mac without Antigravity (or with it
 /// out) still has one.

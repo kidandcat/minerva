@@ -43,13 +43,39 @@ class Screenshot {
   ({double x, double y}) toScreen(num x, num y) => (x: originX + x * scale, y: originY + y * scale);
 }
 
+/// The accessibility tree of one window, from [Computer.tree].
+class AxTree {
+  AxTree({required this.text, required this.count, required this.app, required this.pid});
+
+  factory AxTree.fromMap(Map<Object?, Object?> m) => AxTree(
+        text: m['text'] as String? ?? '',
+        count: (m['count'] as num?)?.toInt() ?? 0,
+        app: m['app'] as String? ?? '',
+        pid: (m['pid'] as num?)?.toInt() ?? 0,
+      );
+
+  /// One element per line, one space of indentation per level: ` [12] field "To" = "ana@x.com"`.
+  final String text;
+  final int count;
+  final String app;
+  final int pid;
+
+  late final Map<int, String> _lines = {
+    for (final m in RegExp(r'^\s*\[(\d+)\] (.*)$', multiLine: true).allMatches(text))
+      int.parse(m.group(1)!): m.group(2)!,
+  };
+
+  /// The line of element [index] without the index, e.g. `button "Send"`.
+  String? line(int index) => _lines[index];
+}
+
 /// The element under a screen point, from [Computer.elementAt].
 typedef HitElement = ({String line, String app, int pid});
 
 /// Dart side of the `minerva/computer` method channel (macos/Runner/ComputerControl.swift).
 ///
 /// Coordinates are global screen points. Errors arrive as [PlatformException] with codes such as
-/// `no_accessibility`, `no_screen`, `bad_args`, `not_found`.
+/// `no_accessibility`, `no_screen`, `bad_index`, `gone`, `bad_args`, `not_found`.
 class Computer {
   Computer({MethodChannel? channel}) : _channel = channel ?? const MethodChannel(channelName);
 
@@ -86,6 +112,12 @@ class Computer {
       (await _call<Map>('screenshot', {'windowId': windowId, 'region': region}))!,
       windowId: windowId);
 
+  /// Accessibility tree of the focused window of [pid] (the app in front when null), only what
+  /// shows inside [region] (screen points: x, y, w, h) when given. Its `[n]` indexes are what
+  /// [click], [moveTo] and [type] take until the next tree.
+  Future<AxTree> tree({int? pid, int maxNodes = 200, List<double>? region}) async =>
+      AxTree.fromMap((await _call<Map>('tree', {'pid': pid, 'maxNodes': maxNodes, 'region': region}))!);
+
   /// The element under a screen point, or null.
   Future<HitElement?> elementAt(double x, double y) async {
     final m = await _call<Map>('elementAt', {'x': x, 'y': y});
@@ -93,21 +125,26 @@ class Computer {
     return (line: m['line'] as String? ?? '', app: m['app'] as String? ?? '', pid: (m['pid'] as num?)?.toInt() ?? 0);
   }
 
-  /// Clicks the screen point [x],[y] [count] times (1-3) with [button] (left, right, middle),
-  /// holding [modifiers] (e.g. `cmd`, `cmd+shift`).
+  /// Clicks element [index] of the last [tree] (a plain left click on a button or link presses it
+  /// through AX), or the screen point [x],[y], [count] times (1-3) with [button] (left, right,
+  /// middle), holding [modifiers] (e.g. `cmd`, `cmd+shift`).
   Future<String> click({
-    required double x,
-    required double y,
+    int? index,
+    double? x,
+    double? y,
     String button = 'left',
     int count = 1,
     String? modifiers,
   }) async =>
-      await _call<String>(
-          'click', {'x': x, 'y': y, 'button': button, 'count': count, 'modifiers': modifiers}) ??
+      await _call<String>('click',
+          {'index': index, 'x': x, 'y': y, 'button': button, 'count': count, 'modifiers': modifiers}) ??
       '';
 
   /// Moves the pointer to the screen point [x],[y] and leaves it there.
   Future<String> move(double x, double y) async => await _call<String>('move', {'x': x, 'y': y}) ?? '';
+
+  /// Moves the pointer onto element [index] of the last [tree] and leaves it there.
+  Future<String> moveTo(int index) async => await _call<String>('move', {'index': index}) ?? '';
 
   /// Drags with the left button from [x],[y] to [toX],[toY], holding [modifiers].
   Future<String> drag({
@@ -119,8 +156,10 @@ class Computer {
   }) async =>
       await _call<String>('drag', {'x': x, 'y': y, 'toX': toX, 'toY': toY, 'modifiers': modifiers}) ?? '';
 
-  /// Types [text] at the keyboard focus (newlines press Return).
-  Future<String> type(String text) async => await _call<String>('type', {'text': text}) ?? '';
+  /// Types [text] at the keyboard focus (newlines press Return), focusing element [index] of the
+  /// last [tree] first.
+  Future<String> type(String text, {int? index}) async =>
+      await _call<String>('type', {'text': text, 'index': index}) ?? '';
 
   /// Presses a key combo such as `cmd+t`, `return`, `cmd+shift+4`, [repeat] times.
   Future<String> key(String combo, {int repeat = 1}) async =>

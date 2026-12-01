@@ -4,10 +4,11 @@ import Cocoa
 import FlutterMacOS
 import ScreenCaptureKit
 
-/// Computer use for the brain, by screenshots and pixels only (like Anthropic's computer use tool):
-/// see the screen or zoom into part of it, move the pointer, click, drag, type, press keys,
-/// scroll, open and activate apps. There is no accessibility tree for the model; the AX API only
-/// names the element under a click (elementAt), so the result can confirm the target.
+/// Computer use for the computer-use workers: see the screen or zoom into part of it, read the
+/// accessibility tree of a window (ui_tree, `[n]` per element), move the pointer, click, drag,
+/// type, press keys, scroll, open and activate apps. Elements of the last tree are targeted by
+/// index (exact, and buttons are pressed through AX); anything else by screen point. The AX API
+/// also names the element under a click (elementAt), so the result can confirm the target.
 ///
 /// All coordinates are global screen points with the origin at the top-left of the main display
 /// (the space used by CGEvent, CGWindowList and the AX API).
@@ -18,11 +19,12 @@ import ScreenCaptureKit
 ///   windows                                 -> [{id, pid, app, title, x, y, w, h}]
 ///   screenshot {windowId?, region?}         -> {jpeg, width, height, originX, originY, scale}
 ///                                              (region: [x, y, w, h], a zoom into that part)
+///   tree {pid?, maxNodes, region?}          -> {text, count, app, pid}  (region: [x, y, w, h])
 ///   elementAt {x, y}                        -> {line, app, pid}  (nil when nothing is there)
-///   click {x, y, button, count, modifiers?} -> String  (button: left, right, middle; count 1-3)
-///   move {x, y}                             -> String
+///   click {index? | x, y, button, count, modifiers?} -> String  (button: left, right, middle; count 1-3)
+///   move {index? | x, y}                    -> String
 ///   drag {x, y, toX, toY, modifiers?}       -> String
-///   type {text}                             -> String
+///   type {text, index?}                     -> String
 ///   key {combo, repeat?}                    -> String
 ///   scroll {dx, dy, x?, y?, modifiers?}     -> String
 ///   open {target}                           -> String
@@ -31,8 +33,10 @@ import ScreenCaptureKit
 /// modifiers is a combo of modifier keys such as "cmd" or "cmd+shift", held during the action.
 final class ComputerControl: NSObject {
   private let channel: FlutterMethodChannel?
-  /// AX and event work runs here, off the main thread.
+  /// AX and event work runs here, off the main thread; it also guards [cache].
   private let queue = DispatchQueue(label: "minerva.computer")
+  /// Elements of the last `tree`, by the index printed next to them.
+  private var cache: [Int: AXUIElement] = [:]
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "minerva/computer", binaryMessenger: messenger)
@@ -87,16 +91,25 @@ final class ComputerControl: NSObject {
       return apps()
     case "windows":
       return windows()
+    case "tree":
+      var region: CGRect?
+      if let r = args["region"] as? [NSNumber], r.count == 4 {
+        region = CGRect(x: r[0].doubleValue, y: r[1].doubleValue, width: r[2].doubleValue, height: r[3].doubleValue)
+      }
+      return try tree(pid: int("pid").map { pid_t($0) }, maxNodes: int("maxNodes") ?? 200, region: region)
     case "elementAt":
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("x and y are required") }
       return try elementAt(CGPoint(x: x, y: y))
     case "click":
       let button: CGMouseButton = str("button") == "right" ? .right : str("button") == "middle" ? .center : .left
       let count = max(1, min(3, int("count") ?? 1))
-      guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("x and y are required") }
-      return try click(at: CGPoint(x: x, y: y), button: button, count: count, flags: try modifiers(str("modifiers")))
+      let flags = try modifiers(str("modifiers"))
+      if let index = int("index") { return try click(index: index, button: button, count: count, flags: flags) }
+      guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
+      return try click(at: CGPoint(x: x, y: y), button: button, count: count, flags: flags)
     case "move":
-      guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("x and y are required") }
+      if let index = int("index") { return try move(index: index) }
+      guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
       return try move(to: CGPoint(x: x, y: y))
     case "drag":
       guard let x = num("x"), let y = num("y"), let toX = num("toX"), let toY = num("toY") else {
@@ -105,7 +118,7 @@ final class ComputerControl: NSObject {
       return try drag(from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), flags: try modifiers(str("modifiers")))
     case "type":
       guard let text = str("text") else { throw ComputerError.badArgs("text is required") }
-      return try type(text)
+      return try type(text, index: int("index"))
     case "key":
       guard let combo = str("combo") else { throw ComputerError.badArgs("combo is required") }
       return try key(combo, repeat: max(1, min(50, int("repeat") ?? 1)))
@@ -185,6 +198,15 @@ final class ComputerControl: NSObject {
       ])
     }
     return out
+  }
+
+  /// The app the user is working in: the frontmost one, or, when Minerva itself is in front, the
+  /// owner of the topmost window of another regular app.
+  private func targetPid() -> pid_t? {
+    if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != Self.ownPid {
+      return front.processIdentifier
+    }
+    return (windows().first?["pid"] as? Int).map { pid_t($0) }
   }
 
   private func appName(_ pid: pid_t) -> String {
@@ -293,6 +315,20 @@ final class ComputerControl: NSObject {
     "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXSlider", "AXMenuItem", "AXDisclosureTriangle",
     "AXIncrementor", "AXColorWell", "AXTab", "AXSwitch", "AXSegmentedControl", "AXDateField",
   ]
+  /// Roles worth pressing with AXPress instead of a synthetic click.
+  private static let pressableRoles: Set<String> = [
+    "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXPopUpButton", "AXMenuButton",
+    "AXDisclosureTriangle", "AXTab", "AXSwitch",
+  ]
+  /// Subtrees that are noise for the model.
+  private static let skippedRoles: Set<String> = ["AXScrollBar", "AXGrowArea", "AXValueIndicator", "AXSplitter"]
+  /// Roles that only hold others: not printed when nothing inside them is.
+  private static let containerRoles: Set<String> = [
+    "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXToolbar", "AXList", "AXOutline",
+    "AXTable", "AXRow", "AXColumn", "AXCell", "AXTabGroup", "AXWebArea", "AXBrowser", "AXUnknown", "",
+  ]
+  /// Roles whose frame is a viewport: what lies outside it is scrolled away.
+  private static let viewportRoles: Set<String> = ["AXScrollArea", "AXWebArea"]
   /// Short role names (others lose their "AX" and are lowercased).
   private static let roleNames: [String: String] = [
     "AXTextField": "field", "AXTextArea": "textarea", "AXSearchField": "search", "AXPopUpButton": "popup",
@@ -317,6 +353,7 @@ final class ComputerControl: NSObject {
     var subrole = ""
     var frame = CGRect.null
     var enabled = true
+    var children: [AXUIElement] = []
   }
 
   private static let nodeAttributes = [
@@ -324,12 +361,18 @@ final class ComputerControl: NSObject {
     kAXPlaceholderValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
     kAXHelpAttribute, kAXSubroleAttribute,
   ] as CFArray
+  private static let nodeAttributesWithChildren = [
+    kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
+    kAXPlaceholderValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
+    kAXHelpAttribute, kAXSubroleAttribute, kAXChildrenAttribute,
+  ] as CFArray
 
-  private func read(_ el: AXUIElement) -> Node {
+  private func read(_ el: AXUIElement, children: Bool = false) -> Node {
     var n = Node()
     var raw: CFArray?
-    guard AXUIElementCopyMultipleAttributeValues(el, Self.nodeAttributes, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
-      == .success, let values = raw as? [AnyObject], values.count == 10
+    let attributes = children ? Self.nodeAttributesWithChildren : Self.nodeAttributes
+    guard AXUIElementCopyMultipleAttributeValues(el, attributes, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
+      == .success, let values = raw as? [AnyObject], values.count == (children ? 11 : 10)
     else { return n }
     n.role = Self.string(values[0])
     n.title = Self.string(values[1])
@@ -342,6 +385,11 @@ final class ComputerControl: NSObject {
     if let e = values[7] as? NSNumber, CFGetTypeID(e) == CFBooleanGetTypeID() { n.enabled = e.boolValue }
     n.help = Self.string(values[8])
     n.subrole = Self.string(values[9])
+    if children, CFGetTypeID(values[10]) == CFArrayGetTypeID() {
+      // Force-cast: the array holds AXUIElements (a CF type, so `as?` cannot check it).
+      n.children = (values[10] as! [AnyObject]).filter { CFGetTypeID($0) == AXUIElementGetTypeID() }
+        .map { $0 as! AXUIElement }
+    }
     return n
   }
 
@@ -417,6 +465,110 @@ final class ComputerControl: NSObject {
     return line
   }
 
+  /// The accessibility tree of [pid]'s focused window as compact lines, `[n]` before each element
+  /// that click/type take by index. Only what can be seen is listed: elements outside the window,
+  /// scrolled out of their scroll area or web page, outside [region] (screen points), or smaller
+  /// than 2 points are left out, and containers (groups, lists, toolbars…) only when something
+  /// inside them is listed.
+  func tree(pid: pid_t?, maxNodes: Int, region: CGRect? = nil) throws -> [String: Any] {
+    try requireAccessibility()
+    guard let pid = pid ?? targetPid() else { throw ComputerError(code: "not_found", message: "No app in front") }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 2)
+    // Chromium and Electron only build their web accessibility tree when asked to.
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+    var root: AXUIElement?
+    for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+      var v: CFTypeRef?
+      if AXUIElementCopyAttributeValue(app, attr as CFString, &v) == .success, let v = v,
+        CFGetTypeID(v) == AXUIElementGetTypeID()
+      {
+        root = (v as! AXUIElement)
+        break
+      }
+    }
+    if root == nil {
+      var v: CFTypeRef?
+      if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v) == .success,
+        let list = v as? [AnyObject], let first = list.first
+      {
+        root = (first as! AXUIElement)
+      }
+    }
+    let name = appName(pid)
+    guard let window = root else {
+      cache = [:]
+      return ["text": "\(name): no window", "count": 0, "app": name, "pid": Int(pid)]
+    }
+
+    let top = read(window, children: true)
+    var view = Self.hasArea(top.frame) ? top.frame : CGRect.infinite
+    if let region = region { view = view.intersection(region) }
+    var lines = ["\(name) window \"\(Self.clip(top.title))\"" + (region == nil ? "" : ", region only")]
+    var elements: [Int: AXUIElement] = [:]
+    var count = 0
+    var visited = 0
+    let maxVisited = max(maxNodes * 20, 2000)
+    var truncated = false
+
+    /// [parentText] is the full title/description of the nearest printed ancestor: static texts it
+    /// already contains (button captions, row summaries) are not printed again, nor groups that
+    /// only repeat it. [clip] is the part of the screen that shows inside the ancestors' viewports.
+    func walk(_ el: AXUIElement, _ node: Node, depth: Int, parentText: String, clip: CGRect) {
+      for child in node.children {
+        if count >= maxNodes || visited >= maxVisited {
+          truncated = true
+          return
+        }
+        visited += 1
+        let n = read(child, children: true)
+        if Self.skippedRoles.contains(n.role) { continue }
+        var inner = clip
+        if !n.frame.isNull {
+          if n.frame.width < 2 || n.frame.height < 2 {
+            // Collapsed (or a hairline): only its children may still show.
+            if n.children.isEmpty { continue }
+          } else {
+            // Off-window, scrolled away or outside the region: skip the whole subtree.
+            let seen = n.frame.intersection(clip)
+            if seen.isNull || seen.width < 1 || seen.height < 1 { continue }
+            if Self.viewportRoles.contains(n.role) { inner = seen }
+          }
+        }
+        let l = Self.label(n)
+        let text = n.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duplicate = !parentText.isEmpty
+          && (n.role == "AXStaticText"
+            ? (text.isEmpty ? l.isEmpty || parentText.contains(l) : parentText.contains(text))
+            : n.role == "AXGroup" && !l.isEmpty && parentText.contains(n.title + n.desc))
+        let show = !duplicate && !(n.role == "AXImage" && l.isEmpty)
+          && (!l.isEmpty || Self.interactiveRoles.contains(n.role) || !Self.clip(n.value).isEmpty && Self.valueRoles.contains(n.role))
+        if show {
+          count += 1
+          elements[count] = child
+          lines.append(String(repeating: " ", count: depth) + "[\(count)] " + Self.describe(n))
+          let before = count
+          walk(child, n, depth: depth + 1, parentText: n.title + " " + n.desc, clip: inner)
+          // A container with nothing listed inside says nothing the model can use.
+          if count == before, Self.containerRoles.contains(n.role) {
+            lines.removeLast()
+            elements[count] = nil
+            count -= 1
+          }
+        } else {
+          walk(child, n, depth: depth, parentText: parentText, clip: inner)
+        }
+      }
+    }
+    walk(window, top, depth: 0, parentText: top.title, clip: view)
+    if truncated {
+      lines.append("… stopped at \(count) elements, more not listed: pass region (part of the last screen) to read one part")
+    }
+    cache = elements
+    return ["text": lines.joined(separator: "\n"), "count": count, "app": name, "pid": Int(pid)]
+  }
+
   func elementAt(_ p: CGPoint) throws -> [String: Any]? {
     try requireAccessibility()
     guard let found = element(at: p) else { return nil }
@@ -462,9 +614,49 @@ final class ComputerControl: NSObject {
     return nil
   }
 
+  private func cached(_ index: Int) throws -> AXUIElement {
+    guard let el = cache[index] else {
+      throw ComputerError(code: "bad_index", message: "Unknown element [\(index)]: call ui_tree again")
+    }
+    return el
+  }
+
+  /// Where a click on [el] lands: near its center, inside its frame.
+  private func target(_ el: AXUIElement) throws -> CGPoint {
+    let f = read(el).frame
+    guard Self.hasArea(f) else {
+      throw ComputerError(code: "gone", message: "The element is no longer on screen: call ui_tree again")
+    }
+    return Self.landing(near: CGPoint(x: f.midX, y: f.midY), in: f)
+  }
+
   private static func hasArea(_ r: CGRect) -> Bool { !r.isNull && r.width > 0 && r.height > 0 }
 
   // MARK: - Mouse
+
+  /// Clicks element [index] of the last tree: a plain left click on a button, link, checkbox… is
+  /// an AXPress (exact, even when something covers it); anything else a real click on it.
+  func click(index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
+    try requireAccessibility()
+    let el = try cached(index)
+    let n = read(el)
+    if button == .left, count == 1, flags.isEmpty, Self.pressableRoles.contains(n.role) {
+      // Pressed directly, but the pointer still goes there first, as a hand would.
+      if Self.hasArea(n.frame) {
+        let near = Self.landing(near: CGPoint(x: n.frame.midX, y: n.frame.midY), in: n.frame)
+        try passingThroughOwnWindows { glide(to: near) }
+      }
+      if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+        return "pressed [\(index)] \(Self.describe(n))"
+      }
+    }
+    var pid: pid_t = 0
+    AXUIElementGetPid(el, &pid)
+    bringToFront(pid)
+    let p = try target(el)
+    try postClick(at: p, button: button, count: count, flags: flags)
+    return "clicked [\(index)] \(Self.describe(n))"
+  }
 
   func click(at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags = []) throws -> String {
     try requireAccessibility()
@@ -502,6 +694,15 @@ final class ComputerControl: NSObject {
         }
       }
     }
+  }
+
+  /// Moves the pointer onto element [index] of the last tree and leaves it there.
+  func move(index: Int) throws -> String {
+    try requireAccessibility()
+    let el = try cached(index)
+    let p = try target(el)
+    try passingThroughOwnWindows { glide(to: p) }
+    return "moved the pointer to [\(index)] \(Self.describe(read(el)))"
   }
 
   /// Moves the pointer there and leaves it (hover: tooltips, menus that open on hover).
@@ -675,8 +876,24 @@ final class ComputerControl: NSObject {
 
   // MARK: - Keyboard
 
-  func type(_ text: String) throws -> String {
+  /// Types [text] at the keyboard focus, focusing element [index] of the last tree first (by AX,
+  /// else by clicking it).
+  func type(_ text: String, index: Int? = nil) throws -> String {
     try requireAccessibility()
+    var prefix = ""
+    if let index = index {
+      let el = try cached(index)
+      var pid: pid_t = 0
+      AXUIElementGetPid(el, &pid)
+      bringToFront(pid)
+      let ok = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+      var focused: CFTypeRef?
+      let isFocused = AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focused) == .success
+        && (focused as? Bool ?? false)
+      if !ok || !isFocused { try postClick(at: try target(el), button: .left, count: 1, flags: []) }
+      usleep(100_000)
+      prefix = "focused [\(index)], "
+    }
     let src = CGEventSource(stateID: .combinedSessionState)
     var chunk: [UniChar] = []
     func flush() {
@@ -701,7 +918,7 @@ final class ComputerControl: NSObject {
       chunk.append(contentsOf: units)
     }
     flush()
-    return "typed \(text.count) characters"
+    return prefix + "typed \(text.count) characters"
   }
 
   func key(_ combo: String, repeat times: Int = 1) throws -> String {

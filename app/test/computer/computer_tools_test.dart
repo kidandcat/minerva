@@ -34,6 +34,17 @@ void main() {
       'scroll': (c) => 'scrolled',
       'open': (c) => 'opened',
       'activate': (c) => 'activated',
+      'tree': (c) => {
+            'text': 'Safari window "Iberia"\n[1] field "Email" = ""\n[2] button "Continuar"\n [3] link "Ayuda"\n'
+                '[4] "Vuelos"\n[5] popup "Idioma"',
+            'count': 5,
+            'app': 'Safari',
+            'pid': 7,
+          },
+      'apps': (c) => [
+            {'name': 'Safari', 'pid': 7, 'bundleId': 'com.apple.Safari', 'active': true},
+            {'name': 'Google Chrome', 'pid': 9, 'bundleId': 'com.google.Chrome', 'active': false},
+          ],
       'requestPermissions': (_) => {'accessibility': false, 'screen': false},
     };
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (c) async {
@@ -52,14 +63,127 @@ void main() {
   Map<Object?, Object?> argsOf(String method) => calls.lastWhere((c) => c.method == method).arguments as Map;
   Iterable<MethodCall> callsOf(String method) => calls.where((c) => c.method == method);
 
-  test('there is no accessibility tree: the Mac is used by screenshots and pixels only', () {
+  test('the Mac by accessibility tree and by pixels: ui_tree, screen, zoom and the actions', () {
     final names = [for (final t in tools.tools) t.name];
-    expect(names, isNot(contains('ui_tree')));
-    expect(names, containsAll(['screen', 'zoom', 'click', 'type_text', 'press_key', 'scroll', 'open']));
-    for (final t in tools.tools) {
-      final props = (t.inputSchema['properties'] as Map).keys;
-      expect(props, isNot(contains('index')), reason: t.name);
-    }
+    expect(names, [
+      'ui_tree', 'screen', 'zoom', 'apps', 'windows', 'click', 'type_text', 'press_key', 'scroll', 'open', //
+      'activate',
+    ]);
+    Iterable<Object?> props(String name) =>
+        (tools.tools.firstWhere((t) => t.name == name).inputSchema['properties'] as Map).keys;
+    expect(props('click'), containsAll(['index', 'x', 'y', 'button', 'count', 'modifiers', 'to_x', 'to_y']));
+    expect(props('type_text'), containsAll(['text', 'index']));
+    expect(props('open'), ['target']);
+    expect(props('activate'), ['pid', 'app']);
+  });
+
+  group('ui_tree', () {
+    test('reads the front window, or app pid; its indexes are what click and type_text take', () async {
+      final r = await tools.call('ui_tree', {});
+      expect(r.isError, isFalse);
+      expect(r.text, startsWith('Safari window "Iberia"\n[1] field "Email"'));
+      expect(r.text, isNot(contains('few accessible elements')));
+      expect(argsOf('tree'), {'maxNodes': 200});
+      await tools.call('ui_tree', {'pid': 9});
+      expect(argsOf('tree'), {'pid': 9, 'maxNodes': 200});
+    });
+
+    test('region is [x0,y0,x1,y1] pixels of the last screen, sent as screen points', () async {
+      final none = await tools.call('ui_tree', {
+        'region': [0, 0, 10, 10],
+      });
+      expect(none.isError, isTrue);
+      expect(none.text, contains('call screen first'));
+      await tools.call('screen', {});
+      await tools.call('ui_tree', {
+        'region': [100, 200, 500, 400],
+      });
+      expect(argsOf('tree'), {
+        'maxNodes': 200,
+        'region': [150.0, 325.0, 600.0, 300.0],
+      });
+      for (final bad in [
+        [1, 2, 3],
+        [10, 10, 5, 20],
+      ]) {
+        expect((await tools.call('ui_tree', {'region': bad})).isError, isTrue, reason: '$bad');
+      }
+    });
+
+    test('a window with few elements points to screen and pixels', () async {
+      replies['tree'] = (_) => {'text': 'Figma window "x"\n[1] button "Menu"', 'count': 1, 'app': 'Figma', 'pid': 3};
+      final r = await tools.call('ui_tree', {});
+      expect(r.text, contains('few accessible elements: use screen and click by pixels'));
+    });
+
+    test('does not move Minerva out of the way', () {
+      expect(ComputerTools.needsScreen('ui_tree', {}), isFalse);
+    });
+  });
+
+  group('click and type_text by index', () {
+    test('need a ui_tree first and an index it listed', () async {
+      final before = await tools.call('click', {'index': 2});
+      expect(before.isError, isTrue);
+      expect(before.text, contains('call ui_tree first'));
+      await tools.call('ui_tree', {});
+      final unknown = await tools.call('click', {'index': 42});
+      expect(unknown.isError, isTrue);
+      expect(unknown.text, contains('Unknown element [42]'));
+      expect((await tools.call('type_text', {'text': 'x', 'index': 42})).isError, isTrue);
+      expect(callsOf('click'), isEmpty);
+      expect(callsOf('type'), isEmpty);
+    });
+
+    test('a click on an element goes to native by index, with button, count and modifiers', () async {
+      await tools.call('ui_tree', {});
+      // No screenshot needed: the index is enough.
+      replies['click'] = (_) => 'pressed [2] button "Continuar"';
+      final pressed = await tools.call('click', {'index': 2});
+      expect(argsOf('click'), {'index': 2, 'button': 'left', 'count': 1});
+      expect(pressed.text, 'pressed [2] button "Continuar"');
+      expect(callsOf('elementAt'), isEmpty);
+
+      replies['click'] = (_) => 'clicked [3] link "Ayuda"';
+      final right = await tools.call('click', {'index': 3, 'button': 'right', 'count': 2, 'modifiers': 'cmd'});
+      expect(argsOf('click'), {'index': 3, 'button': 'right', 'count': 2, 'modifiers': 'cmd'});
+      expect(right.text, 'cmd-right-double-clicked [3] link "Ayuda"');
+    });
+
+    test('count 0 hovers over the element; a drag stays in pixels', () async {
+      await tools.call('ui_tree', {});
+      final hover = await tools.call('click', {'index': 5, 'count': 0});
+      expect(argsOf('move'), {'index': 5});
+      expect(hover.text, 'moved the pointer to [5] popup "Idioma"');
+      await tools.call('screen', {});
+      final drag = await tools.call('click', {'index': 5, 'x': 1, 'y': 1, 'to_x': 10, 'to_y': 10});
+      expect(drag.isError, isTrue);
+      expect(callsOf('drag'), isEmpty);
+    });
+
+    test('type_text into an element focuses it first, in native', () async {
+      await tools.call('ui_tree', {});
+      replies['type'] = (_) => 'focused [1], typed 11 characters';
+      final r = await tools.call('type_text', {'text': 'ana@x.com\n', 'index': 1});
+      expect(argsOf('type'), {'text': 'ana@x.com\n', 'index': 1});
+      expect(r.text, 'focused [1], typed 11 characters');
+    });
+
+    test('screenshot: true after a click by index', () async {
+      await tools.call('ui_tree', {});
+      final r = await tools.call('click', {'index': 2, 'screenshot': true});
+      expect(r.jpeg, isNotNull);
+      expect(r.text, contains('Screenshot of the main display'));
+    });
+
+    test('a stale index is native\'s error, passed on', () async {
+      await tools.call('ui_tree', {});
+      replies['click'] = (_) =>
+          throw PlatformException(code: 'gone', message: 'The element is no longer on screen: call ui_tree again');
+      final r = await tools.call('click', {'index': 2});
+      expect(r.isError, isTrue);
+      expect(r.text, contains('call ui_tree again'));
+    });
   });
 
   group('click', () {
@@ -241,13 +365,23 @@ void main() {
     expect(ComputerTools.maxWait, 30);
   });
 
-  test('open runs directly; with pid it brings that app to the front', () async {
+  test('open runs directly; activate brings a running app to the front by pid or name', () async {
     await tools.call('open', {'target': 'Safari'});
     expect(argsOf('open'), {'target': 'Safari'});
-    final r = await tools.call('open', {'pid': 42});
+    expect((await tools.call('open', {})).isError, isTrue);
+
+    final r = await tools.call('activate', {'pid': 42});
     expect(r.text, 'activated');
     expect(argsOf('activate'), {'pid': 42});
-    expect((await tools.call('open', {})).isError, isTrue);
+    await tools.call('activate', {'app': 'chrome'});
+    expect(argsOf('activate'), {'pid': 9});
+    await tools.call('activate', {'app': 'com.apple.safari'});
+    expect(argsOf('activate'), {'pid': 7});
+    final missing = await tools.call('activate', {'app': 'Figma'});
+    expect(missing.isError, isTrue);
+    expect(missing.text, contains('open it instead'));
+    expect((await tools.call('activate', {})).isError, isTrue);
+    expect(callsOf('activate'), hasLength(3));
   });
 
   test('screen of a window passes windowId', () async {
@@ -271,16 +405,15 @@ void main() {
       expect((t.inputSchema['properties'] as Map?)?.containsKey('risky') ?? false, isFalse, reason: t.name);
     }
     expect(tools.handles('show'), isFalse);
-    expect(tools.handles('ui_tree'), isFalse);
   });
 
   test('actions on the screen move Minerva out of the way; reads do not', () {
-    for (final n in ['click', 'type_text', 'press_key', 'scroll', 'open']) {
+    for (final n in ['click', 'type_text', 'press_key', 'scroll', 'open', 'activate']) {
       expect(ComputerTools.needsScreen(n, {}), isTrue, reason: n);
     }
     expect(ComputerTools.needsScreen('screen', {}), isTrue);
     expect(ComputerTools.needsScreen('screen', {'window_id': 7}), isFalse);
-    for (final n in ['zoom', 'apps', 'windows', 'run_command', 'show']) {
+    for (final n in ['ui_tree', 'zoom', 'apps', 'windows', 'run_command', 'show']) {
       expect(ComputerTools.needsScreen(n, {}), isFalse, reason: n);
     }
   });

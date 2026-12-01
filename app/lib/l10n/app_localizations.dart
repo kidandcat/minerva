@@ -701,7 +701,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelComputerNote.
   ///
   /// In en, this message translates to:
-  /// **'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with low effort works best. Applies from its next task.'**
+  /// **'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with medium effort works best. Applies from its next task.'**
   String get modelComputerNote;
 
   /// Model picker tab: the AI providers (Claude, Antigravity, Codex) and their status.

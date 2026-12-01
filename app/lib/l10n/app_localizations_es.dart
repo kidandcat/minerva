@@ -357,7 +357,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get modelComputerNote =>
-      'Uso del ordenador: el agente al que Minerva pasa las tareas en las pantallas del Mac y del móvil (apps, navegador). Lo mejor es un modelo rápido con poco esfuerzo. Se aplica desde su próxima tarea.';
+      'Uso del ordenador: el agente al que Minerva pasa las tareas en las pantallas del Mac y del móvil (apps, navegador). Lo mejor es un modelo rápido con esfuerzo medio. Se aplica desde su próxima tarea.';
 
   @override
   String get modelProviders => 'Proveedores';

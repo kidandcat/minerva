@@ -354,7 +354,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelComputerNote =>
-      'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with low effort works best. Applies from its next task.';
+      'Computer use: the agent Minerva hands tasks on the Mac\'s and the phone\'s screens to (apps, browser). A fast model with medium effort works best. Applies from its next task.';
 
   @override
   String get modelProviders => 'Providers';

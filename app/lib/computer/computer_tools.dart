@@ -5,15 +5,17 @@ import '../tools/tool_provider.dart';
 import '../vault/vault.dart';
 import 'computer.dart';
 
-/// Computer use by screenshots and pixels only, like Anthropic's computer use tool: see the
-/// screen (after a wait), zoom into part of it, click (also double, triple, right, middle, with
+/// Computer use: read a window's accessibility tree (ui_tree, `[n]` per element), see the screen
+/// (after a wait), zoom into part of it, click (also double, triple, right, middle, with
 /// modifiers, a drag, or just a hover), type, press keys, scroll, open apps and bring them to the
-/// front. There is no accessibility tree for the model (design §3.5). They are the computer-use
-/// workers' alone (lib/workers/workers.dart), not the conversation brain's.
+/// front (design §3.5). They are the computer-use workers' alone (lib/workers/workers.dart), not
+/// the conversation brain's.
 ///
-/// Coordinates the model passes (x, y) are pixels of the LAST `screen` image; they are converted
-/// to screen points here, so the model never deals with scale or origin. A `zoom` image is only
-/// for reading: x,y stay pixels of the last `screen`.
+/// An element is targeted by its `index` in the last `ui_tree` (exact, and a plain click on a
+/// button or link presses it through AX) or by pixels. Coordinates the model passes (x, y) are
+/// pixels of the LAST `screen` image; they are converted to screen points here, so the model
+/// never deals with scale or origin. A `zoom` image is only for reading: x,y stay pixels of the
+/// last `screen`.
 ///
 /// Actions take `screenshot: true` to return a fresh screenshot after them (it becomes the last
 /// `screen`), which saves the model the round trip of calling `screen` next; off by default,
@@ -47,16 +49,18 @@ class ComputerTools extends ToolProvider {
   /// Tools that act on (or look at) the whole screen of the Mac: Minerva's window gets out of
   /// the way first (it shrinks to the orb), so it neither covers the apps nor takes their
   /// keyboard. `screen` of one window does not need it, nor `zoom` (it looks again at what the
-  /// last `screen` already showed).
+  /// last `screen` already showed), nor `ui_tree` (it reads the app, not the pixels).
   static bool needsScreen(String name, Map<String, dynamic> args) => switch (name) {
-        'click' || 'type_text' || 'press_key' || 'scroll' || 'open' => true,
+        'click' || 'type_text' || 'press_key' || 'scroll' || 'open' || 'activate' => true,
         'screen' => args['window_id'] == null,
         _ => false,
       };
 
   Screenshot? _shot;
+  AxTree? _tree;
   bool _askedPermissions = false;
 
+  static const _index = {'type': 'integer'};
   static const _px = {'type': 'number'};
   static const _look = {'type': 'boolean'};
 
@@ -66,6 +70,22 @@ class ComputerTools extends ToolProvider {
   // count and button.
   @override
   final List<McpTool> tools = const [
+    McpTool(
+      'ui_tree',
+      'Visible elements of the front window (or app pid): `[n] role "label" = "value"`. n is the index '
+          'for click/type_text until the next ui_tree. region [x0,y0,x1,y1]: only that part of the last '
+          'screenshot.',
+      {
+        'type': 'object',
+        'properties': {
+          'pid': {'type': 'integer'},
+          'region': {
+            'type': 'array',
+            'items': {'type': 'number'},
+          },
+        },
+      },
+    ),
     McpTool(
       'screen',
       'Screenshot of the main display or window_id (from windows), after wait seconds (max 30). x,y '
@@ -100,11 +120,13 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'click',
-      'Click pixel x,y; count 2/3: double/triple, 0: only move there (hover); modifiers held (cmd, '
-          'shift+alt…); to_x,to_y: drag there. screenshot: the screen after.',
+      'Click element index (from ui_tree; buttons and links are pressed directly) or pixel x,y; count '
+          '2/3: double/triple, 0: only move there (hover); modifiers held (cmd, shift+alt…); to_x,to_y: '
+          'drag from x,y there. screenshot: the screen after.',
       {
         'type': 'object',
         'properties': {
+          'index': _index,
           'x': _px,
           'y': _px,
           'button': {
@@ -121,11 +143,13 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'type_text',
-      'Type text at the keyboard focus. "\\n" presses Return. {{vault:name.field}} placeholders are filled in.',
+      'Type text at the keyboard focus, or into element index (focused first). "\\n" presses Return. '
+          '{{vault:name.field}} placeholders are filled in.',
       {
         'type': 'object',
         'properties': {
           'text': {'type': 'string'},
+          'index': _index,
           'screenshot': _look,
         },
         'required': ['text'],
@@ -163,12 +187,23 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'open',
-      'Open an app (name or bundle id), URL or file, or bring app pid to the front.',
+      'Open an app (name or bundle id), a URL (default browser) or a file.',
       {
         'type': 'object',
         'properties': {
           'target': {'type': 'string'},
+        },
+        'required': ['target'],
+      },
+    ),
+    McpTool(
+      'activate',
+      'Bring a running app to the front: pid (from apps/windows) or app name.',
+      {
+        'type': 'object',
+        'properties': {
           'pid': {'type': 'integer'},
+          'app': {'type': 'string'},
         },
       },
     ),
@@ -178,6 +213,8 @@ class ComputerTools extends ToolProvider {
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {
     try {
       switch (name) {
+        case 'ui_tree':
+          return await _uiTree(args);
         case 'screen':
           return await _screen(args);
         case 'zoom':
@@ -197,6 +234,8 @@ class ComputerTools extends ToolProvider {
           return await _after(args, await _scroll(args));
         case 'open':
           return await _after(args, await _open(args));
+        case 'activate':
+          return await _after(args, await _activate(args));
       }
       return ToolResult.error('unknown tool $name');
     } on PlatformException catch (e) {
@@ -222,6 +261,13 @@ class ComputerTools extends ToolProvider {
   }
 
   // Looking.
+
+  Future<ToolResult> _uiTree(Map<String, dynamic> args) async {
+    final tree = await computer.tree(pid: _int(args['pid']), region: _region(args['region']));
+    _tree = tree;
+    final hint = tree.count < 5 ? '\n(few accessible elements: use screen and click by pixels)' : '';
+    return ToolResult('${tree.text}$hint');
+  }
 
   Future<ToolResult> _screen(Map<String, dynamic> args) async {
     final wait = args['wait'] is num ? (args['wait'] as num).clamp(0, maxWait) : 0;
@@ -308,9 +354,11 @@ class ComputerTools extends ToolProvider {
   // Actions.
 
   Future<String> _click(Map<String, dynamic> args) async {
-    final p = _point(args, required: true)!;
     final button = switch (args['button']) { 'right' => 'right', 'middle' => 'middle', _ => 'left' };
     final count = (_int(args['count']) ?? 1).clamp(0, 3);
+    final index = _element(args);
+    if (index != null) return _clickElement(index, button: button, count: count, modifiers: _modifiersOf(args));
+    final p = _point(args, required: true, names: 'index or x,y')!;
     if (count == 0) {
       await computer.move(p.x, p.y);
       return 'moved the pointer to image (${p.px},${p.py})${_on(await _hit(p))}';
@@ -327,7 +375,25 @@ class ComputerTools extends ToolProvider {
     return '${[...how, 'clicked'].join('-')} image (${p.px},${p.py})${_on(hit)}';
   }
 
+  Future<String> _clickElement(int index, {required String button, required int count, String? modifiers}) async {
+    final line = _tree!.line(index);
+    if (count == 0) {
+      await computer.moveTo(index);
+      return 'moved the pointer to [$index] $line';
+    }
+    final r = await computer.click(index: index, button: button, count: count, modifiers: modifiers);
+    // Pressed through AX (a plain left click on a button, link, checkbox…): native says so.
+    if (r.startsWith('pressed')) return r;
+    final how = [
+      ?modifiers,
+      if (button != 'left') button,
+      if (count > 1) const {2: 'double', 3: 'triple'}[count]!,
+    ];
+    return '${[...how, 'clicked'].join('-')} [$index] $line';
+  }
+
   Future<String> _drag(Map<String, dynamic> args) async {
+    if (args['index'] != null) throw const _ArgError('A drag goes from pixel x,y to to_x,to_y: no index.');
     final from = _point(args, required: true)!;
     final to = _point({'x': args['to_x'], 'y': args['to_y']}, required: true, names: 'to_x,to_y')!;
     final modifiers = _modifiersOf(args);
@@ -338,13 +404,14 @@ class ComputerTools extends ToolProvider {
   Future<String> _type(Map<String, dynamic> args) async {
     final text = args['text'];
     if (text is! String || text.isEmpty) throw const _ArgError('text is required');
+    final index = _element(args);
     String typed;
     try {
       typed = vault?.substitute(text) ?? text;
     } on VaultException catch (e) {
       throw _ArgError('error: $e');
     }
-    final r = await computer.type(typed);
+    final r = await computer.type(typed, index: index);
     // Not even the length of a credential goes back.
     return typed == text ? r : r.replaceFirst(RegExp(r'typed \d+ characters'), 'typed the text with its vault values');
   }
@@ -370,14 +437,52 @@ class ComputerTools extends ToolProvider {
   }
 
   Future<String> _open(Map<String, dynamic> args) async {
-    final pid = _int(args['pid']);
-    if (pid != null) return computer.activate(pid);
     final target = (args['target'] as String?)?.trim() ?? '';
-    if (target.isEmpty) throw const _ArgError('Give target (an app, URL or file) or pid.');
+    if (target.isEmpty) throw const _ArgError('target is required (an app, URL or file).');
     return computer.open(target);
   }
 
+  /// By pid, or by the name or bundle id of a running app.
+  Future<String> _activate(Map<String, dynamic> args) async {
+    final pid = _int(args['pid']);
+    if (pid != null) return computer.activate(pid);
+    final name = (args['app'] as String?)?.trim().toLowerCase() ?? '';
+    if (name.isEmpty) throw const _ArgError('Give pid or app.');
+    final apps = await computer.apps();
+    bool named(Map<String, Object?> a, bool Function(String) test) =>
+        test('${a['name']}'.toLowerCase()) || test('${a['bundleId']}'.toLowerCase());
+    final app = apps.where((a) => named(a, (v) => v == name)).firstOrNull ??
+        apps.where((a) => named(a, (v) => v.contains(name))).firstOrNull;
+    final found = _int(app?['pid']);
+    if (found == null) throw _ArgError('No running app "${args['app']}": open it instead.');
+    return computer.activate(found);
+  }
+
   // Helpers.
+
+  /// The element index the model passed, checked against the last ui_tree; null when absent.
+  int? _element(Map<String, dynamic> args) {
+    if (args['index'] == null) return null;
+    final index = _int(args['index']);
+    if (index == null) throw const _ArgError('index is an [n] of the last ui_tree.');
+    if (_tree?.line(index) == null) throw _ArgError('Unknown element [$index]: call ui_tree first.');
+    return index;
+  }
+
+  /// region [x0, y0, x1, y1] in pixels of the last screenshot -> screen points [x, y, w, h], or
+  /// null when absent.
+  List<double>? _region(Object? region) {
+    if (region == null) return null;
+    if (region is! List || region.length != 4 || region.any((v) => v is! num)) {
+      throw const _ArgError('region is [x0, y0, x1, y1] in pixels of the last screen image.');
+    }
+    final shot = _shot;
+    if (shot == null) throw const _ArgError('region is in pixels of the last screen image: call screen first.');
+    final [x0, y0, x1, y1] = region.cast<num>();
+    if (x1 <= x0 || y1 <= y0) throw const _ArgError('region needs x1 > x0 and y1 > y0.');
+    final p = shot.toScreen(x0, y0);
+    return [p.x, p.y, (x1 - x0) * shot.scale, (y1 - y0) * shot.scale];
+  }
 
   /// x,y pixels of the last screenshot -> screen points; null when absent and not [required].
   /// Throws [_ArgError] when unusable.

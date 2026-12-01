@@ -81,11 +81,9 @@ void main() {
       ),
     ]);
     worker = [for (final p in hostTools) ...p.tools, Workers.progressTool];
-    // A computer-use worker's: the host tools, the Mac's and the phone's screens, report_progress.
-    computer = [
-      for (final p in [...hostTools, ComputerTools(vault: vault), PhoneTools(phone: () => null)]) ...p.tools,
-      Workers.progressTool,
-    ];
+    // A computer-use worker's: commands, files and vault_list of the host tools, the Mac's and the
+    // phone's screens, report_progress.
+    computer = Workers.toolsFor(hostTools, [ComputerTools(vault: vault), PhoneTools(phone: () => null)], computer: true);
   });
 
   tearDownAll(() => tmp.deleteSync(recursive: true));
@@ -128,6 +126,23 @@ void main() {
     expect(total, lessThanOrEqualTo(totalCap));
     expect([for (final t in computer) if (_size(t) > toolCap) t.name], isEmpty);
     expect(computer.map((t) => t.name), containsAll(['screen', 'click', 'type_text', 'phone_click', 'run_command']));
+  });
+
+  test('a computer-use worker gets the screens\' tools and only commands, files and vault_list besides', () {
+    expect(computer.map((t) => t.name).toSet(), {
+      // The Mac.
+      'ui_tree', 'screen', 'zoom', 'apps', 'windows', 'click', 'type_text', 'press_key', 'scroll', 'open', 'activate',
+      // The phone.
+      'phone_screen', 'phone_ui_tree', 'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe',
+      'phone_open', 'phone_apps',
+      // Host tools.
+      'run_command', 'read_file', 'write_file', 'list_dir', 'vault_list',
+      'report_progress',
+    });
+    // A focused list: well under the plain worker's.
+    final total = computer.fold(0, (a, t) => a + _size(t));
+    expect(total, lessThan(worker.fold(0, (a, t) => a + _size(t)) + 6000));
+    expect(total, lessThanOrEqualTo(10000));
   });
 
   test('the brain has no screen tools: it hands screens to computer_use', () {

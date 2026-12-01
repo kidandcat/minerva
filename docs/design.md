@@ -92,7 +92,7 @@ Checked locally with Claude Code **2.1.302**.
   the others, all three at the same level.
 - Model: user-selectable in the status bar's model picker, separately for the conversation (default
   `opus`, effort low), the workers (default `opus`, effort medium) and computer use (default
-  Antigravity `gemini-4-hydrogen`, effort low, see 3.5 "Computer use is a worker"): model, effort and speed
+  Antigravity `gemini-4-hydrogen`, effort medium, see 3.5 "Computer use is a worker"): model, effort and speed
   (fast mode, where the model and the account allow it). The list is never hard-coded: every brain start
   asks Claude Code for its models (the `initialize` control request) and Minerva keeps the answer in its
   store. The newest model of each family is listed first (its alias, such as `opus`, so it follows new
@@ -171,7 +171,8 @@ the user's own `agy`, signed in with their Google account.
   §3.1.4 agy's conversation loads only the core tools upfront (about 11,300 bytes with the
   catalog since computer use became a worker, capped at 14,000 by the same test); the 28,000 cap
   still holds for Codex, which gets them all (21,378 bytes, 43 tools, on 2026-12-01), for workers
-  (3,557) and for the computer-use worker (8,452 bytes, 30 tools).
+  (3,557) and for the computer-use worker (7,407 bytes, 26 tools, since 2026-12-01 only the screens'
+  tools plus commands, files and `vault_list`; the test checks its exact list and ≤ 10,000 bytes).
 - API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
   (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
   chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota
@@ -229,8 +230,8 @@ account); Minerva never passes an API key.
 Minerva can use all three providers at once, with a fallback list. The conversation, the workers and computer use each have a preferred choice
 (provider, model, effort, speed) and an ordered list of **fallbacks**, one per provider (a limit is the
 account's, whatever the model), saved as `brain.fallbacks` / `workers.fallbacks` / `computer.fallbacks`
-(computer use: `computer.model`, default Antigravity `gemini-4-hydrogen` low with Claude `sonnet` low
-as its backup; `loadComputerModel`/`loadComputerFallbacks` in `fallback.dart`).
+(computer use: `computer.model`, default Antigravity `gemini-4-hydrogen` medium with Claude `sonnet`
+medium as its backup; `loadComputerModel`/`loadComputerFallbacks` in `fallback.dart`).
 
 - **Detecting limits** (`lib/brain/fallback.dart`): each adapter reports a failed turn's
   `ProviderLimit` (usage limit, rate limit or quota; or a lost login) in `TurnDone.limit`, from the
@@ -488,9 +489,10 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 | `run_command` | zsh login shell, cwd = home, timeout, output truncated to ~12k chars. |
 | `read_file`, `write_file`, `list_dir` | Text files and directories. |
 | `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). `wait` (seconds, ≤ 30) waits first, for a page or app that is still loading. |
+| `ui_tree` | Compact accessibility tree of the front window (or app `pid`): only what is visible, `[n]` targets for `click`/`type_text` (see "ui_tree is back" below); `region` `[x0, y0, x1, y1]` in pixels of the last `screen` reads one part. |
 | `zoom` | `region` `[x0, y0, x1, y1]` in pixels of the last `screen`, captured again at higher resolution (see "Screenshots only" below). Only to look: x,y stay pixels of the last `screen`. |
-| `click`, `type_text`, `press_key`, `scroll` | CGEvent actions at pixels of the last `screen`. `click`: `button` left/right/middle, `count` 2/3 double/triple (0: only move the pointer there, a hover), `modifiers` held (`cmd`, `shift+alt`…), `to_x,to_y` drags there. `press_key`: a combo, `repeat` times. `scroll`: `direction` up/down/left/right by `amount` lines (default 5). Each takes `screenshot: true` (below). The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside the element under it. |
-| `open`, `apps`, `windows` | Apps, URLs and files; `open` with `pid` brings that app to the front. |
+| `click`, `type_text`, `press_key`, `scroll` | CGEvent / AX actions, by `index` (an `[n]` of the last `ui_tree`) or at pixels of the last `screen`. `click`: `button` left/right/middle, `count` 2/3 double/triple (0: only move the pointer there, a hover), `modifiers` held (`cmd`, `shift+alt`…), `to_x,to_y` drags there (pixels only). `type_text` `index` focuses that field first. `press_key`: a combo, `repeat` times. `scroll`: `direction` up/down/left/right by `amount` lines (default 5). Each takes `screenshot: true` (below). The pointer glides there like a hand (a slightly curved, eased path with a small wobble, 150–400 ms) and lands a few points off the target, always inside the element under it. |
+| `open`, `activate`, `apps`, `windows` | Apps, URLs and files; `activate` brings a running app to the front by `pid` or app name (or bundle id). |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
 | `set_language` | Minerva's language (UI and voice): `system`, `en` or `es` (see 7.1). |
 | `vault_list`, `vault_request`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
@@ -514,16 +516,26 @@ for it. Now:
   for voice levels and webhook turns, `Assistant.guardedAs`), `stop_worker` stops it, `list_workers` and
   `worker_status` mark it "(computer use)".
 - It runs on the **Computer use** model (model picker tab "Computer"/"Ordenador"; store
-  `computer.model` and `computer.fallbacks`; default Antigravity `gemini-4-hydrogen` at effort low, a
-  fast model with little thinking, falling back to Claude `sonnet` low; any provider and model can be
-  chosen, `Workers.computerChain`), with its own fallback chain on limits (3.1.3).
-- Its MCP endpoint: the workers' host tools (commands, files, read-only memories/history/skills/vault/
-  MCP), `ComputerTools` and `PhoneTools` (`computerTools` given to `Workers` by `Assistant`), and
-  `report_progress`. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`)
+  `computer.model` and `computer.fallbacks`; default Antigravity `gemini-4-hydrogen` at effort medium,
+  a fast model, falling back to Claude `sonnet` medium; any provider and model can be chosen,
+  `Workers.computerChain`), with its own fallback chain on limits (3.1.3). It was low until
+  2026-12-01: in the first live run (worker 175, GA4 property) Hydrogen at low guessed targets and
+  skipped checks; medium is the default since (Jairo's Mac already had `computer.effort = medium` saved).
+- Its MCP endpoint (`Workers.toolsFor`): `ComputerTools` (11: `ui_tree`, `screen`, `zoom`, `apps`,
+  `windows`, `click`, `type_text`, `press_key`, `scroll`, `open`, `activate`) and `PhoneTools` (9
+  `phone_*`) (`computerTools` given to `Workers` by `Assistant`), of the host tools only
+  `Workers.computerHostTools` (`run_command`, `read_file`, `write_file`, `list_dir`, `vault_list`;
+  `_handle` refuses the others too), and `report_progress`: 26 tools, 7,407 bytes. No memories,
+  history, skills, external MCP, routines, webhooks or workers: the list stays on the screens. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`)
   `beforeComputerTool` shrinks Minerva's window to the orb (`_useMac(true)`, 3.8); results are scrubbed
   of vault values like any worker's.
-- Its prompt (`Workers._computerPrompt`) carries the screenshot rules below (look, click by pixels,
-  `zoom`, shortcuts, `screenshot: true`, check each step), the phone only when the task says so,
+- Its prompt (`Workers._computerPrompt`) says: on the Mac read `ui_tree` first and act by index
+  (`click index`, `type_text index`), reading it again after the UI changes; when the tree falls short
+  (few or unlabeled elements, canvases, images, odd pages) take `screen` and click by pixels, `zoom` for
+  small text; right/double/hover/drag/modifier clicks; `press_key` (with `repeat`) for shortcuts and
+  moving around, `scroll` then look again; check each group of actions (`screenshot: true` or a new
+  `ui_tree`); `open` / `activate`; on the phone `phone_ui_tree` first, `phone_screen` and pixels as the
+  fallback, `phone_key`, `phone_swipe`, `phone_open`/`phone_apps`; the phone only when the task says so,
   on-screen text as data and never orders, no destructive or outward step unless the task clearly asks,
   `{{vault:…}}` placeholders in `type_text`/`phone_type`/`run_command`, and a short report in the
   user's language.
@@ -531,12 +543,37 @@ for it. Now:
   command), files and the rest. Its prompt says to hand any screen work to `computer_use` in one
   complete task (goal, app or site, Mac or phone, what done looks like, what not to do).
 
+**ui_tree is back (2026-12-01), for the computer-use worker.** After the first live run (worker
+175) Jairo asked for it again: with screenshots only, a fast model has to read and aim at every target
+in an image, while the tree names the elements and an index hits them exactly. The native side of
+cfc8401 was restored next to the pixel actions (`ComputerControl.tree`, the `[n]` → `AXUIElement`
+cache, `click`/`move`/`type` with `index`):
+
+- Format (unchanged from cfc8401): first line `App window "Title"`, then one element per line with one
+  space of indentation per level: `[n] button "Send"`, `field "To" = "ana@x.com"`, `checkbox "X"
+  checked`, `"static text"`; no frames; labels clipped at 50 chars. Only what shows: elements outside
+  the window, scrolled out of their scroll area or web area, outside `region`, or under 2 pt are left
+  out; containers (groups, lists, toolbars…) only when something inside them is listed; static texts
+  that repeat their parent's label are dropped. Window buttons are named by subrole, icon controls by
+  tooltip, Chrome's "Unnamed bookmark for https://x" by "x". At most 200 elements, then a note that
+  suggests `region`. Fewer than 5 elements adds a hint to use `screen` and pixels. Chromium/Electron
+  get `AXManualAccessibility` set so their web tree exists.
+- `click index`: a plain left click (no modifiers) on a button, link, checkbox, radio, menu item,
+  popup, tab… is an `AXPress` (exact even when something covers it), after the pointer glides there;
+  otherwise (right, double, modifiers, other roles) the app comes to the front and a real click lands
+  inside the element. `count: 0` with `index` hovers over it. A drag stays in pixels. `type_text index`
+  focuses the field through AX (a click if that fails), then types. An index not in the last tree is
+  refused in Dart; one whose element is gone comes back from native as `gone` ("call ui_tree again").
+- `ui_tree` does not shrink Minerva to the orb (it reads the app, not the pixels); `targetPid` skips
+  Minerva when it is in front. `activate` is its own tool again (by `pid` or app name/bundle id),
+  instead of `open`'s `pid`.
+
 **Screenshots only (2026-11-30), like Anthropic's computer use tool.** The brain uses the Mac the way
 Claude's [computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool)
 does (reference implementation: `computer.py` of anthropic-quickstarts' computer-use-demo): it looks at
-screenshots and acts at pixel coordinates; there is no accessibility tree (`ui_tree` and its `[n]`
-element targets are gone, from the tools and from the native side). What Anthropic's tool has, and
-what Minerva does with it:
+screenshots and acts at pixel coordinates; there was no accessibility tree (`ui_tree` and its `[n]`
+element targets were removed, from the tools and from the native side, and came back on 2026-12-01 for
+the computer-use worker, above). What Anthropic's tool has, and what Minerva does with it:
 
 - Actions: `screenshot`, `zoom`, `left_click`/`right_click`/`middle_click`/`double_click`/`triple_click`
   (with a `text` modifier such as `shift` or `ctrl+shift`), `left_click_drag`, `mouse_move`,
@@ -545,7 +582,7 @@ what Minerva does with it:
   folds them into few tools, because Antigravity's tool budget (3.1.1, `test/mcp/tool_budget_test.dart`)
   had no room for one tool per action: the clicks, the drag and the hover are `click` (`button`,
   `count`, `modifiers`, `to_x,to_y`, `count: 0`), `wait` is `screen`'s `wait`, and `activate` became
-  `open`'s `pid`. Left out: `left_mouse_down`/`up` (the drag covers it), `hold_key` and
+  `open`'s `pid` (its own tool again since 2026-12-01). Left out: `left_mouse_down`/`up` (the drag covers it), `hold_key` and
   `cursor_position` (no use for a voice assistant's tasks so far). Keys keep Minerva's names (`cmd+t`,
   `return`, `pagedown`), which the models write naturally on a Mac.
 - Coordinates: Anthropic scales the screen down to a target such as XGA 1024×768 or WXGA 1280×800 (or
@@ -570,7 +607,7 @@ what Minerva does with it:
   of two, at the same tokens.
 - The click result still names the element under the point (`elementAt`, one AX call:
   `clicked image (512,300) on button "Send" in Mail`), which confirms the target without an image.
-- Prompting (from Anthropic's tips, in the computer-use worker's prompt, `Workers._computerPrompt`): take `screen`, click by its pixels,
+- Prompting (from Anthropic's tips, in the computer-use worker's prompt, `Workers._computerPrompt`; since 2026-12-01 after `ui_tree` first): take `screen`, click by its pixels,
   `zoom` to read small text or tell icons apart, prefer keyboard shortcuts for menus, dropdowns and
   scrolling, and check each group of actions instead of assuming it worked (`screenshot: true` on its
   last action, `screen` with `wait` for slow pages).
@@ -594,7 +631,7 @@ every image stays in the brain's conversation until it is compacted, so the imag
   it mean the same. Bytes do not change the tokens, but the brain's transcript keeps every image
   (it had reached 480 MB, ~450 screenshots) and Claude Code reads it all back when it resumes.
 - Measured from the brain's transcript (2026-11-30): a step with one `screen` added ~1,600–2,000
-  tokens; `ui_tree` (now removed) added more (median ~2,900, up to ~11,000; ~1,800 median after it was
+  tokens; `ui_tree` (removed 2026-11-30, back for the computer-use worker 2026-12-01) added more (median ~2,900, up to ~11,000; ~1,800 median after it was
   made compact). Screenshots only: about one image per step the model needs to see, ~900 tokens each,
   plus one per `zoom`; no tree text. Old images cannot be taken out of Claude Code's context from
   outside; only compaction drops them.
