@@ -65,7 +65,7 @@ class UsageWindow {
     // Too early in the window for the pace to mean much: judged by what is spent.
     if (fraction < UsageProjection.earliest) return UsageProjection(spent);
     final projected = spent / fraction.clamp(0, 1);
-    final runsOut = spent > 0 ? start.add(elapsed * (100 / spent)) : null;
+    final runsOut = projected > 100 ? start.add(elapsed * (100 / spent)) : null;
     return UsageProjection(
       projected,
       projected: projected,

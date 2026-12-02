@@ -210,6 +210,73 @@ void main() {
       // Only a model's limit, no ring of the plan's: no rings.
       expect(dialRings([UsageWindow(kind: UsageKind.week, used: 70, resetsAt: resetWeek, scope: 'Fable')], now), isEmpty);
     });
+
+    test('Monday-reset weekly limit: 17 % spent after ~2.5 days projects to ~48 % in green', () {
+      final monReset = UsageWindow(kind: UsageKind.week, used: 17, resetsAt: DateTime(2026, 12, 7, 9));
+
+      // Exactly 2.5 days (60 h) elapsed = 35.7 % of the week -> 47.6 % projected.
+      final midWed = DateTime(2026, 12, 2, 21);
+      final pMid = monReset.projectAt(midWed);
+      expect(monReset.leftAt(midWed), 83);
+      expect(pMid.projected, closeTo(47.6, 0.1));
+      expect(pMid.percent, pMid.projected);
+      expect(paceColor(pMid.percent), paceColor(0));
+      expect(pMid.runsOutAt, isNull);
+
+      // Wednesday 16:48 (2 d 7 h 48 m elapsed = 33.2 % of the week) -> 51.18 % projected.
+      final afternoonWed = DateTime(2026, 12, 2, 16, 48);
+      final pAfternoon = monReset.projectAt(afternoonWed);
+      expect(pAfternoon.projected, closeTo(51.18, 0.1));
+      expect(paceColor(pAfternoon.percent), paceColor(0));
+      expect(pAfternoon.runsOutAt, isNull);
+    });
+
+    test('Tuesday-reset weekly limit: 17.3 % spent after ~23 h projects to 126 % red, out Monday', () {
+      final tueReset = UsageWindow(kind: UsageKind.week, used: 17.3, resetsAt: DateTime(2026, 12, 8, 17, 42, 35));
+      final wed = DateTime(2026, 12, 2, 16, 47);
+      final p = tueReset.projectAt(wed);
+      expect(tueReset.leftAt(wed).round(), 83);
+      expect(p.projected!.round(), 126);
+      expect(paceColor(p.percent), paceColor(100));
+      expect(p.runsOutAt, isNotNull);
+      expect(
+        (p.runsOutAt!.year, p.runsOutAt!.month, p.runsOutAt!.day, p.runsOutAt!.weekday, p.runsOutAt!.hour),
+        (2026, 12, 7, DateTime.monday, 7),
+      );
+    });
+
+    test('edge cases: just after reset, clock skew, earliest boundary, near reset, tiny spent', () {
+      // Just after reset (1 h into 7 days, under 10 %): no projection yet, judged by what is spent.
+      final early = week(17).projectAt(DateTime(2026, 11, 23, 10));
+      expect((early.projected, early.percent, early.runsOutAt), (null, 17.0, null));
+      expect(paceColor(early.percent), paceColor(0));
+
+      // Reset further away than window length (clock skew): fraction <= 0, no projection.
+      final now = DateTime(2026, 12, 2, 16, 47);
+      final skewed = UsageWindow(kind: UsageKind.week, used: 17, resetsAt: now.add(const Duration(days: 8)));
+      final pSkewed = skewed.projectAt(now);
+      expect((pSkewed.projected, pSkewed.percent, pSkewed.runsOutAt), (null, 17.0, null));
+
+      // Right at UsageProjection.earliest (10 % of 7 days = 16 h 48 min = 1008 min): projects to 170 % red.
+      final start = resetWeek.subtract(const Duration(days: 7));
+      final atEarliest = week(17).projectAt(start.add(const Duration(minutes: 1008)));
+      expect(atEarliest.projected, closeTo(170, 0.01));
+      expect(paceColor(atEarliest.percent), paceColor(100));
+      expect(atEarliest.runsOutAt, isNotNull);
+      expect(atEarliest.runsOutAt!.isBefore(resetWeek), isTrue);
+
+      // Near end of window (1 h before weekly reset): ~17.1 % projected in green.
+      final nearEnd = week(17).projectAt(DateTime(2026, 11, 30, 8));
+      expect(nearEnd.projected, closeTo(17.1, 0.05));
+      expect(paceColor(nearEnd.percent), paceColor(0));
+      expect(nearEnd.runsOutAt, isNull);
+
+      // Tiny positive spent at day 5 of 7 must not overflow DateTime when computing runsOut.
+      final tiny = week(1e-7).projectAt(DateTime(2026, 11, 28, 9));
+      expect(tiny.projected, closeTo(1.4e-7, 1e-7));
+      expect(paceColor(tiny.percent), paceColor(0));
+      expect(tiny.runsOutAt, isNull);
+    });
   });
 
   test('rings from the outside in: the plan\'s limits, shortest first, then a model\'s', () {

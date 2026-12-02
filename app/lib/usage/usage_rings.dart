@@ -171,7 +171,7 @@ class _UsageDialState extends State<UsageDial> with SingleTickerProviderStateMix
                     child: ScaleTransition(
                       scale: Tween(begin: 0.85, end: 1.0).animate(_curve),
                       alignment: Alignment.bottomLeft,
-                      child: _UsageCard(usage: widget.usage, limits: limits, now: now),
+                      child: _UsageCard(usage: widget.usage, limits: limits, now: DateTime.now()),
                     ),
                   ),
                 ),
@@ -351,7 +351,9 @@ class _UsageCard extends StatelessWidget {
     final tag = Localizations.localeOf(context).toLanguageTag();
     final locale = DateFormat.localeExists(tag) ? tag : 'en';
     final local = t.toLocal();
-    final days = DateUtils.dateOnly(local).difference(DateUtils.dateOnly(now)).inDays;
+    final days = DateTime.utc(local.year, local.month, local.day)
+        .difference(DateTime.utc(now.year, now.month, now.day))
+        .inDays;
     if (days == 0) return DateFormat.Hm(locale).format(local);
     if (days < 7) return DateFormat('E HH:mm', locale).format(local);
     return DateFormat.MMMd(locale).format(local);
