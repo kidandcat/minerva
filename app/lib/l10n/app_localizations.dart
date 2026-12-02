@@ -941,7 +941,7 @@ abstract class AppLocalizations {
   /// Telegram reply to a message Minerva can't read.
   ///
   /// In en, this message translates to:
-  /// **'I can\'t take video, stickers or locations here yet. Write it to me, please.'**
+  /// **'I can\'t take stickers or locations here yet. Write it to me, please.'**
   String get telegramUnsupported;
 
   /// Telegram reply when a photo or file fails to download.

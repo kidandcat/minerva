@@ -140,12 +140,17 @@ void main() {
       List<Map<String, dynamic>> messages, {
       Future<String> Function(String path)? transcribe,
       bool fileMissing = false,
+      String Function(String fileId)? filePath,
+      http.Response? Function(String fileId)? getFileResponse,
+      List<String>? getFileCalls,
+      List<String>? fileFetches,
     }) async {
       final sent = <String>[];
       final transcribed = <String>[];
       var polls = 0;
       final client = MockClient((req) async {
         if (req.url.path.startsWith('/file/botTOKEN/')) {
+          fileFetches?.add(req.url.path);
           if (fileMissing) return http.Response('', 404);
           return http.Response.bytes(utf8.encode('audio:${req.url.pathSegments.last}'), 200);
         }
@@ -161,7 +166,14 @@ void main() {
                 }),
                 200);
           case 'getFile':
-            return http.Response(jsonEncode({'ok': true, 'result': {'file_path': 'voice/${body['file_id']}.oga'}}), 200);
+            final id = body['file_id'] as String;
+            getFileCalls?.add(id);
+            if (getFileResponse != null) {
+              final resp = getFileResponse(id);
+              if (resp != null) return resp;
+            }
+            return http.Response(
+                jsonEncode({'ok': true, 'result': {'file_path': filePath?.call(id) ?? 'voice/$id.oga'}}), 200);
           case 'sendMessage':
             sent.add(body['text'] as String);
         }
@@ -241,6 +253,125 @@ void main() {
       ]);
       expect(got, isEmpty);
       expect(sent, [strings.telegramUnsupported, strings.telegramUnsupported]);
+    });
+
+    test('videos without and with captions are saved and keep or infer their extension', () async {
+      final (got, sent, _) = await receive([
+        {'video': {'file_id': 'vid1', 'mime_type': 'video/mp4'}},
+        {'video': {'file_id': 'vid2', 'file_name': 'clip.mov', 'mime_type': 'video/quicktime'}, 'caption': 'look at this'},
+        {'video': {'file_id': 'vid3', 'mime_type': 'video/quicktime'}},
+      ], filePath: (id) => switch (id) {
+            'vid1' => 'videos/file_1',
+            'vid2' => 'videos/vid2.mov',
+            _ => 'videos/noext',
+          });
+      expect(sent, isEmpty);
+      expect(got, hasLength(3));
+      expect(got[0], startsWith('(video saved at ${tmp.path}/files/'));
+      expect(got[0], endsWith('file_1.mp4)'));
+      final path0 = got[0].substring('(video saved at '.length, got[0].length - 1);
+      expect(File(path0).readAsStringSync(), 'audio:file_1');
+
+      expect(got[1], startsWith('(video saved at ${tmp.path}/files/'));
+      expect(got[1], endsWith('clip.mov) look at this'));
+      final path1 = got[1].substring('(video saved at '.length, got[1].indexOf(') '));
+      expect(File(path1).readAsStringSync(), 'audio:vid2.mov');
+
+      expect(got[2], startsWith('(video saved at ${tmp.path}/files/'));
+      expect(got[2], endsWith('noext.mov)'));
+    });
+
+    test('video notes, animations and video documents reach the brain', () async {
+      final (got, sent, _) = await receive([
+        {'video_note': {'file_id': 'vn1'}},
+        {
+          'animation': {'file_id': 'anim1', 'file_name': 'loop.mp4', 'mime_type': 'video/mp4'},
+          'document': {'file_id': 'anim1', 'file_name': 'loop.mp4', 'mime_type': 'video/mp4'},
+          'caption': 'funny',
+        },
+        {'document': {'file_id': 'dv1', 'file_name': 'raw.mkv', 'mime_type': 'video/x-matroska'}},
+      ], filePath: (id) => switch (id) {
+            'vn1' => 'video_notes/vn1',
+            'anim1' => 'animations/anim1.mp4',
+            _ => 'documents/dv1.mkv',
+          });
+      expect(sent, isEmpty);
+      expect(got, hasLength(3));
+      expect(got[0], startsWith('(video note saved at ${tmp.path}/files/'));
+      expect(got[0], endsWith('vn1.mp4)'));
+      final vnPath = got[0].substring('(video note saved at '.length, got[0].length - 1);
+      expect(File(vnPath).existsSync(), isTrue);
+
+      expect(got[1], startsWith('(animation saved at ${tmp.path}/files/'));
+      expect(got[1], endsWith('loop.mp4) funny'));
+
+      expect(got[2], startsWith('(video saved at ${tmp.path}/files/'));
+      expect(got[2], endsWith('raw.mkv)'));
+    });
+
+    test('oversized attachments skip download and still deliver captions or notes', () async {
+      final getFileCalls = <String>[];
+      final (got, sent, _) = await receive([
+        {'video': {'file_id': 'big1', 'file_size': 25 * 1000 * 1000}},
+        {'video': {'file_id': 'big2', 'file_size': 25 * 1000 * 1000}, 'caption': 'mira esto'},
+        {'video': {'file_id': 'ok_limit', 'file_size': Telegram.maxDownload, 'mime_type': 'video/mp4'}},
+      ],
+          getFileCalls: getFileCalls,
+          filePath: (id) => 'videos/$id.mp4');
+      expect(getFileCalls, ['ok_limit']);
+      expect(sent, isEmpty);
+      expect(got, [
+        "(video not downloaded: 25.0 MB exceeds Telegram's 20 MB bot download limit)",
+        "(video not downloaded: 25.0 MB exceeds Telegram's 20 MB bot download limit) mira esto",
+        startsWith('(video saved at ${tmp.path}/files/'),
+      ]);
+      expect(got[2], endsWith('ok_limit.mp4)'));
+    });
+
+    test('oversized errors from getFile are reported as limit notes without failing the message', () async {
+      final fileFetches = <String>[];
+      final (got, sent, _) = await receive(
+        [
+          {'video': {'file_id': 'too_big_400'}, 'caption': 'check later'},
+          {'video': {'file_id': 'too_big_remote'}},
+        ],
+        fileFetches: fileFetches,
+        getFileResponse: (id) => id == 'too_big_400'
+            ? http.Response(
+                jsonEncode({'ok': false, 'error_code': 400, 'description': 'Bad Request: file is too big'}),
+                400,
+              )
+            : http.Response(
+                jsonEncode({
+                  'ok': true,
+                  'result': {'file_path': 'videos/big.mp4', 'file_size': 25 * 1000 * 1000},
+                }),
+                200,
+              ),
+      );
+      expect(fileFetches, isEmpty);
+      expect(sent, isEmpty);
+      expect(got, [
+        "(video not downloaded: exceeds Telegram's 20 MB bot download limit) check later",
+        "(video not downloaded: 25.0 MB exceeds Telegram's 20 MB bot download limit)",
+      ]);
+    });
+
+    test('transient download errors on video reply with download failed', () async {
+      var (got, sent, _) = await receive([
+        {'video': {'file_id': 'v_missing'}},
+      ], fileMissing: true);
+      expect(got, isEmpty);
+      expect(sent, [strings.telegramDownloadFailed]);
+
+      (got, sent, _) = await receive(
+        [
+          {'video': {'file_id': 'v_nopath'}},
+        ],
+        getFileResponse: (_) => http.Response(jsonEncode({'ok': true, 'result': {'file_size': 100}}), 200),
+      );
+      expect(got, isEmpty);
+      expect(sent, [strings.telegramDownloadFailed]);
     });
 
     test('the prompt tells the brain about transcribed recordings', () {

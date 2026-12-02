@@ -496,7 +496,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get telegramUnsupported =>
-      'I can\'t take video, stickers or locations here yet. Write it to me, please.';
+      'I can\'t take stickers or locations here yet. Write it to me, please.';
 
   @override
   String get telegramDownloadFailed =>

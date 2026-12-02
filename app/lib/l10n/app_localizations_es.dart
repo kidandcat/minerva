@@ -502,7 +502,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get telegramUnsupported =>
-      'Aquí todavía no puedo con vídeo, stickers ni ubicaciones. Escríbemelo, por favor.';
+      'Aquí todavía no puedo con stickers ni ubicaciones. Escríbemelo, por favor.';
 
   @override
   String get telegramDownloadFailed =>

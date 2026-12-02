@@ -555,7 +555,7 @@
   "@openAppInfo": {
     "description": "Button: open Minerva's app info in the phone's settings."
   },
-  "telegramUnsupported": "I can't take video, stickers or locations here yet. Write it to me, please.",
+  "telegramUnsupported": "I can't take stickers or locations here yet. Write it to me, please.",
   "@telegramUnsupported": {
     "description": "Telegram reply to a message Minerva can't read."
   },

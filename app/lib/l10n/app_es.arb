@@ -140,7 +140,7 @@
   "statusOff": "Desactivado",
   "openSettings": "Abrir ajustes",
   "openAppInfo": "Info de la app",
-  "telegramUnsupported": "Aquí todavía no puedo con vídeo, stickers ni ubicaciones. Escríbemelo, por favor.",
+  "telegramUnsupported": "Aquí todavía no puedo con stickers ni ubicaciones. Escríbemelo, por favor.",
   "telegramDownloadFailed": "No he podido descargar eso de Telegram. Prueba a enviarlo otra vez.",
   "telegramTranscribeFailed": "No he podido transcribir ese audio. Prueba otra vez o escríbemelo.",
   "telegramNoSpeech": "No he entendido ninguna voz en ese audio.",

@@ -18,6 +18,11 @@ class TelegramException implements Exception {
   String toString() => 'telegram $code: $message';
 }
 
+class _FileTooLargeException implements Exception {
+  _FileTooLargeException([this.size]);
+  final int? size;
+}
+
 /// The written channel: a Telegram bot the user chats with when they can't talk or listen
 /// (docs/design.md §3.10).
 ///
@@ -47,7 +52,7 @@ class Telegram extends ChangeNotifier {
   /// The only chat whose messages are taken (the user's private chat with the bot).
   final int? Function() chatId;
 
-  /// Where photos and files the user sends are saved (`<dir>/files`).
+  /// Where photos, videos and files the user sends are saved (`<dir>/files`).
   final String dir;
 
   /// A message from the user, as the brain gets it (without the `[telegram]` tag).
@@ -204,32 +209,101 @@ class Telegram extends ChangeNotifier {
     }
     final text = '${m['text'] ?? m['caption'] ?? ''}'.trim();
     final hearing = transcribe != null;
+    int? sizeOf(Map obj) => (obj['file_size'] as num?)?.toInt();
     String? saved;
     String? kind;
+    String? tooLarge;
     try {
       if (m['photo'] is List && (m['photo'] as List).isNotEmpty) {
+        final p = _bestPhoto(m['photo'] as List);
         kind = 'photo';
-        saved = await _download(_bestPhoto(m['photo'] as List)['file_id'] as String, m, 'jpg');
+        saved = await _download(p['file_id'] as String, m, 'jpg', fileSize: sizeOf(p));
       } else if (m['voice'] is Map && hearing) {
+        final v = m['voice'] as Map;
         kind = 'voice';
-        saved = await _download((m['voice'] as Map)['file_id'] as String, m, null);
+        saved = await _download(v['file_id'] as String, m, null, fileSize: sizeOf(v));
       } else if (m['audio'] is Map && hearing) {
         final a = m['audio'] as Map;
         kind = 'audio';
-        saved = await _download(a['file_id'] as String, m, null, name: a['file_name'] as String?);
+        saved = await _download(
+          a['file_id'] as String,
+          m,
+          null,
+          name: a['file_name'] as String?,
+          fileSize: sizeOf(a),
+        );
+      } else if (m['video'] is Map) {
+        final v = m['video'] as Map;
+        kind = 'video';
+        saved = await _download(
+          v['file_id'] as String,
+          m,
+          null,
+          name: v['file_name'] as String?,
+          fileSize: sizeOf(v),
+          defaultExt: _videoExt(v['mime_type'] as String?),
+        );
+      } else if (m['video_note'] is Map) {
+        final vn = m['video_note'] as Map;
+        kind = 'video_note';
+        saved = await _download(
+          vn['file_id'] as String,
+          m,
+          null,
+          fileSize: sizeOf(vn),
+          defaultExt: 'mp4',
+        );
+      } else if (m['animation'] is Map) {
+        final a = m['animation'] as Map;
+        kind = 'animation';
+        saved = await _download(
+          a['file_id'] as String,
+          m,
+          null,
+          name: a['file_name'] as String?,
+          fileSize: sizeOf(a),
+          defaultExt: _videoExt(a['mime_type'] as String?),
+        );
       } else if (m['document'] is Map) {
         final d = m['document'] as Map;
-        // A recording sent as a file is still audio.
-        kind = hearing && '${d['mime_type']}'.startsWith('audio/') ? 'audio' : 'file';
-        saved = await _download(d['file_id'] as String, m, null, name: d['file_name'] as String?);
+        final mime = '${d['mime_type'] ?? ''}'.toLowerCase();
+        // A recording sent as a file is still audio; a video sent as a file is still video.
+        if (hearing && mime.startsWith('audio/')) {
+          kind = 'audio';
+        } else if (mime.startsWith('video/')) {
+          kind = 'video';
+        } else {
+          kind = 'file';
+        }
+        saved = await _download(
+          d['file_id'] as String,
+          m,
+          null,
+          name: d['file_name'] as String?,
+          fileSize: sizeOf(d),
+          defaultExt: kind == 'video' ? _videoExt(d['mime_type'] as String?) : null,
+        );
       }
+    } on _FileTooLargeException catch (e) {
+      final label = switch (kind) {
+        'voice' => 'voice note',
+        'audio' => 'audio file',
+        'video_note' => 'video note',
+        _ => kind ?? 'file',
+      };
+      final size = e.size != null ? '${_mb(e.size!)} ' : '';
+      tooLarge = "($label not downloaded: ${size}exceeds Telegram's 20 MB bot download limit)";
     } catch (e) {
       debugPrint('telegram: could not download the $kind: ${_scrub('$e')}');
       await send(strings.telegramDownloadFailed);
       return;
     }
+    if (tooLarge != null) {
+      onMessage(text.isEmpty ? tooLarge : '$tooLarge $text');
+      return;
+    }
     if (kind == null && text.isEmpty) {
-      // Video, stickers, locations… (and audio without a recognizer): nothing the brain can take yet.
+      // Stickers, locations… (and audio without a recognizer): nothing the brain can take yet.
       await send(strings.telegramUnsupported);
       return;
     }
@@ -256,9 +330,13 @@ class Telegram extends ChangeNotifier {
       return;
     }
     if (saved != null) {
-      b.write(kind == 'photo'
-          ? '(photo saved at $saved; look at it with read_file) '
-          : '(file saved at $saved) ');
+      b.write(switch (kind) {
+        'photo' => '(photo saved at $saved; look at it with read_file) ',
+        'video' => '(video saved at $saved) ',
+        'video_note' => '(video note saved at $saved) ',
+        'animation' => '(animation saved at $saved) ',
+        _ => '(file saved at $saved) ',
+      });
     }
     b.write(text);
     onMessage(b.toString().trim());
@@ -274,15 +352,51 @@ class Telegram extends ChangeNotifier {
     return best;
   }
 
-  Future<String> _download(String fileId, Map<String, dynamic> m, String? ext, {String? name}) async {
-    final f = await _call('getFile', {'file_id': fileId}) as Map<String, dynamic>;
-    final path = f['file_path'] as String;
-    final r = await _client.get(Uri.parse('$api/file/bot${token()}/$path'));
+  static String _videoExt(String? mime) => switch (mime?.split(';').first.trim().toLowerCase()) {
+        'video/quicktime' => 'mov',
+        'video/webm' => 'webm',
+        'video/x-matroska' => 'mkv',
+        'video/x-msvideo' => 'avi',
+        'video/3gpp' => '3gp',
+        'image/gif' => 'gif',
+        _ => 'mp4',
+      };
+
+  Future<String> _download(
+    String fileId,
+    Map<String, dynamic> m,
+    String? ext, {
+    String? name,
+    int? fileSize,
+    String? defaultExt,
+  }) async {
+    if (fileSize != null && fileSize > maxDownload) throw _FileTooLargeException(fileSize);
+    final Map<String, dynamic> f;
+    try {
+      f = await _call('getFile', {'file_id': fileId}) as Map<String, dynamic>;
+    } on TelegramException catch (e) {
+      if (e.code == 400 && e.message.toLowerCase().contains('file is too big')) {
+        throw _FileTooLargeException(fileSize);
+      }
+      rethrow;
+    }
+    final remoteSize = (f['file_size'] as num?)?.toInt();
+    if (remoteSize != null && remoteSize > maxDownload) throw _FileTooLargeException(remoteSize);
+    final path = f['file_path'] as String?;
+    if (path == null || path.isEmpty) throw TelegramException(0, 'missing file_path');
+    final r = await _client.get(Uri.parse('$api/file/bot${token()}/$path')).timeout(const Duration(minutes: 2));
     if (r.statusCode != 200) throw TelegramException(r.statusCode, 'download failed');
-    final safe = (name ?? path.split('/').last).replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final raw = (name != null && name.trim().isNotEmpty) ? name.trim() : path.split('/').last;
+    var safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    if (safe.isEmpty) safe = 'file';
     final stamp = DateTime.now().toIso8601String().substring(0, 19).replaceAll(':', '-');
     var file = '$dir/files/$stamp-${m['message_id']}-$safe';
-    if (ext != null && !file.toLowerCase().endsWith('.$ext')) file = '$file.$ext';
+    if (ext != null && !file.toLowerCase().endsWith('.$ext')) {
+      file = '$file.$ext';
+    } else if (defaultExt != null) {
+      final dot = safe.lastIndexOf('.');
+      if (dot <= 0 || dot == safe.length - 1) file = '$file.$defaultExt';
+    }
     final folder = Directory('$dir/files');
     if (!await folder.exists()) {
       await folder.create(recursive: true);
@@ -329,6 +443,9 @@ class Telegram extends ChangeNotifier {
       await _call('sendChatAction', {'chat_id': chat, 'action': 'typing'});
     } catch (_) {}
   }
+
+  /// The most a bot can download via getFile (Telegram's 20 MB limit).
+  static const maxDownload = 20 * 1024 * 1024;
 
   /// The most a bot can upload (Telegram's limit for each file).
   static const maxUpload = 50 * 1000 * 1000;
