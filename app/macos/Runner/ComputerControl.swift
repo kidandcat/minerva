@@ -887,10 +887,11 @@ final class ComputerControl: NSObject {
   }
 
   /// A mouse event for background input: the point it carries on screen and inside [w], the
-  /// target pid (Chromium's filter for synthetic events), the window fields and one gesture id.
-  private static func mouseEvent(
+  /// target pid (Chromium's filter for synthetic events), the window fields and a real monotonic
+  /// timestamp.
+  static func mouseEvent(
     _ type: CGEventType, at p: CGPoint, in w: Win, button: CGMouseButton = .left, local: CGPoint? = nil,
-    clickState: Int64 = 0, phase: Int64? = nil, group: Int64, source: CGEventSource?
+    clickState: Int64 = 0, phase: Int64? = nil, source: CGEventSource?
   ) throws -> CGEvent {
     guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
     else { throw ComputerError(code: "event", message: "Could not create a mouse event") }
@@ -901,14 +902,12 @@ final class ComputerControl: NSObject {
     SkyLight.set(e, .subtype, 3)
     SkyLight.set(e, .targetPid, Int64(w.pid))
     for f in [SkyLight.Field.windowNumber, .windowUnderPointer, .windowThatCanHandle] { SkyLight.set(e, f, Int64(w.id)) }
-    SkyLight.set(e, .clickGroup, group)
+    SkyLight.stamp(e)
     SkyLight.setWindowLocation(e, local ?? CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY))
     e.flags = []
     e.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
     return e
   }
-
-  private static func gestureId() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000) }
 
   /// cua-driver's background click (`click_at_xy_chromium`): a move to the point, a click
   /// off-screen at (-1,-1) that wakes Chromium's user-activation gate without hitting the page,
@@ -916,10 +915,9 @@ final class ComputerControl: NSObject {
   /// one down/up.
   private func backgroundClick(at p: CGPoint, in w: Win, button: CGMouseButton, count: Int) throws {
     let src = CGEventSource(stateID: .hidSystemState)
-    let group = Self.gestureId()
     func send(_ type: CGEventType, at q: CGPoint, local: CGPoint? = nil, state: Int64, phase: Int64?) throws {
       let e = try Self.mouseEvent(
-        type, at: q, in: w, button: button, local: local, clickState: state, phase: phase, group: group, source: src)
+        type, at: q, in: w, button: button, local: local, clickState: state, phase: phase, source: src)
       SkyLight.post(e, to: w.pid)
     }
     try inBackground(w) {
@@ -1114,7 +1112,7 @@ final class ComputerControl: NSObject {
 
   private func backgroundMove(to p: CGPoint, in w: Win) throws {
     GhostCursor.shared.show(at: p)
-    let e = try Self.mouseEvent(.mouseMoved, at: p, in: w, group: Self.gestureId(), source: CGEventSource(stateID: .hidSystemState))
+    let e = try Self.mouseEvent(.mouseMoved, at: p, in: w, source: CGEventSource(stateID: .hidSystemState))
     workApp = w.pid
     // Best effort: Chrome seems to show hover states only while the real pointer is over its
     // window (it worked live only then), so hover menus may need visible: true.
@@ -1269,8 +1267,7 @@ final class ComputerControl: NSObject {
   private func backgroundScroll(dx: Int, dy: Int, at p: CGPoint, in w: Win) throws {
     workApp = w.pid
     GhostCursor.shared.show(at: p)
-    let group = Self.gestureId()
-    let move = try Self.mouseEvent(.mouseMoved, at: p, in: w, group: group, source: CGEventSource(stateID: .hidSystemState))
+    let move = try Self.mouseEvent(.mouseMoved, at: p, in: w, source: CGEventSource(stateID: .hidSystemState))
     SkyLight.post(move, to: w.pid)
     usleep(15_000)
     let local = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)

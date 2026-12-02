@@ -69,13 +69,13 @@ enum SkyLight {
   // MARK: - Events
 
   /// Raw CGEvent fields that have no public name (and Swift's `CGEventField` cannot hold).
+  /// Field 58 is `kCGEventTimestamp` (`CGEvent.timestamp`) and must never be overwritten with a
+  /// synthetic ID.
   enum Field: UInt32 {
     case mouseNumber = 0, clickState = 1, buttonNumber = 3, subtype = 7
     /// The target pid: Chromium's filter for synthetic events.
     case targetPid = 40
     case windowNumber = 51
-    /// One id shared by the events of a gesture, so they coalesce.
-    case clickGroup = 58
     case windowUnderPointer = 91, windowThatCanHandle = 92
   }
 
@@ -92,8 +92,20 @@ enum SkyLight {
     setWindowLocation?(Unmanaged.passUnretained(e).toOpaque(), p)
   }
 
+  /// Stamps [e] with the current monotonic uptime (nanoseconds since boot, matching
+  /// `NSEvent.timestamp` and Chromium's `base::TimeTicks`) when it has no timestamp yet.
+  /// Events posted directly to a pid bypass HID timestamping; a zero or truncated timestamp
+  /// (such as writing a synthetic id to field 58, which is `kCGEventTimestamp`) fails
+  /// Chromium's `SoftNavigationHeuristics` `CHECK_GT(user_interaction_timestamp, time_origin)`
+  /// and crashes the renderer with SIGTRAP ("Aw, Snap! Error code: 5") on SPA navigations
+  /// (trycua/cua #7292).
+  static func stamp(_ e: CGEvent) {
+    if e.timestamp == 0 { e.timestamp = DispatchTime.now().uptimeNanoseconds }
+  }
+
   /// Posts [e] to [pid] alone. [authenticated]: with the message Chromium wants on key events.
   static func post(_ e: CGEvent, to pid: pid_t, authenticated: Bool = false) {
+    stamp(e)
     guard let post = postToPid else {
       e.postToPid(pid)
       return

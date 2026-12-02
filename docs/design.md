@@ -615,8 +615,13 @@ the project note `background-computer-use-2026-12-01.md`) to `macos/Runner/SkyLi
   (only when its app is not in front; no defocus to the user's app, which made it lose typing),
   50 ms, then cua-driver's left click: a `mouseMoved` at the point, 15 ms, a primer down/up at (-1,-1),
   100 ms, then the real down/up pairs (`clickState` 1…count, 80 ms apart), every event stamped with
-  fields 40 (pid), 51/91/92 (window), 58 (gesture id), 7 = 3, 3 (button) and the window-local location,
-  posted with `SLEventPostToPid`. Right/middle: move, down, 28 ms, up. Afterwards `giveBack` watches
+  fields 40 (pid), 51/91/92 (window), 7 = 3, 3 (button), the window-local location, and a real
+  monotonic uptime timestamp (`SkyLight.stamp`, `DispatchTime.now().uptimeNanoseconds`), posted with
+  `SLEventPostToPid`. (`SkyLight.stamp` also runs inside `SkyLight.post` before
+  `SLSEventAuthenticationMessage` so keyboard and wheel events never go out with `timestamp == 0`;
+  integer field 58 is `kCGEventTimestamp`, so writing a truncated `% 1s` gesture id or leaving it 0
+  fails Chromium's `SoftNavigationHeuristics` `CHECK_GT` against `ReferenceMonotonicTime` and
+  crashes SPA renderers with `SIGTRAP` / "Aw, Snap! Error code: 5", `trycua/cua` #7292.) Right/middle: move, down, 28 ms, up. Afterwards `giveBack` watches
   200 ms: if the target app took the front (`_SLPSGetFrontProcess`) the user's app is activated again,
   and the key focus record goes back to the user's window. A plain left click on a *native* pressable
   (not in a web area) is an `AXPress` with no events at all.
