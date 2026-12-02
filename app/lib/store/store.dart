@@ -163,6 +163,18 @@ class Store {
         PRAGMA user_version = 8;
       ''');
     }
+    if (version < 9) {
+      // One-line status per project shown on the idle board (updated when a project worker ends,
+      // or by the brain with project_status).
+      db.execute('''
+        CREATE TABLE project_status (
+          project TEXT PRIMARY KEY COLLATE NOCASE,
+          status TEXT NOT NULL,
+          updated INTEGER NOT NULL
+        );
+        PRAGMA user_version = 9;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -180,6 +192,43 @@ class Store {
     } else {
       db.execute('INSERT INTO kv(key, value) VALUES (?, ?) '
           'ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
+    }
+  }
+
+  // ------------------------------------------------------------------ project_status
+
+  /// Every saved one-line project status, keyed by lowercase project name.
+  Map<String, ({String status, DateTime updated})> projectStatuses() {
+    final rows = db.select('SELECT project, status, updated FROM project_status');
+    return {
+      for (final r in rows)
+        (r['project'] as String).toLowerCase(): (
+          status: r['status'] as String,
+          updated: DateTime.fromMillisecondsSinceEpoch(r['updated'] as int),
+        ),
+    };
+  }
+
+  /// The saved one-line status of [project] (case-insensitive), or null when none is saved.
+  String? projectStatus(String project) {
+    final r = db.select('SELECT status FROM project_status WHERE project = ?', [project.trim()]);
+    return r.isEmpty ? null : r.first['status'] as String;
+  }
+
+  /// Saves [status] as [project]'s one-line status, or clears it when [status] is null or empty.
+  void setProjectStatus(String project, String? status, {int? updated}) {
+    final p = project.trim();
+    if (p.isEmpty) return;
+    final t = status?.trim();
+    if (t == null || t.isEmpty) {
+      db.execute('DELETE FROM project_status WHERE project = ?', [p]);
+    } else {
+      db.execute(
+        'INSERT INTO project_status(project, status, updated) VALUES (?, ?, ?) '
+        'ON CONFLICT(project) DO UPDATE SET project = excluded.project, status = excluded.status, '
+        'updated = excluded.updated',
+        [p, t, updated ?? now()],
+      );
     }
   }
 

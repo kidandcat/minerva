@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:sqlite3/sqlite3.dart' show Row;
 
 import '../brain/brain_session.dart';
 import '../brain/claude_session.dart';
@@ -337,6 +338,18 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
         'required': ['id'],
       },
     ),
+    McpTool(
+      'project_status',
+      'Set or clear the one-line status shown on a project card on the board (auto-updated when a project worker finishes).',
+      {
+        'type': 'object',
+        'properties': {
+          'project': {'type': 'string', 'description': 'Project name.'},
+          'status': {'type': 'string', 'description': 'One concise sentence, or empty to reset.'},
+        },
+        'required': ['project', 'status'],
+      },
+    ),
   ];
 
   @override
@@ -377,6 +390,24 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
       case 'stop_worker':
         if (id == null) return const ToolResult.error('error: id is required');
         return stop(id) ? ToolResult('stopped worker $id') : ToolResult.error('error: worker $id is not running');
+      case 'project_status':
+        final project = (args['project'] as String? ?? '').trim();
+        if (project.isEmpty) return const ToolResult.error('error: project is required');
+        final list = projects.list();
+        final canonical = list.where((p) => p.name.toLowerCase() == project.toLowerCase()).firstOrNull?.name;
+        if (canonical == null) {
+          return ToolResult.error('error: no project "$project". Projects: ${list.map((p) => p.name).join(', ')}');
+        }
+        final raw = (args['status'] as String? ?? '').trim();
+        final line = raw.isEmpty ? null : summarizeStatus(result: raw);
+        if (line == null || line.isEmpty) {
+          store.setProjectStatus(canonical, null);
+          notifyListeners();
+          return ToolResult('cleared status of project $canonical');
+        }
+        store.setProjectStatus(canonical, line);
+        notifyListeners();
+        return ToolResult('updated status of project $canonical: $line');
     }
     return ToolResult.error('error: unknown tool $name');
   }
@@ -632,6 +663,14 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
     final result = e.error ?? e.result;
     store.db.execute('UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
         [status, Store.now(), result, w.id]);
+    if (status == 'done' || status == 'failed') {
+      final project = projects.projectName(w.cwd);
+      if (project != null) {
+        final progress = store.db.select('SELECT progress FROM workers WHERE id = ?', [w.id]).firstOrNull?['progress'];
+        final line = summarizeStatus(result: result, progress: progress as String?, title: w.title);
+        if (line != null && line.isNotEmpty) store.setProjectStatus(project, line);
+      }
+    }
     notifyListeners();
     if (status == 'stopped') return;
     final origin = store.db.select('SELECT origin FROM workers WHERE id = ?', [w.id]).firstOrNull?['origin'];
@@ -711,61 +750,202 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
     return ToolResult('worker $id resumed with the new message on ${_model(id)}');
   }
 
-  /// The workers the panel shows: the running ones, then the ones that finished in the last
-  /// [recent], newest first, at most [limit].
-  List<WorkerInfo> board({Duration recent = const Duration(minutes: 15), int limit = 6}) {
-    final rows = store.db.select(
-      'SELECT id, title, status, started, finished, model, cwd, progress, result FROM workers '
-      "WHERE status = 'running' OR finished >= ? ORDER BY status = 'running' DESC, id DESC LIMIT ?",
-      [Store.now() - recent.inMilliseconds, limit],
-    );
-    return [
-      for (final r in rows)
-        WorkerInfo(
-          id: r['id'] as int,
-          title: r['title'] as String,
-          status: r['status'] as String,
-          started: DateTime.fromMillisecondsSinceEpoch(r['started'] as int),
-          finished: r['finished'] == null ? null : DateTime.fromMillisecondsSinceEpoch(r['finished'] as int),
-          model: r['model'] as String?,
-          project: r['cwd'] == null ? null : projects.label(r['cwd'] as String),
-          progress: r['progress'] as String?,
-          result: r['result'] as String?,
-        ),
-    ];
+  static final _genericHeading =
+      RegExp(r'^(resumen|resultado|informe(\s+final)?|estado|summary|outcome|result|report):?$', caseSensitive: false);
+  static final _bareOutcome = RegExp(
+    r'^(hecho|listo|completado|terminado|parcialmente\s+hecho|fall[oó]|error|done|partly\s+done|failed)[.:!—-]*$',
+    caseSensitive: false,
+  );
+
+  /// Distills a worker's [result], [progress] or [title] into one concise line for a project card.
+  static String? summarizeStatus({String? result, String? progress, String? title, int maxChars = 140}) {
+    String cleanLine(String line) {
+      var t = line.trim();
+      t = t.replaceFirst(RegExp(r'^#+\s*'), '');
+      t = t.replaceFirst(RegExp(r'^>\s*'), '');
+      t = t.replaceFirst(RegExp(r'^[-*•]\s+'), '');
+      t = t.replaceFirst(RegExp(r'^\d+[.)]\s+'), '');
+      t = t.replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m[1]!);
+      t = t.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '');
+      return t.replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
+
+    String truncate(String text) {
+      if (text.length <= maxChars) return text;
+      final limit = maxChars - 1;
+      for (var i = limit; i >= 40; i--) {
+        final c = text[i];
+        if ((c == '.' || c == '!' || c == '?') && (i + 1 >= text.length || text[i + 1] == ' ')) {
+          return text.substring(0, i + 1).trimRight();
+        }
+      }
+      final space = text.lastIndexOf(' ', limit);
+      final cut = space > 20 ? space : limit;
+      return '${text.substring(0, cut).trimRight()}…';
+    }
+
+    String? extract(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      final lines = <String>[];
+      var inFence = false;
+      for (final rawLine in raw.split(RegExp(r'\r?\n'))) {
+        final trimmed = rawLine.trim();
+        if (trimmed.startsWith('```')) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence || trimmed.isEmpty || RegExp(r'^[-*_]{3,}$').hasMatch(trimmed)) continue;
+        final cleaned = cleanLine(trimmed);
+        if (cleaned.isNotEmpty) lines.add(cleaned);
+      }
+      if (lines.isEmpty) return null;
+      var i = 0;
+      if (_genericHeading.hasMatch(lines[i]) && lines.length > 1) i++;
+      var line = lines[i];
+      if (_bareOutcome.hasMatch(line) && i + 1 < lines.length) {
+        final prefix = line.replaceFirst(RegExp(r'[.:!—-]+$'), '');
+        line = '$prefix: ${lines[i + 1]}';
+      }
+      return truncate(line);
+    }
+
+    return extract(result) ?? extract(progress) ?? extract(title);
   }
 
-  /// The projects the projects panel shows, the most recently active first (its latest worker's
-  /// start or end, else when its folder last changed), at most [limit], each with that worker.
-  List<ProjectInfo> projectsBoard({int limit = 6}) {
-    final last = <String, WorkerInfo>{};
-    final rows = store.db.select(
-      'SELECT id, title, status, started, finished, model, cwd, progress, result FROM workers '
-      'WHERE id IN (SELECT MAX(id) FROM workers WHERE cwd LIKE ? GROUP BY cwd)',
-      ['${projects.dir}/%'],
-    );
-    for (final r in rows) {
-      last[r['cwd'] as String] = WorkerInfo(
+  WorkerInfo _workerInfo(Row r) => WorkerInfo(
         id: r['id'] as int,
         title: r['title'] as String,
         status: r['status'] as String,
         started: DateTime.fromMillisecondsSinceEpoch(r['started'] as int),
         finished: r['finished'] == null ? null : DateTime.fromMillisecondsSinceEpoch(r['finished'] as int),
         model: r['model'] as String?,
-        project: projects.label(r['cwd'] as String),
+        project: r['cwd'] == null ? null : projects.label(r['cwd'] as String),
         progress: r['progress'] as String?,
         result: r['result'] as String?,
+        computer: r['kind'] == _computerKind,
       );
+
+  String? _projectOfCwd(String? cwd, Map<String, String> known) {
+    if (cwd == null) return null;
+    final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
+    final clean = cwd.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (!clean.startsWith('$cleanDir/')) return null;
+    final rest = clean.substring(cleanDir.length + 1);
+    if (rest.isEmpty) return null;
+    final slash = rest.indexOf('/');
+    final seg = (slash < 0 ? rest : rest.substring(0, slash)).toLowerCase();
+    return known[seg];
+  }
+
+  /// The workers the panel shows: the running ones, then the ones that finished in the last
+  /// [recent], newest first, at most [limit].
+  List<WorkerInfo> board({Duration recent = const Duration(minutes: 15), int limit = 6}) {
+    final rows = store.db.select(
+      'SELECT id, title, status, started, finished, model, cwd, progress, result, kind FROM workers '
+      "WHERE status = 'running' OR finished >= ? ORDER BY status = 'running' DESC, id DESC LIMIT ?",
+      [Store.now() - recent.inMilliseconds, limit],
+    );
+    return [for (final r in rows) _workerInfo(r)];
+  }
+
+  /// Running and recently finished workers that do not belong to a project folder (computer use,
+  /// loose tasks, or non-project directories), running first then newest first.
+  List<WorkerInfo> adHocBoard({Duration recent = const Duration(minutes: 3), int limit = 6}) {
+    final known = {for (final p in projects.list()) p.name.toLowerCase(): p.name};
+    final rows = store.db.select(
+      'SELECT id, title, status, started, finished, model, cwd, progress, result, kind FROM workers '
+      "WHERE status = 'running' OR finished >= ? ORDER BY status = 'running' DESC, id DESC",
+      [Store.now() - recent.inMilliseconds],
+    );
+    final out = <WorkerInfo>[];
+    for (final r in rows) {
+      if (_projectOfCwd(r['cwd'] as String?, known) != null) continue;
+      out.add(_workerInfo(r));
+      if (out.length >= limit) break;
     }
-    final out = [
-      for (final p in projects.list())
-        ProjectInfo(
-          name: p.name,
-          summary: p.summary,
-          modified: Projects.modified('${projects.dir}/${p.name}'),
-          worker: last['${projects.dir}/${p.name}'],
-        ),
-    ]..sort((a, b) => b.active.compareTo(a.active));
+    return out;
+  }
+
+  /// The projects the projects panel shows, running ones first then the most recently active,
+  /// each with its one-line status, latest worker, and any running workers.
+  List<ProjectInfo> projectsBoard({int limit = 30}) {
+    final list = projects.list();
+    if (list.isEmpty) return const [];
+    final known = {for (final p in list) p.name.toLowerCase(): p.name};
+    final saved = store.projectStatuses();
+    final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
+
+    final runningByProject = <String, List<WorkerInfo>>{};
+    for (final r in store.db.select(
+      'SELECT id, title, status, started, finished, model, cwd, progress, result, kind FROM workers '
+      "WHERE status = 'running' AND cwd IS NOT NULL ORDER BY id DESC",
+    )) {
+      final name = _projectOfCwd(r['cwd'] as String?, known);
+      if (name != null) (runningByProject[name] ??= []).add(_workerInfo(r));
+    }
+
+    final latestByProject = <String, WorkerInfo>{};
+    for (final r in store.db.select(
+      'SELECT id, title, status, started, finished, model, cwd, progress, result, kind FROM workers '
+      'WHERE id IN (SELECT MAX(id) FROM workers WHERE cwd LIKE ? GROUP BY cwd) ORDER BY id DESC',
+      ['$cleanDir/%'],
+    )) {
+      final name = _projectOfCwd(r['cwd'] as String?, known);
+      if (name == null) continue;
+      final info = _workerInfo(r);
+      final prev = latestByProject[name];
+      if (prev == null || info.id > prev.id) latestByProject[name] = info;
+    }
+
+    final fallbackByProject = <String, WorkerInfo>{};
+    for (final r in store.db.select(
+      'SELECT id, title, status, started, finished, model, cwd, progress, result, kind FROM workers '
+      "WHERE id IN (SELECT MAX(id) FROM workers WHERE cwd LIKE ? AND status IN ('done', 'failed') GROUP BY cwd) "
+      'ORDER BY id DESC',
+      ['$cleanDir/%'],
+    )) {
+      final name = _projectOfCwd(r['cwd'] as String?, known);
+      if (name == null) continue;
+      final info = _workerInfo(r);
+      final prev = fallbackByProject[name];
+      if (prev == null || info.id > prev.id) fallbackByProject[name] = info;
+    }
+
+    final out = <ProjectInfo>[];
+    for (final p in list) {
+      final running = runningByProject[p.name] ?? const <WorkerInfo>[];
+      final latest = latestByProject[p.name];
+      final finished = fallbackByProject[p.name];
+      final st = saved[p.name.toLowerCase()];
+      final derived = st?.status ??
+          (finished != null
+              ? summarizeStatus(result: finished.result, progress: finished.progress, title: finished.title)
+              : null) ??
+          (latest != null && !latest.running
+              ? summarizeStatus(result: latest.result, progress: latest.progress, title: latest.title)
+              : null) ??
+          p.summary;
+      out.add(ProjectInfo(
+        name: p.name,
+        summary: p.summary,
+        status: derived,
+        statusUpdated: st?.updated,
+        modified: Projects.modified('$cleanDir/${p.name}'),
+        worker: running.isNotEmpty ? running.first : latest,
+        runningWorkers: running,
+      ));
+    }
+    out.sort((a, b) {
+      if (a.running != b.running) return a.running ? -1 : 1;
+      if (a.running && b.running) {
+        final aw = a.worker, bw = b.worker;
+        if (aw != null && bw != null) {
+          final byId = bw.id.compareTo(aw.id);
+          if (byId != 0) return byId;
+        }
+      }
+      return b.active.compareTo(a.active);
+    });
     return out.take(limit).toList();
   }
 
@@ -823,6 +1003,7 @@ class WorkerInfo {
     this.project,
     this.progress,
     this.result,
+    this.computer = false,
   });
 
   final int id;
@@ -843,6 +1024,9 @@ class WorkerInfo {
   final String? progress;
   final String? result;
 
+  /// Whether it is a computer-use worker.
+  final bool computer;
+
   bool get running => status == 'running';
 
   /// How long it has been running, or ran.
@@ -862,26 +1046,50 @@ class WorkerInfo {
 
 /// A project as the projects panel shows it.
 class ProjectInfo {
-  const ProjectInfo({required this.name, required this.summary, required this.modified, this.worker});
+  const ProjectInfo({
+    required this.name,
+    required this.summary,
+    required this.modified,
+    String? status,
+    this.statusUpdated,
+    this.worker,
+    this.runningWorkers = const [],
+  }) : status = status ?? summary;
 
   final String name;
 
   /// The first line of its README.md.
   final String summary;
 
+  /// Concise one-line status shown on the idle card.
+  final String status;
+
+  /// When [status] was explicitly saved or auto-updated (null when derived without a saved row).
+  final DateTime? statusUpdated;
+
   /// When its folder last changed.
   final DateTime modified;
 
-  /// Its latest worker (null: none ever ran in it).
+  /// Primary running worker if any, else its latest worker (null: none ever ran in it).
   final WorkerInfo? worker;
 
-  /// When it last saw activity: its worker running now, else the latest of the worker's end and
-  /// the folder's change.
+  /// All currently running workers in this project, newest first.
+  final List<WorkerInfo> runningWorkers;
+
+  bool get running => runningWorkers.isNotEmpty || (worker?.running ?? false);
+
+  /// When it last saw activity: its worker running now, else the latest of the worker's end,
+  /// [statusUpdated], and the folder's change.
   DateTime get active {
+    if (running) return DateTime.now();
+    var best = modified;
     final w = worker;
-    if (w == null) return modified;
-    final at = w.running ? DateTime.now() : w.finished ?? w.started;
-    return at.isAfter(modified) ? at : modified;
+    if (w != null) {
+      final at = w.finished ?? w.started;
+      if (at.isAfter(best)) best = at;
+    }
+    if (statusUpdated != null && statusUpdated!.isAfter(best)) best = statusUpdated!;
+    return best;
   }
 }
 

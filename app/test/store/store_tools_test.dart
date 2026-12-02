@@ -416,11 +416,12 @@ void main() {
     });
   });
 
-  test('a v5 database gains the routine project and level and the worker origin and kind, keeping its rows',
+  test('a v5 database gains the routine project and level, worker origin/kind and project_status, keeping its rows',
       () async {
     final dir = '${tmp.path}/v5';
     final old = await Store.open(dir);
     old.db.execute('''
+      DROP TABLE project_status;
       ALTER TABLE workers DROP COLUMN kind;
       ALTER TABLE routines DROP COLUMN level;
       ALTER TABLE routines DROP COLUMN project;
@@ -430,10 +431,29 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 8);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 9);
     final r = s.db.select('SELECT name, project, level FROM routines').single;
     expect((r['name'], r['project'], r['level']), ('Agua', null, null));
     expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
+    expect(s.projectStatuses(), isEmpty);
     s.close();
+  });
+
+  test('project_status saves, updates case-insensitively and clears one-line project statuses', () {
+    expect(store.projectStatus('Casa'), isNull);
+    expect(store.projectStatuses(), isEmpty);
+
+    store.setProjectStatus('Casa', 'Presupuesto del baño aprobado.', updated: 1000);
+    expect(store.projectStatus('casa'), 'Presupuesto del baño aprobado.');
+    final all = store.projectStatuses();
+    expect(all['casa']?.status, 'Presupuesto del baño aprobado.');
+    expect(all['casa']?.updated, DateTime.fromMillisecondsSinceEpoch(1000));
+
+    store.setProjectStatus('casa', 'Obra terminada.', updated: 2000);
+    expect(store.projectStatus('Casa'), 'Obra terminada.');
+
+    store.setProjectStatus('Casa', '   ');
+    expect(store.projectStatus('Casa'), isNull);
+    expect(store.projectStatuses(), isEmpty);
   });
 }

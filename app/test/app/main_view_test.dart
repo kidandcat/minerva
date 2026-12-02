@@ -1,11 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/main_view.dart';
+import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/app/workers_panel.dart';
 import 'package:minerva/display/display.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/presence/presence.dart';
+import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/remote_assistant.dart';
+import 'package:minerva/store/store.dart';
+import 'package:minerva/workers/workers.dart';
 
 /// The main screen's needs, with a real display; going home clears it as the desktop does.
 class _FakeAssistant extends ChangeNotifier implements AssistantUi {
@@ -25,8 +32,13 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   String activity = '';
   @override
   String lastHeard = '';
+  int _backgroundJobs = 0;
   @override
-  int backgroundJobs = 0;
+  int get backgroundJobs => _backgroundJobs;
+  set backgroundJobs(int v) {
+    _backgroundJobs = v;
+    notifyListeners();
+  }
   @override
   String linkNote = '';
   @override
@@ -57,6 +69,7 @@ Future<_FakeAssistant> _pump(
   Size size = const Size(1280, 800),
   bool showDisplay = true,
   Widget? leading = const SizedBox(width: 120, height: 34),
+  Widget? board,
   List<Widget>? actions,
 }) async {
   tester.view.physicalSize = size;
@@ -65,6 +78,7 @@ Future<_FakeAssistant> _pump(
   final a = _FakeAssistant();
   await tester.pumpWidget(
     MaterialApp(
+      locale: const Locale('es'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
@@ -74,6 +88,7 @@ Future<_FakeAssistant> _pump(
             assistant: a,
             showDisplay: showDisplay,
             leading: leading,
+            board: board,
             actions: actions ?? [IconButton(onPressed: () {}, icon: const Icon(Icons.tune))],
           ),
         ),
@@ -189,6 +204,87 @@ void main() {
     expect(_home, findsOneWidget);
     expect(tester.takeException(), isNull);
     await _tearDown(tester, a);
+  });
+
+  group('MainView with board', () {
+    late Directory tmp;
+    late Store store;
+    late Workers workers;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('minerva-main-view-board');
+      store = Store.memory(tmp.path);
+      workers = Workers(
+        store: store,
+        hostTools: const [],
+        projects: Projects('${tmp.path}/projects', home: tmp.path),
+        notify: (_) {},
+      );
+      for (var i = 0; i < 16; i++) {
+        File('${tmp.path}/projects/proj-${i.toString().padLeft(2, '0')}/README.md')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('Estado inicial $i.\n');
+      }
+      store.db.execute(
+        'INSERT INTO workers(title, task, status, session_id, started, progress, kind) '
+        "VALUES ('Control pantalla', 't', 'running', 's', ?, 'Mirando Chrome.', 'computer')",
+        [Store.now() - 15000],
+      );
+    });
+
+    tearDown(() {
+      workers.dispose();
+      store.close();
+      tmp.deleteSync(recursive: true);
+    });
+
+    testWidgets('idle wide view shows both columns + top ad-hoc strip; showing display hides them and restores on home',
+        (tester) async {
+      final a = await _pump(
+        tester,
+        size: const Size(1512, 850),
+        board: ProjectsPanel(workers: workers),
+      );
+      a.backgroundJobs = 1;
+      await tester.pump();
+
+      expect(find.byType(ProjectCard), findsNWidgets(16));
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      expect(find.text('1 worker trabajando'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      expect(a.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      expect(find.byType(ProjectCard), findsNothing);
+      expect(find.byType(AdHocWorkerCard), findsNothing);
+      expect(find.text('1 worker trabajando'), findsOneWidget);
+      expect(_home, findsOneWidget);
+
+      await tester.tap(_home);
+      await _settle(tester);
+      expect(find.byType(ProjectCard), findsNWidgets(16));
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      expect(find.text('1 worker trabajando'), findsNothing);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('narrow window hides side project columns, keeps top ad-hoc strip and shows status bar jobs',
+        (tester) async {
+      final a = await _pump(
+        tester,
+        size: const Size(480, 700),
+        leading: null,
+        board: ProjectsPanel(workers: workers),
+      );
+      a.backgroundJobs = 1;
+      await tester.pump();
+
+      expect(find.byType(ProjectCard), findsNothing);
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
   });
 
   test('RemoteAssistant.goHome clears show and full-screen html views', () {

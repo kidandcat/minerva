@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,156 +5,11 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../workers/workers.dart';
-import 'main_view.dart';
 
-/// The background workers, cards floating in a column at the right of the orb: the running ones,
-/// then the ones that finished lately ([Workers.board]). Each card has the worker's title, status, how
-/// long it has run, its latest progress note (faded in as a new one comes) and its project. Never
-/// scrolled: the cards get denser until they all fit ([WorkerDensity]), and only past that are the
-/// oldest left out, counted in a "+N" line; nothing while there are none.
-class WorkersPanel extends StatefulWidget {
-  const WorkersPanel({super.key, required this.workers});
-
-  final Workers workers;
-
-  /// The roomiest density at which all of [workers] fit in [height], and how many show at it:
-  /// all, unless even one-line rows don't fit (then as many whole cards as fit with the "+N" line
-  /// under them, at least one).
-  static (WorkerDensity, int) layout(List<WorkerInfo> workers, double height, TextScaler scaler) {
-    int fitting(WorkerDensity d, double room) {
-      var used = 0.0;
-      var n = 0;
-      for (final w in workers) {
-        final next = used + (n == 0 ? 0 : d.gap) + WorkerCard.extent(w, WorkerCard.densityOf(w, d), scaler);
-        if (next > room) break;
-        used = next;
-        n++;
-      }
-      return n;
-    }
-
-    var d = WorkerDensity.full;
-    while (d != WorkerDensity.line && fitting(d, height) < workers.length) {
-      d = WorkerDensity.values[d.index + 1];
-    }
-    if (fitting(d, height) >= workers.length) return (d, workers.length);
-    return (d, math.max(1, fitting(d, height - d.gap - WorkerCard.moreExtent(scaler))));
-  }
-
-  @override
-  State<WorkersPanel> createState() => _WorkersPanelState();
-}
-
-/// How much a worker card says, from the most to the least.
-enum WorkerDensity {
-  /// Its title (2 lines), status and how long it has run, latest note (2 lines), model and
-  /// project. About 160 px.
-  full(10, 8),
-
-  /// Its title with the status icon and time on the right, and one line under it: its project
-  /// and latest note. About 50 px.
-  snug(6, 6),
-
-  /// Just the title with the status icon and time on the right. About 30 px. A running worker's
-  /// card never goes below [snug], so what it is at stays readable.
-  line(5, 4);
-
-  const WorkerDensity(this.padding, this.gap);
-
-  /// A card's top and bottom padding.
-  final double padding;
-
-  /// The room between two cards.
-  final double gap;
-}
-
-class _WorkersPanelState extends State<WorkersPanel> {
-  /// The most workers asked for; fewer show when not even their one-line rows fit.
-  static const _most = 30;
-
-  /// Ticks the running times, and lets finished workers go once they are no longer recent.
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.workers.addListener(_changed);
-  }
-
-  @override
-  void didUpdateWidget(WorkersPanel old) {
-    super.didUpdateWidget(old);
-    if (old.workers != widget.workers) {
-      old.workers.removeListener(_changed);
-      widget.workers.addListener(_changed);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.workers.removeListener(_changed);
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  void _changed() => setState(() {});
-
-  @override
-  Widget build(BuildContext context) {
-    final shown = widget.workers.board(limit: _most);
-    if (shown.isEmpty) {
-      _tick?.cancel();
-      _tick = null;
-      return const SizedBox.shrink();
-    }
-    _tick ??= Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
-    final l = AppLocalizations.of(context);
-    final t = Theme.of(context).textTheme;
-    final now = DateTime.now();
-    return SizedBox(
-      width: sidePanelWidth(context),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 14, 14, 12),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final (density, count) = WorkersPanel.layout(shown, box.maxHeight, MediaQuery.textScalerOf(context));
-            final more = shown.length - count;
-            return ClipRect(
-              child: SingleChildScrollView(
-                // Never scrolled: only so a card taller than counted is cut off, not overflowing.
-                physics: const NeverScrollableScrollPhysics(),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (i, w) in shown.take(count).indexed) ...[
-                      if (i > 0) SizedBox(height: density.gap),
-                      WorkerCard(key: ValueKey(w.id), worker: w, density: WorkerCard.densityOf(w, density), now: now),
-                    ],
-                    if (more > 0) ...[
-                      SizedBox(height: density.gap),
-                      Center(
-                        child: Text(l.workersMore(more),
-                            style: t.bodySmall?.copyWith(
-                                color: Colors.white38,
-                                fontSize: WorkerCard._smallSize,
-                                height: WorkerCard._smallHeight)),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-/// How wide a column of cards at the side of the orb is (the workers', the projects').
+/// How wide a column of cards at the side of the orb is.
 double sidePanelWidth(BuildContext context) => (MediaQuery.sizeOf(context).width * 0.3).clamp(220.0, 340.0);
 
-/// A side card's box: dark, rounded, its border lit while [active].
+/// A side or top card's box: dark, rounded, its border lit while [active].
 BoxDecoration sideCardDecoration({bool active = false}) => BoxDecoration(
       color: const Color(0xFF141019),
       borderRadius: BorderRadius.circular(10),
@@ -179,141 +33,12 @@ String workerDuration(Duration d) {
   return '${d.inSeconds} s';
 }
 
-/// A worker's card in the [WorkersPanel], at a [WorkerDensity].
-class WorkerCard extends StatelessWidget {
-  const WorkerCard({super.key, required this.worker, required this.density, required this.now});
-
-  final WorkerInfo worker;
-  final WorkerDensity density;
-  final DateTime now;
-
-  // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
-  static const _titleSize = 14.0, _titleHeight = 1.25;
-  static const _smallSize = 12.0, _smallHeight = 1.3, _noteHeight = 1.35;
-  static const _icon = 14.0, _detailIcon = 12.0;
-
-  /// The density [w]'s card shows at in a panel at [density]: a running worker's never below
-  /// [WorkerDensity.snug].
-  static WorkerDensity densityOf(WorkerInfo w, WorkerDensity density) =>
-      density == WorkerDensity.line && w.running ? WorkerDensity.snug : density;
-
-  /// The most [w]'s card can take up at [density] (a title or note that may wrap counted as two
-  /// lines).
-  static double extent(WorkerInfo w, WorkerDensity density, TextScaler scaler) {
-    // A paragraph's height is rounded up to a whole pixel.
-    final title = (scaler.scale(_titleSize) * _titleHeight).ceilToDouble();
-    final titles = (scaler.scale(_titleSize) * _titleHeight * 2).ceilToDouble();
-    final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
-    final notes = (scaler.scale(_smallSize) * _noteHeight * 2).ceilToDouble();
-    final detail = 2 + math.max(_detailIcon, small);
-    // The border's pixel above and below, and the padding.
-    final box = 2 + 2 * density.padding;
-    return box +
-        switch (density) {
-          WorkerDensity.full => math.max(2 + _icon, titles) +
-              4 +
-              small +
-              (w.latest != null || w.running ? 6 + notes : 0) +
-              (w.model != null || w.project != null ? 8 : 0) +
-              (w.model != null ? detail : 0) +
-              (w.project != null ? detail : 0),
-          WorkerDensity.snug => math.max(title, math.max(_icon, small)) + (_hasSecond(w) ? 2 + small : 0),
-          WorkerDensity.line => math.max(title, math.max(_icon, small)),
-        };
-  }
-
-  /// The "+N" line's height under the cards that fit.
-  static double moreExtent(TextScaler scaler) => (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
-
-  /// Whether a [WorkerDensity.snug] card has a line under the title.
-  static bool _hasSecond(WorkerInfo w) => w.project != null || w.latest != null || w.running;
-
-  @override
-  Widget build(BuildContext context) {
-    final w = worker;
-    final l = AppLocalizations.of(context);
-    final t = Theme.of(context).textTheme;
-    final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
-    final note = small?.copyWith(height: _noteHeight);
-    final (status, color) = workerStatusLook(l, w.status);
-    final latest = w.latest ?? (w.running ? l.workerStarting : null);
-    final took = workerDuration(w.elapsed(now));
-    final title = t.labelLarge?.copyWith(color: Colors.white, fontSize: _titleSize, height: _titleHeight);
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(horizontal: density == WorkerDensity.full ? 12 : 10, vertical: density.padding),
-      decoration: sideCardDecoration(active: w.running),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: switch (density) {
-          WorkerDensity.full => [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                      padding: const EdgeInsets.only(top: 2), child: WorkerStatusIcon(status: w.status, color: color)),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(w.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: title)),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text('$status · $took',
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: color)),
-              if (latest != null) ...[
-                const SizedBox(height: 6),
-                _fading(latest,
-                    Text(latest,
-                        key: ValueKey(latest),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: note?.copyWith(color: Colors.white70))),
-              ],
-              if (w.model != null || w.project != null) ...[
-                const SizedBox(height: 8),
-                if (w.model != null) CardDetail(icon: Icons.memory, text: w.model!),
-                if (w.project != null) CardDetail(icon: Icons.folder_outlined, text: w.project!),
-              ],
-            ],
-          WorkerDensity.snug || WorkerDensity.line => [
-              Row(
-                children: [
-                  WorkerStatusIcon(status: w.status, color: color),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: title)),
-                  const SizedBox(width: 8),
-                  Text(took, maxLines: 1, style: small?.copyWith(color: color)),
-                ],
-              ),
-              if (density == WorkerDensity.snug && _hasSecond(w)) ...[
-                const SizedBox(height: 2),
-                _fading(
-                    latest,
-                    Text.rich(
-                      TextSpan(children: [
-                        if (w.project != null)
-                          TextSpan(text: w.project, style: TextStyle(color: kAccent.withValues(alpha: 0.8))),
-                        if (w.project != null && latest != null) const TextSpan(text: ' · '),
-                        if (latest != null) TextSpan(text: latest),
-                      ]),
-                      key: ValueKey(latest),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: small?.copyWith(color: Colors.white60),
-                    )),
-              ],
-            ],
-        },
-      ),
+/// Fades [child] in over the previous progress note when a new one comes.
+Widget fadingWorkerNote(String? keyText, Widget child) => AnimatedSwitcher(
+      duration: const Duration(milliseconds: 400),
+      layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: [...previous, ?current]),
+      child: child,
     );
-  }
-
-  /// [child] (the latest note), faded in over the one before when a new note comes.
-  static Widget _fading(String? latest, Widget child) => AnimatedSwitcher(
-        duration: const Duration(milliseconds: 400),
-        layoutBuilder: (current, previous) => Stack(alignment: Alignment.topLeft, children: [...previous, ?current]),
-        child: child,
-      );
-}
 
 /// A worker's status as an icon: a spinner while it runs.
 class WorkerStatusIcon extends StatelessWidget {
@@ -346,16 +71,327 @@ class CardDetail extends StatelessWidget {
         padding: const EdgeInsets.only(top: 2),
         child: Row(
           children: [
-            Icon(icon, size: WorkerCard._detailIcon, color: Colors.white38),
+            Icon(icon, size: AdHocWorkerCard._detailIcon, color: Colors.white38),
             const SizedBox(width: 6),
             Expanded(
               child: Text(text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.white38, fontSize: WorkerCard._smallSize, height: WorkerCard._smallHeight)),
+                      color: Colors.white38, fontSize: AdHocWorkerCard._smallSize, height: AdHocWorkerCard._smallHeight)),
             ),
           ],
         ),
       );
+}
+
+/// How much a temporary ad-hoc worker card at the top shows, from most to least.
+enum AdHocWorkerDensity {
+  /// Title + duration, 1-line progress/outcome note, and model/folder detail (~74 px).
+  detailed(8),
+
+  /// Title + duration and 1-line progress/outcome/model (~50 px).
+  compact(6),
+
+  /// Title + duration only (~30 px).
+  line(5);
+
+  const AdHocWorkerDensity(this.padding);
+
+  /// A card's top and bottom padding.
+  final double padding;
+}
+
+typedef AdHocStripLayout = ({
+  AdHocWorkerDensity density,
+  int count,
+  int overflow,
+  double cardWidth,
+  double moreWidth,
+});
+
+/// Temporary top strip above the orb for ad-hoc workers (computer use, loose tasks, or folders
+/// outside the projects directory). Fades in when one runs or finished recently and disappears
+/// once none remain.
+class AdHocWorkersStrip extends StatelessWidget {
+  const AdHocWorkersStrip({
+    super.key,
+    required this.workers,
+    required this.now,
+    this.padding = const EdgeInsets.fromLTRB(8, 12, 8, 6),
+  });
+
+  final List<WorkerInfo> workers;
+  final DateTime now;
+  final EdgeInsets padding;
+
+  static const _minCardWidth = 200.0;
+  static const _maxCardWidth = 380.0;
+  static const _gap = 8.0;
+
+  static double _moreWidth(TextScaler scaler) => (scaler.scale(76.0) + 12).ceilToDouble();
+
+  /// Computes how many [workers] fit horizontally and at what [AdHocWorkerDensity] vertically inside
+  /// [size].
+  static AdHocStripLayout layout(List<WorkerInfo> workers, Size size, TextScaler scaler) {
+    if (workers.isEmpty || size.width < 160 || size.height <= 0) {
+      return (density: AdHocWorkerDensity.line, count: 0, overflow: 0, cardWidth: 0, moreWidth: 0);
+    }
+
+    final mw = _moreWidth(scaler);
+    late int count;
+    late int overflow;
+    late double cardWidth;
+
+    if (workers.length == 1) {
+      count = 1;
+      overflow = 0;
+      cardWidth = math.min(size.width, _maxCardWidth);
+    } else {
+      final slots = ((size.width + _gap) / (_minCardWidth + _gap)).floor().clamp(1, 3);
+      if (workers.length <= slots) {
+        count = workers.length;
+        overflow = 0;
+        cardWidth = math.min(_maxCardWidth, (size.width - (count - 1) * _gap) / count);
+      } else if (size.width >= 120.0 + _gap + mw) {
+        final slotsWithMore = ((size.width - mw) / (_minCardWidth + _gap)).floor().clamp(1, 3);
+        count = math.min(workers.length, slotsWithMore);
+        overflow = workers.length - count;
+        cardWidth = math.min(_maxCardWidth, (size.width - mw - count * _gap) / count);
+      } else {
+        count = 1;
+        overflow = 0;
+        cardWidth = size.width;
+      }
+    }
+
+    final visible = workers.take(count).toList();
+    AdHocWorkerDensity? picked;
+    for (final d in AdHocWorkerDensity.values) {
+      final fits = visible.every((w) => AdHocWorkerCard.extent(w, d, scaler) <= size.height);
+      if (fits) {
+        picked = d;
+        break;
+      }
+    }
+    if (picked == null) {
+      return (density: AdHocWorkerDensity.line, count: 0, overflow: 0, cardWidth: 0, moreWidth: 0);
+    }
+
+    return (
+      density: picked,
+      count: count,
+      overflow: overflow,
+      cardWidth: cardWidth,
+      moreWidth: overflow > 0 ? mw : 0,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = workers.isEmpty
+        ? const SizedBox.shrink(key: ValueKey('empty'))
+        : Padding(
+            key: const ValueKey('strip'),
+            padding: padding,
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final scaler = MediaQuery.textScalerOf(context);
+                final plan = AdHocWorkersStrip.layout(workers, box.biggest, scaler);
+                if (plan.count == 0) return const SizedBox.shrink();
+                final l = AppLocalizations.of(context);
+                final t = Theme.of(context).textTheme;
+                return ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final (i, w) in workers.take(plan.count).indexed) ...[
+                          if (i > 0) const SizedBox(width: _gap),
+                          SizedBox(
+                            width: plan.cardWidth,
+                            child: AdHocWorkerCard(
+                              key: ValueKey(w.id),
+                              worker: w,
+                              density: plan.density,
+                              now: now,
+                            ),
+                          ),
+                        ],
+                        if (plan.overflow > 0) ...[
+                          const SizedBox(width: _gap),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: plan.moreWidth),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: sideCardDecoration(),
+                              child: Text(
+                                l.workersMore(plan.overflow),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t.bodySmall?.copyWith(
+                                  color: Colors.white54,
+                                  fontSize: AdHocWorkerCard._smallSize,
+                                  height: AdHocWorkerCard._smallHeight,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topCenter,
+        children: [...previous, ?current],
+      ),
+      child: content,
+    );
+  }
+}
+
+/// A compact card for a temporary ad-hoc worker in [AdHocWorkersStrip].
+class AdHocWorkerCard extends StatelessWidget {
+  const AdHocWorkerCard({super.key, required this.worker, required this.density, required this.now});
+
+  final WorkerInfo worker;
+  final AdHocWorkerDensity density;
+  final DateTime now;
+
+  static const _titleSize = 14.0, _titleHeight = 1.25;
+  static const _smallSize = 12.0, _smallHeight = 1.3;
+  static const _icon = 14.0, _detailIcon = 12.0;
+
+  static String? _metaText(WorkerInfo w) {
+    final parts = [
+      if (w.model != null && w.model!.isNotEmpty) w.model!,
+      if (w.project != null && w.project!.isNotEmpty) w.project!,
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  /// Maximum vertical pixels [w]'s card takes up at [density].
+  static double extent(WorkerInfo w, AdHocWorkerDensity density, TextScaler scaler) {
+    final title = (scaler.scale(_titleSize) * _titleHeight).ceilToDouble();
+    final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
+    final box = 2 + 2 * density.padding;
+    final row1 = math.max(title, math.max(_icon, small));
+    final hasLatest = w.running || (w.latest != null);
+    final hasMeta = _metaText(w) != null;
+    return box +
+        switch (density) {
+          AdHocWorkerDensity.detailed => row1 +
+              (hasLatest ? 3 + small : 0) +
+              (hasMeta ? 3 + math.max(_detailIcon, small) : 0),
+          AdHocWorkerDensity.compact => row1 + (hasLatest || hasMeta ? 2 + small : 0),
+          AdHocWorkerDensity.line => row1,
+        };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final w = worker;
+    final l = AppLocalizations.of(context);
+    final t = Theme.of(context).textTheme;
+    final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
+    final titleStyle = t.labelLarge?.copyWith(color: Colors.white, fontSize: _titleSize, height: _titleHeight);
+    final (_, color) = workerStatusLook(l, w.status);
+    final latest = w.latest ?? (w.running ? l.workerStarting : null);
+    final meta = _metaText(w);
+    final took = workerDuration(w.elapsed(now));
+
+    final header = Row(
+      children: [
+        WorkerStatusIcon(status: w.status, color: color),
+        const SizedBox(width: 8),
+        if (w.computer) ...[
+          Icon(Icons.desktop_mac_outlined, size: _detailIcon, color: color),
+          const SizedBox(width: 5),
+        ],
+        Expanded(child: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle)),
+        const SizedBox(width: 8),
+        Text(took, maxLines: 1, style: small?.copyWith(color: color)),
+      ],
+    );
+
+    final compactLine = latest ?? meta;
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: density == AdHocWorkerDensity.detailed ? 12 : 10,
+        vertical: density.padding,
+      ),
+      decoration: sideCardDecoration(active: w.running),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: switch (density) {
+          AdHocWorkerDensity.detailed => [
+              header,
+              if (latest != null) ...[
+                const SizedBox(height: 3),
+                fadingWorkerNote(
+                  latest,
+                  Text(
+                    latest,
+                    key: ValueKey(latest),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: small?.copyWith(color: Colors.white70),
+                  ),
+                ),
+              ],
+              if (meta != null) ...[
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Icon(
+                      w.computer && (w.model == null || w.model!.isEmpty) ? Icons.folder_outlined : Icons.memory,
+                      size: _detailIcon,
+                      color: Colors.white38,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: small?.copyWith(color: Colors.white38),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          AdHocWorkerDensity.compact => [
+              header,
+              if (compactLine != null) ...[
+                const SizedBox(height: 2),
+                fadingWorkerNote(
+                  compactLine,
+                  Text(
+                    compactLine,
+                    key: ValueKey(compactLine),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: small?.copyWith(color: Colors.white60),
+                  ),
+                ),
+              ],
+            ],
+          AdHocWorkerDensity.line => [header],
+        },
+      ),
+    );
+  }
 }

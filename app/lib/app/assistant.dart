@@ -1035,7 +1035,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         languagePromptSection(speechLanguage, strings),
         MemoryTools.promptSection(store),
         SkillTools.promptSection(_skillsDir),
-        projects.promptSection(),
+        projects.promptSection(statuses: {
+          for (final e in store.projectStatuses().entries) e.key: e.value.status,
+        }),
         webhooks?.promptSection() ?? '',
         telegram?.promptSection() ?? '',
         externalMcp.promptSection(),

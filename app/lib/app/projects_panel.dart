@@ -4,40 +4,129 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import '../presence/presence.dart';
 import '../workers/workers.dart';
 import 'main_view.dart';
 import 'workers_panel.dart';
 
-/// The projects, cards floating in a column at the left of the orb, the most recently active
-/// first ([Workers.projectsBoard]): each one's name and how it is going, from its latest worker
-/// (status, when, its title and latest note), else its README's first line and when its folder
-/// last changed. Never scrolled: the cards get denser until they all fit ([ProjectDensity]),
-/// and only past that are the least recent left out; nothing while there are none.
+typedef ProjectsBoardLayout = ({
+  ProjectDensity density,
+  List<ProjectInfo> left,
+  List<ProjectInfo> right,
+  int overflow,
+});
+
+/// The board floating around the idle orb:
+/// - up to two side columns of projects ([Workers.projectsBoard]), using the left column first
+///   and spilling cleanly across left and right when needed;
+/// - each project shows a single-line persistent status, or integrated active worker info while a
+///   worker runs in it;
+/// - a temporary strip above the orb ([AdHocWorkersStrip]) for running or recently finished
+///   ad-hoc workers that do not belong to a project.
 class ProjectsPanel extends StatefulWidget {
   const ProjectsPanel({super.key, required this.workers});
 
   final Workers workers;
 
-  /// The roomiest density at which all of [projects] fit in [height], and how many show at it:
-  /// all, unless even one-line rows don't fit (then as many whole cards as fit, at least one).
-  static (ProjectDensity, int) layout(List<ProjectInfo> projects, double height, TextScaler scaler) {
-    int fitting(ProjectDensity d) {
+  /// Distributes [projects] across one column (at [ProjectDensity.full] when all fit) or two
+  /// columns (stepping from [ProjectDensity.full] down to [ProjectDensity.line] until all fit,
+  /// else capping at two columns of [ProjectDensity.line] plus [overflow]).
+  static ProjectsBoardLayout layout(
+    List<ProjectInfo> projects,
+    double height,
+    TextScaler scaler, {
+    bool twoColumns = true,
+  }) {
+    if (projects.isEmpty || height <= 0) {
+      return (density: ProjectDensity.full, left: const [], right: const [], overflow: 0);
+    }
+
+    double colHeight(List<ProjectInfo> items, ProjectDensity d) {
+      var h = 0.0;
+      for (var i = 0; i < items.length; i++) {
+        if (i > 0) h += d.gap;
+        h += ProjectCard.extent(items[i], ProjectCard.densityOf(items[i], d), scaler);
+      }
+      return h;
+    }
+
+    int fittingCount(List<ProjectInfo> items, ProjectDensity d, double room) {
       var used = 0.0;
       var n = 0;
-      for (final p in projects) {
+      for (final p in items) {
         final next = used + (n == 0 ? 0 : d.gap) + ProjectCard.extent(p, ProjectCard.densityOf(p, d), scaler);
-        if (next > height) break;
+        if (next > room) break;
         used = next;
         n++;
       }
       return n;
     }
 
-    var d = ProjectDensity.full;
-    while (d != ProjectDensity.line && fitting(d) < projects.length) {
-      d = ProjectDensity.values[d.index + 1];
+    if (colHeight(projects, ProjectDensity.full) <= height) {
+      return (density: ProjectDensity.full, left: projects, right: const [], overflow: 0);
     }
-    return (d, math.max(1, math.min(fitting(d), projects.length)));
+
+    if (twoColumns) {
+      for (final d in ProjectDensity.values) {
+        int? bestK;
+        var bestDiff = double.infinity;
+        var bestLeftHeavier = false;
+        for (var k = 1; k < projects.length; k++) {
+          final leftH = colHeight(projects.sublist(0, k), d);
+          if (leftH > height) break;
+          final rightH = colHeight(projects.sublist(k), d);
+          if (rightH > height) continue;
+          final diff = (leftH - rightH).abs();
+          final leftHeavier = leftH >= rightH;
+          if (diff < bestDiff - 0.01 || ((diff - bestDiff).abs() <= 0.01 && leftHeavier && !bestLeftHeavier)) {
+            bestDiff = diff;
+            bestK = k;
+            bestLeftHeavier = leftHeavier;
+          }
+        }
+        if (bestK != null) {
+          return (
+            density: d,
+            left: projects.sublist(0, bestK),
+            right: projects.sublist(bestK),
+            overflow: 0,
+          );
+        }
+      }
+    }
+
+    const d = ProjectDensity.line;
+    if (!twoColumns) {
+      final fitAll = fittingCount(projects, d, height);
+      if (fitAll >= projects.length) {
+        return (density: d, left: projects, right: const [], overflow: 0);
+      }
+      final count = math.max(1, fittingCount(projects, d, height - d.gap - ProjectCard.moreExtent(scaler)));
+      return (
+        density: d,
+        left: projects.sublist(0, count),
+        right: const [],
+        overflow: projects.length - count,
+      );
+    }
+
+    final leftCount = math.max(1, fittingCount(projects, d, height));
+    final rem = projects.sublist(leftCount);
+    if (rem.isEmpty) {
+      return (density: d, left: projects.sublist(0, leftCount), right: const [], overflow: 0);
+    }
+    final rightFitAll = fittingCount(rem, d, height);
+    if (rightFitAll >= rem.length) {
+      return (density: d, left: projects.sublist(0, leftCount), right: rem, overflow: 0);
+    }
+    final rightRoom = height - d.gap - ProjectCard.moreExtent(scaler);
+    final rightCount = fittingCount(rem, d, rightRoom);
+    return (
+      density: d,
+      left: projects.sublist(0, leftCount),
+      right: rem.sublist(0, rightCount),
+      overflow: projects.length - leftCount - rightCount,
+    );
   }
 
   @override
@@ -46,16 +135,16 @@ class ProjectsPanel extends StatefulWidget {
 
 /// How much a project card says, from the most to the least.
 enum ProjectDensity {
-  /// Its name, its worker's status and time, title and latest note (2 lines); else its README's
-  /// first line (2 lines) and when it changed. About 100 px.
+  /// Idle: name, status icon/time, and 1-line status (~56 px).
+  /// Active: name, spinner + elapsed, worker title, 2-line progress note, model (+extra) (~113 px).
   full(8, 8),
 
-  /// Its name with the status icon and time on the right, and one line under it: the worker's
-  /// latest note (else its title) or the README's first line. About 50 px.
+  /// Idle: tighter padding with 1-line status (~50 px).
+  /// Active: name, spinner + elapsed, 1-line title + model, 1-line progress note (~68 px).
   snug(6, 6),
 
-  /// Just the name with the status icon and time on the right. About 30 px. A running worker's
-  /// card never goes below [snug], so what it is at stays readable.
+  /// Idle: single row with name · status + time (~30 px).
+  /// Active cards never go below [snug], so active worker progress stays visible.
   line(5, 4);
 
   const ProjectDensity(this.padding, this.gap);
@@ -68,28 +157,31 @@ enum ProjectDensity {
 }
 
 class _ProjectsPanelState extends State<ProjectsPanel> {
-  /// The most projects asked for; fewer show when not even their one-line rows fit.
-  static const _most = 30;
+  static const _mostProjects = 60;
+  static const _mostAdHoc = 12;
 
-  /// How often (in ticks) the folders are looked at again; workers' changes come at once.
+  /// How often (in ticks) project folders are rescanned; worker/status changes come via listener.
   static const _reload = 30;
 
-  late List<ProjectInfo> _shown;
-
-  /// Ticks a running worker's time, and every [_reload] ticks reloads the projects.
+  late List<ProjectInfo> _projects;
+  late List<WorkerInfo> _adHoc;
   Timer? _tick;
+  Timer? _fadeOut;
+  bool _fadingAdHoc = false;
   int _ticks = 0;
 
   @override
   void initState() {
     super.initState();
-    _shown = _board();
+    _load();
     widget.workers.addListener(_changed);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (++_ticks % _reload == 0) {
         _changed();
-      } else if (_shown.any((p) => p.worker?.running ?? false)) {
-        setState(() {});
+      } else if (_adHoc.isNotEmpty || _projects.any((p) => p.running)) {
+        final nextAdHoc = _fetchAdHoc();
+        _syncFade(nextAdHoc);
+        setState(() => _adHoc = nextAdHoc);
       }
     });
   }
@@ -100,7 +192,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     if (old.workers != widget.workers) {
       old.workers.removeListener(_changed);
       widget.workers.addListener(_changed);
-      _shown = _board();
+      _load();
     }
   }
 
@@ -108,48 +200,149 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   void dispose() {
     widget.workers.removeListener(_changed);
     _tick?.cancel();
+    _fadeOut?.cancel();
     super.dispose();
   }
 
-  List<ProjectInfo> _board() => widget.workers.projectsBoard(limit: _most);
+  List<WorkerInfo> _fetchAdHoc() => widget.workers.adHocBoard(limit: _mostAdHoc);
 
-  void _changed() => setState(() => _shown = _board());
+  void _load() {
+    _projects = widget.workers.projectsBoard(limit: _mostProjects);
+    _adHoc = _fetchAdHoc();
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    if (_shown.isEmpty) return const SizedBox.shrink();
-    final now = DateTime.now();
-    return SizedBox(
-      width: sidePanelWidth(context),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 14, 12, 12),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final (density, count) = ProjectsPanel.layout(_shown, box.maxHeight, MediaQuery.textScalerOf(context));
-            return ClipRect(
-              child: SingleChildScrollView(
-                // Never scrolled: only so a card taller than counted is cut off, not overflowing.
-                physics: const NeverScrollableScrollPhysics(),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (i, p) in _shown.take(count).indexed) ...[
-                      if (i > 0) SizedBox(height: density.gap),
-                      ProjectCard(
-                          key: ValueKey(p.name), project: p, density: ProjectCard.densityOf(p, density), now: now),
-                    ],
-                  ],
+  void _syncFade(List<WorkerInfo> nextAdHoc) {
+    if (_adHoc.isNotEmpty && nextAdHoc.isEmpty) {
+      _fadeOut?.cancel();
+      _fadingAdHoc = true;
+      _fadeOut = Timer(const Duration(milliseconds: 350), () {
+        if (!mounted) return;
+        setState(() => _fadingAdHoc = false);
+      });
+    } else if (nextAdHoc.isNotEmpty) {
+      _fadeOut?.cancel();
+      _fadingAdHoc = false;
+    }
+  }
+
+  void _changed() {
+    final nextAdHoc = _fetchAdHoc();
+    _syncFade(nextAdHoc);
+    setState(() {
+      _projects = widget.workers.projectsBoard(limit: _mostProjects);
+      _adHoc = nextAdHoc;
+    });
+  }
+
+  Widget _column(
+    BuildContext context,
+    List<ProjectInfo> items,
+    ProjectDensity density, {
+    required EdgeInsets padding,
+    required DateTime now,
+    int overflow = 0,
+  }) {
+    final l = AppLocalizations.of(context);
+    final t = Theme.of(context).textTheme;
+    return Padding(
+      padding: padding,
+      child: ClipRect(
+        child: SingleChildScrollView(
+          // Never scrolled: only so a card taller than counted is cut off, not overflowing.
+          physics: const NeverScrollableScrollPhysics(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (i, p) in items.indexed) ...[
+                if (i > 0) SizedBox(height: density.gap),
+                ProjectCard(
+                  key: ValueKey(p.name),
+                  project: p,
+                  density: ProjectCard.densityOf(p, density),
+                  now: now,
                 ),
-              ),
-            );
-          },
+              ],
+              if (overflow > 0) ...[
+                if (items.isNotEmpty) SizedBox(height: density.gap),
+                Center(
+                  child: Text(
+                    l.workersMore(overflow),
+                    style: t.bodySmall?.copyWith(
+                      color: Colors.white38,
+                      fontSize: ProjectCard._smallSize,
+                      height: ProjectCard._smallHeight,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_projects.isEmpty && _adHoc.isEmpty && !_fadingAdHoc) {
+      return const SizedBox.shrink();
+    }
+    final now = DateTime.now();
+    return LayoutBuilder(
+      builder: (context, box) {
+        final orb = OrbLayout.of(box.biggest);
+        final scaler = MediaQuery.textScalerOf(context);
+        final split = orb.showSides && _projects.isNotEmpty
+            ? ProjectsPanel.layout(_projects, math.max(0.0, box.maxHeight - 26), scaler)
+            : (density: ProjectDensity.full, left: const <ProjectInfo>[], right: const <ProjectInfo>[], overflow: 0);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (orb.showSides && split.left.isNotEmpty)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: orb.columnWidth,
+                child: _column(
+                  context,
+                  split.left,
+                  split.density,
+                  padding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
+                  now: now,
+                ),
+              ),
+            if (orb.showSides && (split.right.isNotEmpty || split.overflow > 0))
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: orb.columnWidth,
+                child: _column(
+                  context,
+                  split.right,
+                  split.density,
+                  padding: const EdgeInsets.fromLTRB(10, 14, 14, 12),
+                  now: now,
+                  overflow: split.overflow,
+                ),
+              ),
+            if (orb.showTop && (_adHoc.isNotEmpty || _fadingAdHoc))
+              Positioned(
+                top: 0,
+                left: orb.showSides ? orb.columnWidth : 0,
+                right: orb.showSides ? orb.columnWidth : 0,
+                height: orb.topRoom,
+                child: AdHocWorkersStrip(workers: _adHoc, now: now),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
 
-/// A project's card in the [ProjectsPanel], at a [ProjectDensity].
+/// A project's card in [ProjectsPanel], at a [ProjectDensity].
 class ProjectCard extends StatelessWidget {
   const ProjectCard({super.key, required this.project, required this.density, required this.now});
 
@@ -160,117 +353,233 @@ class ProjectCard extends StatelessWidget {
   // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
   static const _nameSize = 14.0, _nameHeight = 1.25;
   static const _smallSize = 12.0, _smallHeight = 1.3, _noteHeight = 1.35;
-  static const _icon = 14.0;
+  static const _icon = 14.0, _detailIcon = 12.0;
 
-  /// The density [p]'s card shows at in a panel at [density]: a running worker's never below
-  /// [ProjectDensity.snug].
+  /// The density [p]'s card shows at in a panel at [density]: a running worker's card never goes
+  /// below [ProjectDensity.snug], so active worker progress stays readable.
   static ProjectDensity densityOf(ProjectInfo p, ProjectDensity density) =>
-      density == ProjectDensity.line && (p.worker?.running ?? false) ? ProjectDensity.snug : density;
+      density == ProjectDensity.line && p.running ? ProjectDensity.snug : density;
 
-  /// The most [p]'s card can take up at [density] (a two-line note counted as two lines).
+  /// Height of the "+N more" line at the bottom of a truncated column.
+  static double moreExtent(TextScaler scaler) => (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
+
+  static WorkerInfo? _activeWorker(ProjectInfo p) {
+    if (p.runningWorkers.isNotEmpty) return p.runningWorkers.first;
+    final w = p.worker;
+    return w != null && w.running ? w : null;
+  }
+
+  static int _runningCount(ProjectInfo p) =>
+      p.runningWorkers.isNotEmpty ? p.runningWorkers.length : ((p.worker?.running ?? false) ? 1 : 0);
+
+  static bool _hasActiveMeta(WorkerInfo active, int runningCount) =>
+      (active.model?.isNotEmpty ?? false) || runningCount > 1;
+
+  /// The most [p]'s card can take up at [density].
   static double extent(ProjectInfo p, ProjectDensity density, TextScaler scaler) {
-    // A paragraph's height is rounded up to a whole pixel.
     final name = (scaler.scale(_nameSize) * _nameHeight).ceilToDouble();
     final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
     final notes = (scaler.scale(_smallSize) * _noteHeight * 2).ceilToDouble();
-    final w = p.worker;
-    // The border's pixel above and below, and the padding.
     final box = 2 + 2 * density.padding;
+    final row1 = math.max(name, math.max(_icon, small));
+    final active = _activeWorker(p);
+    if (active != null) {
+      final hasMeta = _hasActiveMeta(active, _runningCount(p));
+      return box +
+          switch (density) {
+            ProjectDensity.full => row1 +
+                4 +
+                math.max(_detailIcon, small) +
+                3 +
+                notes +
+                (hasMeta ? 5 + math.max(_detailIcon, small) : 0),
+            ProjectDensity.snug || ProjectDensity.line => row1 + 2 + small + 2 + small,
+          };
+    }
     return box +
         switch (density) {
-          ProjectDensity.full => name +
-              (w != null
-                  ? 4 + math.max(_icon, small) + 3 + small + (w.latest != null ? 2 + notes : 0)
-                  : (p.summary.isNotEmpty ? 4 + notes + 3 : 4) + small),
-          ProjectDensity.snug => math.max(name, math.max(_icon, small)) + (_second(p).isNotEmpty ? 2 + small : 0),
-          ProjectDensity.line => math.max(name, math.max(_icon, small)),
+          ProjectDensity.full => row1 + (p.status.isNotEmpty ? 4 + small : 0),
+          ProjectDensity.snug => row1 + (p.status.isNotEmpty ? 2 + small : 0),
+          ProjectDensity.line => row1,
         };
   }
-
-  /// The line under the name of a [ProjectDensity.snug] card.
-  static String _second(ProjectInfo p) => switch (p.worker) {
-        final w? => w.latest ?? w.title,
-        null => p.summary,
-      };
 
   @override
   Widget build(BuildContext context) {
     final p = project;
     final w = p.worker;
+    final active = _activeWorker(p);
+    final runningCount = _runningCount(p);
     final l = AppLocalizations.of(context);
     final t = Theme.of(context).textTheme;
     final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
     final note = small?.copyWith(height: _noteHeight);
-    final (status, color) = w == null ? ('', Colors.white38) : workerStatusLook(l, w.status);
-    final when = w == null
-        ? ago(l, p.modified, now)
-        : w.running
-            ? workerDuration(w.elapsed(now))
-            : ago(l, w.finished ?? w.started, now);
-    final name = Expanded(
-      child: Text(p.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: t.labelLarge?.copyWith(color: Colors.white, fontSize: _nameSize, height: _nameHeight)),
+    final nameStyle = t.labelLarge?.copyWith(color: Colors.white, fontSize: _nameSize, height: _nameHeight);
+
+    final (statusColor, whenText, statusWidget) = () {
+      if (active != null) {
+        return (
+          kPresenceWorkerAccent,
+          workerDuration(active.elapsed(now)),
+          WorkerStatusIcon(status: active.status, color: kPresenceWorkerAccent),
+        );
+      }
+      if (w != null) {
+        final (_, c) = workerStatusLook(l, w.status);
+        final timeColor = w.status == 'failed' ? c : Colors.white38;
+        return (timeColor, ago(l, w.finished ?? w.started, now), WorkerStatusIcon(status: w.status, color: c));
+      }
+      return (Colors.white38, ago(l, p.modified, now), null);
+    }();
+
+    final folder = Icon(
+      Icons.folder_outlined,
+      size: _icon,
+      color: (active != null ? kPresenceWorkerAccent : kAccent).withValues(alpha: 0.85),
     );
-    final folder = Icon(Icons.folder_outlined, size: _icon, color: kAccent.withValues(alpha: 0.8));
+
+    final Widget titleWidget = density == ProjectDensity.line && active == null
+        ? Text.rich(
+            TextSpan(children: [
+              TextSpan(text: p.name),
+              if (p.status.isNotEmpty) ...[
+                const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
+                TextSpan(text: p.status, style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.normal)),
+              ],
+            ]),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: nameStyle,
+          )
+        : Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle);
+
+    final header = Row(
+      children: [
+        folder,
+        const SizedBox(width: 8),
+        Expanded(child: titleWidget),
+        const SizedBox(width: 8),
+        if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
+        Text(whenText, maxLines: 1, style: small?.copyWith(color: statusColor)),
+      ],
+    );
+
+    final List<Widget> children;
+    if (active != null) {
+      final latest = active.latest ?? l.workerStarting;
+      final metaParts = [
+        if (active.model != null && active.model!.isNotEmpty) active.model!,
+        if (runningCount > 1) l.workersMore(runningCount - 1),
+      ];
+      final meta = metaParts.join(' · ');
+      children = switch (density) {
+        ProjectDensity.full => [
+            header,
+            const SizedBox(height: 4),
+            if (active.computer)
+              Row(
+                children: [
+                  const Icon(Icons.desktop_mac_outlined, size: _detailIcon, color: kPresenceWorkerAccent),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      active.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: small?.copyWith(color: Colors.white),
+                    ),
+                  ),
+                ],
+              )
+            else
+              Text(
+                active.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: small?.copyWith(color: Colors.white),
+              ),
+            const SizedBox(height: 3),
+            fadingWorkerNote(
+              latest,
+              Text(
+                latest,
+                key: ValueKey(latest),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: note?.copyWith(color: Colors.white70),
+              ),
+            ),
+            if (meta.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Row(
+                children: [
+                  const Icon(Icons.memory, size: _detailIcon, color: Colors.white38),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: small?.copyWith(color: Colors.white38),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ProjectDensity.snug || ProjectDensity.line => [
+            header,
+            const SizedBox(height: 2),
+            Text.rich(
+              TextSpan(children: [
+                TextSpan(text: active.title, style: const TextStyle(color: Colors.white70)),
+                if (meta.isNotEmpty) TextSpan(text: ' · $meta', style: const TextStyle(color: Colors.white38)),
+              ]),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: small,
+            ),
+            const SizedBox(height: 2),
+            fadingWorkerNote(
+              latest,
+              Text(
+                latest,
+                key: ValueKey(latest),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: small?.copyWith(color: Colors.white60),
+              ),
+            ),
+          ],
+      };
+    } else {
+      children = switch (density) {
+        ProjectDensity.full => [
+            header,
+            if (p.status.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(p.status, maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white70)),
+            ],
+          ],
+        ProjectDensity.snug => [
+            header,
+            if (p.status.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(p.status, maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white60)),
+            ],
+          ],
+        ProjectDensity.line => [header],
+      };
+    }
+
     return Container(
       width: double.infinity,
       padding: EdgeInsets.symmetric(horizontal: density == ProjectDensity.full ? 12 : 10, vertical: density.padding),
-      decoration: sideCardDecoration(active: w?.running ?? false),
+      decoration: sideCardDecoration(active: active != null),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: switch (density) {
-          ProjectDensity.full => [
-              Row(children: [folder, const SizedBox(width: 8), name]),
-              if (w != null) ...[
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    WorkerStatusIcon(status: w.status, color: color),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text('$status · $when',
-                          maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: color)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(w.title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white70)),
-                if (w.latest case final latest?) ...[
-                  const SizedBox(height: 2),
-                  Text(latest,
-                      maxLines: 2, overflow: TextOverflow.ellipsis, style: note?.copyWith(color: Colors.white54)),
-                ],
-              ] else ...[
-                if (p.summary.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(p.summary,
-                      maxLines: 2, overflow: TextOverflow.ellipsis, style: note?.copyWith(color: Colors.white70)),
-                ],
-                SizedBox(height: p.summary.isNotEmpty ? 3 : 4),
-                Text(l.projectEdited(when), style: small?.copyWith(color: Colors.white38)),
-              ],
-            ],
-          ProjectDensity.snug || ProjectDensity.line => [
-              Row(
-                children: [
-                  folder,
-                  const SizedBox(width: 8),
-                  name,
-                  const SizedBox(width: 8),
-                  if (w != null) ...[WorkerStatusIcon(status: w.status, color: color), const SizedBox(width: 5)],
-                  Text(when, maxLines: 1, style: small?.copyWith(color: color)),
-                ],
-              ),
-              if (density == ProjectDensity.snug && _second(p).isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(_second(p),
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white60)),
-              ],
-            ],
-        },
+        mainAxisSize: MainAxisSize.min,
+        children: children,
       ),
     );
   }

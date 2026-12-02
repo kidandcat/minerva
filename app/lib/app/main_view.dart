@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../display/display.dart';
@@ -17,18 +19,65 @@ ThemeData minervaTheme({Color background = kBackground}) => ThemeData(
       scaffoldBackgroundColor: background,
     );
 
+/// Free space left around the idle orb in a viewport of [size].
+class OrbLayout {
+  const OrbLayout({
+    required this.orbSize,
+    required this.sideRoom,
+    required this.topRoom,
+    required this.showSides,
+    required this.columnWidth,
+    required this.showTop,
+  });
+
+  /// Minimum width at each side of the orb for a side column of project cards.
+  static const minSide = 200.0;
+
+  /// Minimum viewport width for side columns.
+  static const minWide = 600.0;
+
+  /// Minimum room above the orb for the temporary ad-hoc workers strip.
+  static const minTop = 48.0;
+
+  /// Computes where side columns and the top ad-hoc strip fit around the orb in [size].
+  factory OrbLayout.of(Size size) {
+    final orb = 0.6 * size.shortestSide;
+    final sideRoom = (size.width - orb) / 2 - 8;
+    final topRoom = (size.height - orb) / 2;
+    final showSides = size.width >= minWide && sideRoom >= minSide;
+    final preferred = (size.width * 0.3).clamp(220.0, 340.0).toDouble();
+    final columnWidth = showSides ? math.min(sideRoom, preferred) : 0.0;
+    final showTop = topRoom >= minTop && size.width >= 320;
+    return OrbLayout(
+      orbSize: orb,
+      sideRoom: sideRoom,
+      topRoom: topRoom,
+      showSides: showSides,
+      columnWidth: columnWidth,
+      showTop: showTop,
+    );
+  }
+
+  final double orbSize;
+  final double sideRoom;
+  final double topRoom;
+  final bool showSides;
+  final double columnWidth;
+  final bool showTop;
+}
+
 /// The main screen, the same on the desktop and on the phone: the presence orb, always in the
-/// middle, the display on top of it (a view takes the whole screen), columns of cards floating at
-/// the orb's sides while nothing is shown, and a slim bar of status notes and actions (the transcript and the activity are spoken, not shown; the orb
-/// turns red while Minerva is muted, i.e. nobody can hear the Mac).
+/// middle, the display on top of it (a view takes the whole screen), the projects/workers board
+/// floating around the orb while nothing is shown, and a slim bar of status notes and actions
+/// (the transcript and the activity are spoken, not shown; the orb turns red while Minerva is
+/// muted, i.e. nobody can hear the Mac).
 class MainView extends StatelessWidget {
   const MainView({
     super.key,
     required this.assistant,
     this.actions = const [],
     this.leading,
-    this.left,
-    this.right,
+    this.board,
     this.compactOrb = 180,
     this.showDisplay = true,
     this.background,
@@ -42,16 +91,9 @@ class MainView extends StatelessWidget {
   /// What the status bar shows at its start (the providers' usage).
   final Widget? leading;
 
-  /// What floats at the left of the orb (the projects on the desktop). Not in a narrow window,
-  /// nor while the display shows something.
-  final Widget? left;
-
-  /// What floats at the right of the orb (the background workers on the desktop). Not in a narrow
-  /// window, nor while the display shows something (the status bar counts them then).
-  final Widget? right;
-
-  /// How narrow the room at a side of the orb may be for a column of cards there.
-  static const _minSide = 200.0;
+  /// What floats around the orb while nothing is shown on the display (projects in up to two
+  /// side columns, plus temporary ad-hoc workers at the top).
+  final Widget? board;
 
   /// Size of the corner orb while something is on screen.
   final double compactOrb;
@@ -59,11 +101,9 @@ class MainView extends StatelessWidget {
   /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
   final bool showDisplay;
 
-
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
   final Color? background;
-
 
   @override
   Widget build(BuildContext context) {
@@ -78,14 +118,10 @@ class MainView extends StatelessWidget {
       );
     }
     final showing = showDisplay && !a.display.isEmpty;
-    final wide = MediaQuery.sizeOf(context).width >= 600;
     return LayoutBuilder(builder: (context, box) {
-      // The room the full orb (0.6 of the short side, see below) leaves at each side of it.
       final screen = Size(box.maxWidth, box.maxHeight - StatusBar.height);
-      final room = (screen.width - 0.6 * screen.shortestSide) / 2 - 8;
-      // A view on the display takes the whole screen: the cards at the sides go away meanwhile.
-      final sides = wide && !showing && room >= _minSide;
-      Widget aside(Widget panel) => ConstrainedBox(constraints: BoxConstraints(maxWidth: room), child: panel);
+      final layout = OrbLayout.of(screen);
+      final showBoard = !showing && board != null;
       return Column(
         children: [
           Expanded(
@@ -103,7 +139,9 @@ class MainView extends StatelessWidget {
                         AnimatedOpacity(
                           opacity: showing ? 0 : 1,
                           duration: const Duration(milliseconds: 350),
-                          child: showing ? const SizedBox.expand() : PresenceView(signal: a.presence, background: background ?? kPresenceBackground),
+                          child: showing
+                              ? const SizedBox.expand()
+                              : PresenceView(signal: a.presence, background: background ?? kPresenceBackground),
                         ),
                         // The header of each view leaves room for the corner orb.
                         if (showDisplay)
@@ -120,9 +158,8 @@ class MainView extends StatelessWidget {
                     ),
                   ),
                 ),
-                // Floating at the orb's sides, over the presence, which stays in the middle.
-                if (sides && left != null) Positioned(left: 0, top: 0, bottom: 0, child: aside(left!)),
-                if (sides && right != null) Positioned(right: 0, top: 0, bottom: 0, child: aside(right!)),
+                // Floating around the orb, over the presence, which stays in the middle.
+                if (showBoard) Positioned.fill(child: board!),
                 // The PIN that confirms an order is the owner's, over everything.
                 if (a.pinPrompt case final prompt?)
                   ColoredBox(
@@ -132,13 +169,13 @@ class MainView extends StatelessWidget {
               ],
             ),
           ),
-          // The workers' count only when their cards are not on screen (a view is shown, or the
+          // The workers' count only when side columns aren't shown (a view is shown, or the
           // window is narrow). Under a view, a home button clears it.
           StatusBar(
             assistant: a,
             actions: actions,
             leading: leading,
-            jobs: right == null || !sides,
+            jobs: board == null || !showBoard || !layout.showSides,
             onHome: showing ? a.goHome : null,
           ),
         ],
@@ -234,4 +271,3 @@ class StatusBar extends StatelessWidget {
     );
   }
 }
-

@@ -38,6 +38,23 @@ class Projects {
     return line.length > 120 ? '${line.substring(0, 119)}…' : line;
   }
 
+  /// The canonical name of the project [cwd] belongs to (its folder or a subfolder inside it),
+  /// or null when [cwd] is not inside a known project folder.
+  String? projectName(String? cwd) {
+    if (cwd == null) return null;
+    final cleanDir = dir.replaceFirst(RegExp(r'/+$'), '');
+    final clean = cwd.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (!clean.startsWith('$cleanDir/')) return null;
+    final rest = clean.substring(cleanDir.length + 1);
+    if (rest.isEmpty) return null;
+    final slash = rest.indexOf('/');
+    final seg = (slash < 0 ? rest : rest.substring(0, slash)).toLowerCase();
+    for (final p in list()) {
+      if (p.name.toLowerCase() == seg) return p.name;
+    }
+    return null;
+  }
+
   /// The folder of [project]: a project's name (any case), or a path (`~/…`, absolute) to any
   /// folder. Null when there is no such folder.
   String? resolve(String project) {
@@ -87,14 +104,21 @@ class Projects {
   }
 
   /// The projects index as a system-prompt section.
-  String promptSection() {
+  String promptSection({Map<String, String> statuses = const {}}) {
     final projects = list();
     return [
       'Projects: folders in $dir, each with a README.md that says what it is, next to its notes and files. '
           'To create one, write $dir/<name>/README.md. When the user turns to a project, read its README.md; '
-          'read and update its files with the file tools; start_worker with project runs a worker inside it.',
-      for (final p in projects) '- ${p.name}: ${p.summary}',
+          'read and update its files with the file tools; start_worker with project runs a worker inside it; '
+          'project_status updates the one-line status shown on its card.',
+      for (final p in projects) _promptLine(p, statuses[p.name.toLowerCase()] ?? statuses[p.name]),
     ].join('\n');
+  }
+
+  static String _promptLine(({String name, String summary}) p, String? status) {
+    final st = status?.trim();
+    final extra = st != null && st.isNotEmpty && st != p.summary ? ' — $st' : '';
+    return '- ${p.name}: ${p.summary}$extra';
   }
 
   /// What a worker started in the folder at [path] is told about it.

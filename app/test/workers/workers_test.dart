@@ -1,14 +1,50 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/main_view.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/workers_panel.dart';
+import 'package:minerva/brain/brain_session.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/workers/workers.dart';
+
+class _FakeSession implements BrainSession {
+  final sent = <String>[];
+  final _events = StreamController<BrainEvent>.broadcast();
+
+  void finish(String report, {String? error}) {
+    _events.add(MessageTaken());
+    _events.add(TurnDone(interrupted: false, result: report, error: error));
+  }
+
+  @override
+  Stream<BrainEvent> get events => _events.stream;
+  @override
+  bool get busy => false;
+  @override
+  bool get running => true;
+  @override
+  String get stderrTail => '';
+  @override
+  Future<void> start() async {}
+  @override
+  Future<void> send(String text) async => sent.add(text);
+  @override
+  void interrupt() {}
+  @override
+  ContextUse? get contextUse => null;
+  @override
+  bool compact() => false;
+  @override
+  void reconfigure({required String model, required String? effort, required bool fast}) {}
+  @override
+  void dispose() {}
+}
 
 void main() {
   late Directory tmp;
@@ -33,16 +69,42 @@ void main() {
   });
 
   void add(String title, String status,
-      {required Duration ago, Duration? finishedAgo, String? model, String? cwd, String? progress, String? result}) {
+      {required Duration ago,
+      Duration? finishedAgo,
+      String? model,
+      String? cwd,
+      String? progress,
+      String? result,
+      String? kind}) {
     final now = Store.now();
     store.db.execute(
-      'INSERT INTO workers(title, task, status, session_id, started, finished, model, cwd, progress, result) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO workers(title, task, status, session_id, started, finished, model, cwd, progress, result, kind) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
-        title, 'task', status, 's', now - ago.inMilliseconds,
-        finishedAgo == null ? null : now - finishedAgo.inMilliseconds, model, cwd, progress, result,
+        title,
+        'task',
+        status,
+        's',
+        now - ago.inMilliseconds,
+        finishedAgo == null ? null : now - finishedAgo.inMilliseconds,
+        model,
+        cwd,
+        progress,
+        result,
+        kind,
       ],
     );
+  }
+
+  void write(String path, String text) => File(path)
+    ..createSync(recursive: true)
+    ..writeAsStringSync(text);
+
+  /// Sets when [path] last changed (a folder's time can't be set from dart:io).
+  void touch(String path, DateTime at) {
+    final f = at.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    Process.runSync('touch', ['-t', '${f.year}${two(f.month)}${two(f.day)}${two(f.hour)}${two(f.minute)}', path]);
   }
 
   test('the board has the running workers first, then the recently finished', () {
@@ -157,153 +219,92 @@ void main() {
     expect((await workers.call('worker_status', {'id': 1})).text, contains('started by: routine 1 «Revisar faro», run 3'));
   });
 
-  testWidgets('the panel shows each worker and nothing without them', (tester) async {
-    Widget app() => MaterialApp(
-          locale: const Locale('es'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(body: Row(children: [const Expanded(child: SizedBox()), WorkersPanel(workers: workers)])),
-        );
-    await tester.pumpWidget(app());
-    expect(find.byType(Container), findsNothing);
-
-    add('Investigar vuelos', 'running',
-        ago: const Duration(minutes: 1, seconds: 5), model: 'Codex · gpt-6', progress: 'Comparando precios.');
-    await tester.pumpWidget(app(), duration: const Duration(seconds: 1));
-    expect(find.text('Investigar vuelos'), findsOneWidget);
-    expect(find.textContaining('Trabajando · 1 min'), findsOneWidget);
-    expect(find.text('Comparando precios.'), findsOneWidget);
-    expect(find.text('Codex · gpt-6'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
+  test('summarizeStatus distills worker output to one clean line', () {
+    expect(
+      Workers.summarizeStatus(result: '## Informe final\n**Hecho.**\nSe corrigió [el fallo](https://x) en `main.dart`.\nMás texto.'),
+      'Hecho: Se corrigió el fallo en main.dart.',
+    );
+    expect(
+      Workers.summarizeStatus(result: '- **Resultado**: todo verde y listo.'),
+      'Resultado: todo verde y listo.',
+    );
+    expect(
+      Workers.summarizeStatus(result: null, progress: 'Comparando presupuestos.', title: 'Presupuestos'),
+      'Comparando presupuestos.',
+    );
+    expect(
+      Workers.summarizeStatus(result: '', progress: null, title: 'Revisar factura'),
+      'Revisar factura',
+    );
+    final long = 'Primera frase completa con suficientes caracteres para cerrar bien aquí. Segunda frase mucho más larga que sigue y sigue sin parar.';
+    expect(Workers.summarizeStatus(result: long, maxChars: 90),
+        'Primera frase completa con suficientes caracteres para cerrar bien aquí.');
   });
 
-  group('many workers', () {
-    /// [n] workers, the first two running, the rest finished lately (done, failed or stopped), some in a
-    /// project.
-    void many(int n) {
-      final dir = '${tmp.path}/projects';
-      for (var i = n - 1; i >= 0; i--) {
-        final cwd = i % 2 == 0 ? '$dir/proyecto-${i % 5}' : null;
-        if (i < 2) {
-          add('Construir la web $i', 'running',
-              ago: Duration(minutes: 3 + i), model: 'Claude · Opus 5.5', cwd: cwd, progress: 'Maquetando la portada $i.');
-        } else {
-          add('Tarea $i con un título bastante largo para una sola línea', ['done', 'failed', 'stopped'][i % 3],
-              ago: Duration(minutes: 14, seconds: i),
-              finishedAgo: Duration(seconds: 10 * i),
-              cwd: cwd,
-              progress: 'Revisando el paso $i.',
-              result: 'Hecho: $i cosas.');
-        }
-      }
-    }
+  test('project workers auto-update project_status on done/failed, and stop_worker preserves it', () async {
+    write('${tmp.path}/projects/Casa/README.md', 'Reforma de la casa.\n');
+    final sessions = <_FakeSession>[];
+    final w = Workers(
+      store: store,
+      hostTools: const [],
+      projects: Projects('${tmp.path}/projects', home: tmp.path),
+      notify: (_) {},
+    )..newSession = ({
+        required BrainProvider provider,
+        required String model,
+        required String? effort,
+        required bool fast,
+        required String systemPrompt,
+        required String mcpUrl,
+        required String workDir,
+        required String? sessionId,
+        void Function(String id)? onSessionId,
+        bool fileTools = false,
+        String autocompact = '100k',
+        bool replayUserMessages = false,
+      }) {
+        final s = _FakeSession();
+        sessions.add(s);
+        return s;
+      };
+    addTearDown(w.dispose);
 
-    /// The workers panel in a window of [size]: 1512 × 930 is the full view of a 14" MacBook (1512
-    /// × 982) less the status bar, which leaves the cards 904 px.
-    Future<void> panel(WidgetTester tester, Size size) async {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(
-        locale: const Locale('es'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: Row(children: [const Expanded(child: SizedBox()), WorkersPanel(workers: workers)])),
-      ));
-      expect(tester.takeException(), isNull);
-    }
+    await w.call('start_worker', {'title': 'Presupuestos', 'task': 'Compara', 'project': 'casa'});
+    sessions.last.finish('Hecho.\nPresupuesto de cocina cerrado en 9.400 euros.\nDetalles...');
+    await pumpEventQueue();
+    expect(store.projectStatus('Casa'), 'Hecho: Presupuesto de cocina cerrado en 9.400 euros.');
 
-    /// Checks every card on screen is whole, inside the panel and no taller than counted, and that
-    /// they come in the board's order; returns how many show.
-    int shown(WidgetTester tester) {
-      final box = tester.getRect(find.byType(WorkersPanel));
-      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(WorkersPanel)));
-      final board = workers.board(limit: 30);
-      final cards = [for (final w in board) if (find.byKey(ValueKey(w.id)).evaluate().isNotEmpty) w];
-      expect(cards.map((w) => w.id), board.take(cards.length).map((w) => w.id));
-      for (final w in cards) {
-        final card = find.byKey(ValueKey(w.id));
-        final rect = tester.getRect(card);
-        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${w.title} is cut off');
-        final density = tester.widget<WorkerCard>(card).density;
-        expect(rect.height, lessThanOrEqualTo(WorkerCard.extent(w, density, scaler) + 0.01),
-            reason: '${w.title} at $density is taller than counted');
-      }
-      return cards.length;
-    }
+    // Stopped worker does not overwrite saved status.
+    await w.call('start_worker', {'title': 'Otro', 'task': 'Algo', 'project': 'Casa'});
+    await w.call('stop_worker', {'id': 2});
+    expect(store.projectStatus('Casa'), 'Hecho: Presupuesto de cocina cerrado en 9.400 euros.');
 
-    WorkerDensity densityOf(WidgetTester tester, int id) =>
-        tester.widget<WorkerCard>(find.byKey(ValueKey(id))).density;
-
-    Finder text(String s) => find.textContaining(s, findRichText: true);
-
-    testWidgets('a few workers get full cards', (tester) async {
-      many(3);
-      await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 3);
-      expect(densityOf(tester, 3), WorkerDensity.full);
-      expect(find.textContaining('Trabajando · 3 min'), findsOneWidget);
-      expect(find.text('Claude · Opus 5.5'), findsNWidgets(2));
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('twelve workers all fit at a typical height, as two-line cards', (tester) async {
-      many(12);
-      await panel(tester, const Size(1512, 930));
-      // With the old 165-px cards, 4 showed here and "+8 más".
-      expect(shown(tester), 12);
-      expect(WorkersPanel.layout(workers.board(limit: 30), 904, TextScaler.noScaling), (WorkerDensity.snug, 12));
-      expect(find.textContaining('más'), findsNothing);
-      // Title, status and time, project and the latest note, one line each.
-      expect(find.text('Construir la web 0'), findsOneWidget);
-      expect(text('proyecto-0 · Maquetando la portada 0.'), findsOneWidget);
-      expect(text('Maquetando la portada 1.'), findsOneWidget);
-      expect(text('proyecto-2 · Hecho: 2 cosas.'), findsOneWidget);
-      expect(find.text('Claude · Opus 5.5'), findsNothing);
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('more go down to one-line rows, the running workers kept at two lines', (tester) async {
-      many(24);
-      await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 24);
-      final board = workers.board(limit: 30);
-      expect(densityOf(tester, board[5].id), WorkerDensity.line);
-      expect(densityOf(tester, board[0].id), WorkerDensity.snug);
-      expect(text('Maquetando la portada 0.'), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-
-      // A short window: as many whole rows as fit and how many are left out.
-      await panel(tester, const Size(1280, 500));
-      final few = shown(tester);
-      expect(few, inInclusiveRange(10, 23));
-      expect(WorkersPanel.layout(board, 474, TextScaler.noScaling), (WorkerDensity.line, few));
-      expect(find.text('+${24 - few} más'), findsOneWidget);
-      final more = tester.getRect(find.text('+${24 - few} más'));
-      expect(more.bottom, lessThanOrEqualTo(tester.getRect(find.byType(WorkersPanel)).bottom - 12));
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('a larger text size is counted too', (tester) async {
-      many(12);
-      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 12);
-      await tester.pumpWidget(const SizedBox());
-    });
+    // Failed worker updates status.
+    await w.call('start_worker', {'title': 'Fallido', 'task': 'Rompe', 'project': 'Casa'});
+    sessions.last.finish('', error: 'No se encontró el archivo de planos.');
+    await pumpEventQueue();
+    expect(store.projectStatus('Casa'), 'No se encontró el archivo de planos.');
   });
 
-  void write(String path, String text) => File(path)
-    ..createSync(recursive: true)
-    ..writeAsStringSync(text);
+  test('project_status tool updates, notifies and clears project status', () async {
+    write('${tmp.path}/projects/Casa/README.md', 'Obra del baño.\n');
+    var notifications = 0;
+    workers.addListener(() => notifications++);
 
-  /// Sets when [path] last changed (a folder's time can't be set from dart:io).
-  void touch(String path, DateTime at) {
-    final f = at.toLocal();
-    String two(int n) => n.toString().padLeft(2, '0');
-    Process.runSync('touch', ['-t', '${f.year}${two(f.month)}${two(f.day)}${two(f.hour)}${two(f.minute)}', path]);
-  }
+    final bad = await workers.call('project_status', {'project': 'Nada', 'status': 'x'});
+    expect(bad.isError, isTrue);
+    expect(bad.text, contains('Projects: Casa'));
+
+    final ok = await workers.call('project_status', {'project': 'casa', 'status': '**Listo**: azulejos elegidos.'});
+    expect(ok.isError, isFalse);
+    expect(store.projectStatus('Casa'), 'Listo: azulejos elegidos.');
+    expect(notifications, 1);
+
+    final cleared = await workers.call('project_status', {'project': 'Casa', 'status': ''});
+    expect(cleared.isError, isFalse);
+    expect(store.projectStatus('Casa'), isNull);
+    expect(notifications, 2);
+  });
 
   test('the projects board has the most recently active first, each with its latest worker', () {
     final dir = '${tmp.path}/projects';
@@ -317,7 +318,7 @@ void main() {
     }
     touch('$dir/blog/README.md', DateTime.now().subtract(const Duration(days: 1)));
     add('presupuesto viejo', 'done',
-        ago: const Duration(hours: 5), finishedAgo: const Duration(hours: 4), cwd: '$dir/Casa');
+        ago: const Duration(hours: 5), finishedAgo: const Duration(hours: 4), cwd: '$dir/Casa', result: 'Primer corte.');
     add('comparar presupuestos', 'running',
         ago: const Duration(minutes: 4), cwd: '$dir/Casa', progress: 'Leyendo los planos.');
     add('fuera', 'done',
@@ -327,55 +328,53 @@ void main() {
     expect(board.map((p) => p.name), ['Casa', 'blog', 'viaje']);
     expect(board.first.worker?.title, 'comparar presupuestos');
     expect(board.first.worker?.latest, 'Leyendo los planos.');
+    expect(board.first.status, 'Primer corte.');
     expect(board[1].worker, isNull);
     expect(board[1].summary, 'Mi blog.');
+    expect(board[1].status, 'Mi blog.');
     expect(workers.projectsBoard(limit: 2), hasLength(2));
   });
 
-  testWidgets('the projects panel shows each project and how it is going', (tester) async {
+  test('projectsBoard prioritizes running projects, tracks multiple running workers, and favors saved status', () {
     final dir = '${tmp.path}/projects';
     write('$dir/Casa/README.md', 'Obra del baño.\n');
     write('$dir/blog/README.md', 'Mi blog.\n');
-    add('Revisar facturas', 'done',
-        ago: const Duration(minutes: 30),
-        finishedAgo: const Duration(minutes: 5),
-        cwd: '$dir/Casa',
-        result: 'Hecho: dos facturas pendientes.');
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('es'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: Row(children: [ProjectsPanel(workers: workers), const Expanded(child: SizedBox())])),
-    ));
-    expect(find.text('Casa'), findsOneWidget);
-    expect(find.text('Terminado · hace 5 min'), findsOneWidget);
-    expect(find.text('Revisar facturas'), findsOneWidget);
-    expect(find.text('Hecho: dos facturas pendientes.'), findsOneWidget);
-    expect(find.text('blog'), findsOneWidget);
-    expect(find.text('Mi blog.'), findsOneWidget);
-    expect(find.text('Modificado ahora mismo'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
+    touch('$dir/Casa', DateTime.now().subtract(const Duration(days: 4)));
+    touch('$dir/blog', DateTime.now());
+
+    add('Worker A', 'running', ago: const Duration(minutes: 6), model: 'Claude · Sonnet', cwd: '$dir/Casa');
+    add('Worker B', 'running',
+        ago: const Duration(minutes: 2), model: 'Claude · Opus', cwd: '$dir/Casa', progress: 'Revisando cocina.');
+    store.setProjectStatus('blog', 'Publicado artículo sobre Dart.');
+
+    final board = workers.projectsBoard();
+    expect(board.map((p) => p.name), ['Casa', 'blog']);
+    expect(board.first.running, isTrue);
+    expect(board.first.runningWorkers.map((w) => w.title), ['Worker B', 'Worker A']);
+    expect(board.first.worker?.title, 'Worker B');
+    expect(board.last.status, 'Publicado artículo sobre Dart.');
   });
 
-  group('many projects', () {
-    /// [n] projects, the first running a worker, then some finished, failed or never worked on.
-    void many(int n) {
-      final dir = '${tmp.path}/projects';
-      for (var i = 0; i < n; i++) {
-        final name = 'proyecto-${i.toString().padLeft(2, '0')}';
-        write('$dir/$name/README.md', 'El proyecto número $i, con una descripción larga que no cabe en una sola línea.\n');
-        if (i == 0) {
-          add('Construir la web', 'running',
-              ago: const Duration(minutes: 3), cwd: '$dir/$name', progress: 'Maquetando la portada.');
-        } else if (i % 3 == 1) {
-          add('Tarea $i', i.isEven ? 'failed' : 'done',
-              ago: Duration(hours: i), finishedAgo: Duration(minutes: 30 * i), cwd: '$dir/$name', result: 'Hecho: $i cosas.');
-        }
-      }
-    }
+  test('adHocBoard returns running and recently finished non-project workers only', () {
+    final dir = '${tmp.path}/projects';
+    write('$dir/Casa/README.md', 'Obra.\n');
 
-    /// The projects panel in a window of [size]: 1512 × 930 is the full view of a 14" MacBook (1512
-    /// × 982) less the status bar, which leaves the cards 904 px.
+    add('Proyecto corriendo', 'running', ago: const Duration(minutes: 1), cwd: '$dir/Casa');
+    add('Proyecto subcarpeta', 'running', ago: const Duration(minutes: 1), cwd: '$dir/Casa/sub');
+    add('Ad-hoc antiguo', 'done', ago: const Duration(minutes: 10), finishedAgo: const Duration(minutes: 4));
+    add('Ad-hoc reciente', 'done',
+        ago: const Duration(minutes: 5), finishedAgo: const Duration(minutes: 1), result: 'Archivo listo.');
+    add('Uso del Mac', 'running',
+        ago: const Duration(seconds: 30), model: 'Antigravity · Hydrogen', kind: 'computer', progress: 'Abriendo Chrome.');
+    add('En code', 'running', ago: const Duration(minutes: 2), cwd: '${tmp.path}/code');
+
+    final adHoc = workers.adHocBoard();
+    expect(adHoc.map((w) => w.title), ['En code', 'Uso del Mac', 'Ad-hoc reciente']);
+    expect(adHoc[1].computer, isTrue);
+    expect(adHoc[2].latest, 'Archivo listo.');
+  });
+
+  group('ProjectsPanel board around the orb', () {
     Future<void> panel(WidgetTester tester, Size size) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -384,80 +383,252 @@ void main() {
         locale: const Locale('es'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: Row(children: [ProjectsPanel(workers: workers), const Expanded(child: SizedBox())])),
+        home: Scaffold(body: ProjectsPanel(workers: workers)),
       ));
       expect(tester.takeException(), isNull);
     }
 
-    /// Checks every card on screen is whole, inside the panel and no taller than counted, and that
-    /// they are the most recently active; returns how many show.
-    int shown(WidgetTester tester) {
+    void manyProjects(int n, {int runningCount = 0, int runningWorkersOnFirst = 1}) {
+      final dir = '${tmp.path}/projects';
+      for (var i = 0; i < n; i++) {
+        final name = 'proyecto-${i.toString().padLeft(2, '0')}';
+        write('$dir/$name/README.md', 'Proyecto número $i con una descripción larga.\n');
+        if (i < runningCount) {
+          final count = i == 0 ? runningWorkersOnFirst : 1;
+          for (var r = 0; r < count; r++) {
+            add('Construir la web $i-$r', 'running',
+                ago: Duration(minutes: 3 + r),
+                model: 'Claude · Opus 5.5',
+                cwd: '$dir/$name',
+                progress: 'Maquetando la portada $i-$r.');
+          }
+        } else if (i % 3 == 1) {
+          add('Tarea $i', i.isEven ? 'failed' : 'done',
+              ago: Duration(hours: i),
+              finishedAgo: Duration(minutes: 30 * i),
+              cwd: '$dir/$name',
+              result: 'Hecho: $i cosas terminadas correctamente.');
+        }
+      }
+    }
+
+    List<ProjectInfo> verifyProjectCards(WidgetTester tester, Size size) {
       final box = tester.getRect(find.byType(ProjectsPanel));
       final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectsPanel)));
-      final board = workers.projectsBoard(limit: 30);
-      final cards = [for (final p in board) if (find.byKey(ValueKey(p.name)).evaluate().isNotEmpty) p];
-      expect(cards.map((p) => p.name), board.take(cards.length).map((p) => p.name));
-      for (final p in cards) {
-        final card = find.byKey(ValueKey(p.name));
-        final rect = tester.getRect(card);
-        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${p.name} is cut off');
-        final density = tester.widget<ProjectCard>(card).density;
+      final board = workers.projectsBoard(limit: 60);
+      final orb = OrbLayout.of(size);
+      final visible = <ProjectInfo>[];
+      final orbCenter = Offset(size.width / 2, size.height / 2);
+      final orbRadius = orb.orbSize / 2;
+
+      for (final p in board) {
+        final finder = find.byKey(ValueKey(p.name));
+        if (finder.evaluate().isEmpty) continue;
+        visible.add(p);
+        final rect = tester.getRect(finder);
+        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${p.name} cut off vertically');
+        expect(rect.left, greaterThanOrEqualTo(0), reason: '${p.name} left overflow');
+        expect(rect.right, lessThanOrEqualTo(size.width), reason: '${p.name} right overflow');
+        // Never intrudes into the visible orb circle (with slight tolerance for corners only outside side columns).
+        final inLeft = rect.right <= orb.columnWidth + 0.01;
+        final inRight = rect.left >= size.width - orb.columnWidth - 0.01;
+        expect(inLeft || inRight, isTrue, reason: '${p.name} outside side columns');
+        expect(
+          rect.right <= orbCenter.dx - orbRadius || rect.left >= orbCenter.dx + orbRadius,
+          isTrue,
+          reason: '${p.name} overlaps orb horizontally',
+        );
+        final density = tester.widget<ProjectCard>(finder).density;
         expect(rect.height, lessThanOrEqualTo(ProjectCard.extent(p, density, scaler) + 0.01),
-            reason: '${p.name} at $density is taller than counted');
+            reason: '${p.name} at $density taller than counted');
       }
-      return cards.length;
+      expect(visible.map((p) => p.name), board.take(visible.length).map((p) => p.name));
+      return visible;
     }
 
     ProjectDensity densityOf(WidgetTester tester, String name) =>
         tester.widget<ProjectCard>(find.byKey(ValueKey(name))).density;
 
-    testWidgets('a few projects get full cards', (tester) async {
-      many(4);
+    Finder text(String s) => find.textContaining(s, findRichText: true);
+
+    testWidgets('renders nothing when there are no projects and no ad-hoc workers', (tester) async {
       await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 4);
-      expect(densityOf(tester, 'proyecto-03'), ProjectDensity.full);
-      expect(find.textContaining('Trabajando ·'), findsOneWidget);
+      expect(find.byType(ProjectCard), findsNothing);
+      expect(find.byType(AdHocWorkerCard), findsNothing);
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('twelve projects all fit at a typical height, as two-line cards', (tester) async {
-      many(12);
+    testWidgets('few projects stay in the left column with concise one-line status', (tester) async {
+      manyProjects(4);
+      store.setProjectStatus('proyecto-02', 'Esperando confirmación del cliente.');
       await panel(tester, const Size(1512, 930));
-      // With the old 120-px cards, 6 showed here.
-      expect(shown(tester), 12);
-      expect(ProjectsPanel.layout(workers.projectsBoard(limit: 30), 904, TextScaler.noScaling),
-          (ProjectDensity.snug, 12));
-      // The running worker still says what it is at; the others their outcome or README.
-      expect(find.text('Maquetando la portada.'), findsOneWidget);
-      expect(find.text('Hecho: 1 cosas.'), findsOneWidget);
-      expect(find.textContaining('Terminado ·'), findsNothing);
+
+      final visible = verifyProjectCards(tester, const Size(1512, 930));
+      expect(visible, hasLength(4));
+      final orb = OrbLayout.of(const Size(1512, 930));
+      for (final p in visible) {
+        final rect = tester.getRect(find.byKey(ValueKey(p.name)));
+        expect(rect.right, lessThanOrEqualTo(orb.columnWidth + 0.01));
+        expect(densityOf(tester, p.name), ProjectDensity.full);
+      }
+      expect(find.text('Esperando confirmación del cliente.'), findsOneWidget);
+      expect(find.text('Hecho: 1 cosas terminadas correctamente.'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('more go down to one-line rows, the running worker kept at two lines', (tester) async {
-      many(24);
+    testWidgets('19 projects spread cleanly across both columns at full density without overlapping the orb',
+        (tester) async {
+      manyProjects(19);
+      const size = Size(1512, 930);
+      await panel(tester, size);
+
+      final visible = verifyProjectCards(tester, size);
+      expect(visible, hasLength(19));
+      final orb = OrbLayout.of(size);
+      var leftCount = 0;
+      var rightCount = 0;
+      for (final p in visible) {
+        final rect = tester.getRect(find.byKey(ValueKey(p.name)));
+        if (rect.right <= orb.columnWidth + 0.01) leftCount++;
+        if (rect.left >= size.width - orb.columnWidth - 0.01) rightCount++;
+        expect(densityOf(tester, p.name), ProjectDensity.full);
+      }
+      expect(leftCount, greaterThan(0));
+      expect(rightCount, greaterThan(0));
+      expect(leftCount + rightCount, 19);
+      expect(find.textContaining('más'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('active project card integrates worker model, progress, elapsed time and extra count', (tester) async {
+      manyProjects(5, runningCount: 1, runningWorkersOnFirst: 2);
       await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 24);
-      expect(densityOf(tester, 'proyecto-05'), ProjectDensity.line);
+
+      verifyProjectCards(tester, const Size(1512, 930));
+      expect(find.text('Construir la web 0-1'), findsOneWidget);
+      expect(find.text('Maquetando la portada 0-1.'), findsOneWidget);
+      expect(find.text('Claude · Opus 5.5 · +1 más'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('short window steps down density, keeps running project at snug, and caps with +N más',
+        (tester) async {
+      manyProjects(28, runningCount: 1);
+      const size = Size(1280, 500);
+      await panel(tester, size);
+
+      final visible = verifyProjectCards(tester, size);
+      expect(visible.length, lessThan(28));
       expect(densityOf(tester, 'proyecto-00'), ProjectDensity.snug);
-      expect(find.text('Maquetando la portada.'), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-
-      // A short window: as many whole rows as fit, still far more than 120-px cards (3).
-      await panel(tester, const Size(1280, 500));
-      final few = shown(tester);
-      expect(few, inInclusiveRange(12, 23));
-      expect(ProjectsPanel.layout(workers.projectsBoard(limit: 30), 474, TextScaler.noScaling),
-          (ProjectDensity.line, few));
+      expect(densityOf(tester, visible.last.name), ProjectDensity.line);
+      expect(text('Maquetando la portada 0-0.'), findsOneWidget);
+      expect(find.text('+${28 - visible.length} más'), findsOneWidget);
+      final moreRect = tester.getRect(find.text('+${28 - visible.length} más'));
+      expect(moreRect.bottom, lessThanOrEqualTo(size.height - 12));
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a larger text size is counted too', (tester) async {
-      many(12);
+    testWidgets('larger text scale 1.3 fits cleanly without overflowing', (tester) async {
+      manyProjects(19, runningCount: 1, runningWorkersOnFirst: 2);
+      add('Uso del ordenador', 'running',
+          ago: const Duration(seconds: 40), model: 'Antigravity · Hydrogen', kind: 'computer', progress: 'Abriendo.');
       tester.platformDispatcher.textScaleFactorTestValue = 1.3;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await panel(tester, const Size(1512, 930));
-      expect(shown(tester), 12);
+
+      const size = Size(1512, 930);
+      await panel(tester, size);
+
+      final visible = verifyProjectCards(tester, size);
+      expect(visible, hasLength(19));
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('ad-hoc workers appear temporarily above the orb and vanish when aged out', (tester) async {
+      manyProjects(4);
+      add('Navegar por web', 'running',
+          ago: const Duration(seconds: 25),
+          model: 'Antigravity · Hydrogen',
+          kind: 'computer',
+          progress: 'Buscando vuelo.');
+      add('Script rápido', 'done',
+          ago: const Duration(minutes: 2),
+          finishedAgo: const Duration(seconds: 20),
+          result: 'Hecho: datos exportados.');
+
+      const size = Size(1512, 930);
+      await panel(tester, size);
+
+      final adHocIds = [for (final w in workers.adHocBoard()) w.id];
+      expect(adHocIds, hasLength(2));
+      final orb = OrbLayout.of(size);
+      final orbTop = (size.height - orb.orbSize) / 2;
+      expect(find.byType(AdHocWorkerCard), findsNWidgets(2));
+      for (final id in adHocIds) {
+        final rect = tester.getRect(find.byKey(ValueKey(id)));
+        expect(rect.bottom, lessThanOrEqualTo(orbTop));
+        expect(rect.left, greaterThanOrEqualTo(orb.columnWidth));
+        expect(rect.right, lessThanOrEqualTo(size.width - orb.columnWidth));
+      }
+      expect(find.text('Navegar por web'), findsOneWidget);
+      expect(find.text('Buscando vuelo.'), findsOneWidget);
+      expect(find.text('Script rápido'), findsOneWidget);
+      expect(find.text('Hecho: datos exportados.'), findsOneWidget);
+
+      // Age both out past the 3-minute ad-hoc window and let the panel tick + fade out.
+      final stale = Store.now() - const Duration(minutes: 5).inMilliseconds;
+      store.db.execute(
+          "UPDATE workers SET status = 'done', finished = ? WHERE id IN (${adHocIds.join(',')})", [stale]);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(AdHocWorkerCard), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('default desktop panel size (1100x900) fits 21 projects and ad-hoc strip with +N more', (tester) async {
+      manyProjects(21, runningCount: 1);
+      for (var i = 0; i < 4; i++) {
+        add('Ad-hoc $i', 'running',
+            ago: Duration(seconds: 10 + i),
+            model: 'Claude · Sonnet',
+            progress: 'Paso $i en marcha.');
+      }
+      const size = Size(1100, 900);
+      await panel(tester, size);
+
+      final visible = verifyProjectCards(tester, size);
+      expect(visible, hasLength(21));
+
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(AdHocWorkersStrip)));
+      final adHocCards = find.byType(AdHocWorkerCard);
+      expect(adHocCards, findsNWidgets(2));
+      expect(find.text('+2 más'), findsOneWidget);
+      for (final w in workers.adHocBoard().take(2)) {
+        final f = find.byKey(ValueKey(w.id));
+        final rect = tester.getRect(f);
+        final card = tester.widget<AdHocWorkerCard>(f);
+        expect(rect.height, lessThanOrEqualTo(AdHocWorkerCard.extent(w, card.density, scaler) + 0.01));
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('ad-hoc strip works with zero projects and in narrow windows', (tester) async {
+      add('Tarea suelta', 'running', ago: const Duration(seconds: 10), progress: 'Trabajando.');
+      const wide = Size(1512, 930);
+      await panel(tester, wide);
+      expect(find.byType(ProjectCard), findsNothing);
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      expect(tester.getRect(find.byType(AdHocWorkerCard)).bottom, lessThanOrEqualTo(OrbLayout.of(wide).topRoom));
+      await tester.pumpWidget(const SizedBox());
+
+      manyProjects(3);
+      const narrow = Size(480, 700);
+      await panel(tester, narrow);
+      // Side columns hidden on narrow width, top strip still shown above the orb.
+      expect(find.byType(ProjectCard), findsNothing);
+      expect(find.byType(AdHocWorkerCard), findsOneWidget);
+      expect(tester.getRect(find.byType(AdHocWorkerCard)).bottom, lessThanOrEqualTo(OrbLayout.of(narrow).topRoom));
       await tester.pumpWidget(const SizedBox());
     });
   });

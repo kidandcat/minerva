@@ -32,6 +32,18 @@ void main() {
     expect(projects.promptSection(), contains('- Casa: Obra del baño y la cocina.'));
   });
 
+  test('promptSection appends distinct saved statuses and omits duplicates', () {
+    write('${tmp.path}/projects/Casa/README.md', 'Obra del baño.\n');
+    write('${tmp.path}/projects/blog/README.md', 'Mi blog.\n');
+    final section = projects.promptSection(statuses: {
+      'casa': 'Presupuestos comparados.',
+      'blog': 'Mi blog.',
+    });
+    expect(section, contains('- Casa: Obra del baño. — Presupuestos comparados.'));
+    expect(section, contains('- blog: Mi blog.'));
+    expect(section, isNot(contains('- blog: Mi blog. — Mi blog.')));
+  });
+
   test('resolves names in any case and folder paths', () {
     write('${tmp.path}/projects/Casa/README.md', 'Obra.');
     Directory('${tmp.path}/code/app').createSync(recursive: true);
@@ -40,6 +52,20 @@ void main() {
     expect(projects.resolve('${tmp.path}/code'), '${tmp.path}/code');
     expect(projects.resolve('nope'), isNull);
     expect(projects.resolve('~/nope'), isNull);
+  });
+
+  test('projectName maps folders and subfolders under projects to their canonical name', () {
+    write('${tmp.path}/projects/Casa/README.md', 'Obra.');
+    Directory('${tmp.path}/projects/Casa/docs/sub').createSync(recursive: true);
+    Directory('${tmp.path}/projects/empty').createSync(recursive: true);
+    Directory('${tmp.path}/code/app').createSync(recursive: true);
+
+    expect(projects.projectName('${tmp.path}/projects/Casa'), 'Casa');
+    expect(projects.projectName('${tmp.path}/projects/casa/'), 'Casa');
+    expect(projects.projectName('${tmp.path}/projects/Casa/docs/sub'), 'Casa');
+    expect(projects.projectName('${tmp.path}/projects/empty'), isNull);
+    expect(projects.projectName('${tmp.path}/code/app'), isNull);
+    expect(projects.projectName(null), isNull);
   });
 
   test('names folders by project, else from home', () {

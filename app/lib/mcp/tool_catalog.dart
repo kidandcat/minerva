@@ -43,6 +43,7 @@ abstract final class ToolCatalog {
     (['forget_memory'], 'delete a saved memory'),
     (['save_skill', 'delete_skill'], 'create, replace or delete a saved skill'),
     (['list_workers', 'worker_status', 'stop_worker'], 'the running and recent workers, one\'s status and report, stop one'),
+    (['project_status'], 'set or clear the one-line status shown on a project card'),
     (['routine'], 'reminders and routines: create, update, delete, log a run'),
     (['list_routines'], 'the routines and reminders, or one\'s run history'),
     (['webhook'], 'webhooks: create, update, rotate, pause, delete'),

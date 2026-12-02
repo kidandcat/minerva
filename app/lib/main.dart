@@ -14,7 +14,6 @@ import 'app/main_view.dart';
 import 'app/model_picker.dart';
 import 'app/overlay_shell.dart';
 import 'app/projects_panel.dart';
-import 'app/workers_panel.dart';
 import 'l10n/l10n.dart';
 import 'store/legacy_data.dart';
 import 'usage/usage_rings.dart';
@@ -123,8 +122,7 @@ class HomePage extends StatelessWidget {
                 showDisplay: a.window.panelShown.value,
                 // Not in a narrow window, where the bar is full of buttons.
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
-                left: a.ready ? ProjectsPanel(workers: a.workers) : null,
-                right: a.ready ? WorkersPanel(workers: a.workers) : null,
+                board: a.ready ? ProjectsPanel(workers: a.workers) : null,
                 actions: [
                   if (a.ready) ModelButton(assistant: a),
                   if (a.ready) _LanguageButton(assistant: a),
