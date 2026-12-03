@@ -22,6 +22,7 @@ import 'pairing.dart';
 import 'phone_control.dart';
 import 'protocol.dart';
 import 'remote_link.dart';
+import 'sent_projects.dart';
 
 /// The phone side of Minerva: the mic, the speaker and the display of a desktop that does all
 /// the processing (speech recognition, the brain, the voice). See [RemoteProtocol].
@@ -146,6 +147,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   /// The plan usage of the desktop's providers, for the usage rings.
   final usage = SentUsage();
 
+  /// The desktop's projects and workers, for the projects page (kept, if old, while it is away).
+  final projects = SentProjects();
+
   @override
   String get linkNote {
     if (_hostReady) return '';
@@ -251,6 +255,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         _applySettings(m);
       case 'usage':
         usage.apply(m['providers']);
+      case 'projects':
+        projects.apply(m);
       case 'confirm_cancel':
         _cancelConfirm();
       case 'rekey':
@@ -593,6 +599,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     presence.dispose();
     display.dispose();
     usage.dispose();
+    projects.dispose();
     super.dispose();
   }
 }

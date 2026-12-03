@@ -590,6 +590,25 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get projectsPage => 'Projects and workers';
+
+  @override
+  String get projectsInProgress => 'In progress';
+
+  @override
+  String get projectsRecentWorkers => 'Recent workers';
+
+  @override
+  String get projectsAll => 'Projects';
+
+  @override
+  String get projectsNone => 'No projects or workers yet.';
+
+  @override
+  String get projectsUnknown =>
+      'The computer has not sent its projects. Update Minerva on it to see them here.';
+
+  @override
   String projectEdited(String when) {
     return 'Edited $when';
   }

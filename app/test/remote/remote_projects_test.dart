@@ -1,0 +1,204 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/app/settings.dart';
+import 'package:minerva/app/workers_panel.dart';
+import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/remote/remote_assistant.dart';
+import 'package:minerva/remote/remote_projects.dart';
+import 'package:minerva/remote/sent_projects.dart';
+import 'package:minerva/workers/workers.dart';
+
+final _t0 = DateTime(2026, 12, 3, 10);
+
+WorkerInfo _worker(int id, String title, {String status = 'running', String? project, String? result}) => WorkerInfo(
+      id: id,
+      title: title,
+      status: status,
+      started: _t0.add(Duration(minutes: id)),
+      finished: status == 'running' ? null : _t0.add(Duration(minutes: id + 5)),
+      model: 'Claude · Opus 5.5',
+      project: project,
+      progress: 'step $id',
+      result: result,
+    );
+
+/// A board as the desktop builds it ([Workers.projectsBoard], [Workers.adHocBoard]).
+(List<ProjectInfo>, List<WorkerInfo>) _board() => (
+      [
+        ProjectInfo(
+          name: 'minerva',
+          summary: 'The voice assistant',
+          status: 'Phone projects page',
+          modified: _t0,
+          worker: _worker(7, 'Phone projects', project: 'minerva'),
+          runningWorkers: [_worker(7, 'Phone projects', project: 'minerva'), _worker(6, 'Usage rings', project: 'minerva')],
+        ),
+        ProjectInfo(
+          name: 'sparkden',
+          summary: 'Games',
+          status: 'Released 2.6.0',
+          modified: _t0.subtract(const Duration(days: 3)),
+          worker: _worker(2, 'Release', status: 'done', project: 'sparkden', result: 'Done: shipped\nlong report…'),
+        ),
+        ProjectInfo(name: 'oshimeku', summary: 'Cards', modified: _t0.subtract(const Duration(days: 1))),
+      ],
+      [
+        _worker(9, 'Check the weather'),
+        _worker(4, 'Book a table', status: 'failed', result: 'Failed: no tables'),
+      ],
+    );
+
+Map<String, dynamic> _message() {
+  final (projects, adHoc) = _board();
+  // Through JSON, as it travels.
+  return jsonDecode(jsonEncode({'t': 'projects', ...SentProjects.message(projects, adHoc)})) as Map<String, dynamic>;
+}
+
+void main() {
+  tearDown(() {
+    languageSetting.value = null;
+    assistantNameSetting.value = defaultAssistantName;
+  });
+
+  test('the projects board survives the trip to the phone', () {
+    final b = SentProjects()..apply(_message());
+    expect(b.known, isTrue);
+    expect(b.projects.map((p) => p.name), ['minerva', 'sparkden', 'oshimeku']);
+    final m = b.projects.first;
+    expect(m.running, isTrue);
+    expect(m.status, 'Phone projects page');
+    expect(m.runningWorkers.map((w) => w.id), [7, 6]);
+    expect(m.worker!.id, 7);
+    expect(m.worker!.latest, 'step 7');
+    expect(m.worker!.started, _t0.add(const Duration(minutes: 7)));
+    final s = b.projects[1];
+    expect(s.running, isFalse);
+    expect(s.worker!.status, 'done');
+    // Only the report's first line travels: it is what the card shows.
+    expect(s.worker!.result, 'Done: shipped');
+    expect(s.worker!.latest, 'Done: shipped');
+    // No saved status: the summary, as on the desktop.
+    expect(b.projects[2].status, 'Cards');
+    expect(b.projects[2].worker, isNull);
+    expect(b.runningCount, 3);
+    expect(b.runningAdHoc.single.title, 'Check the weather');
+    expect(b.finishedAdHoc.single.status, 'failed');
+    // The idle ones, most recently active first (sparkden's worker ended after oshimeku changed).
+    expect(b.idleProjects.map((p) => p.name), ['sparkden', 'oshimeku']);
+  });
+
+  test('a board with missing or broken entries keeps what it can read', () {
+    final b = SentProjects()
+      ..apply({
+        't': 'projects',
+        'projects': [
+          {'name': 'a', 'modified': 0},
+          {'name': 'no time'},
+          'junk',
+          {
+            'name': 'b',
+            'modified': 0,
+            'running': [
+              {'id': 1, 'title': 'x', 'status': 'running', 'started': 0},
+              {'id': 'bad'},
+            ],
+          },
+        ],
+      });
+    expect(b.projects.map((p) => p.name), ['a', 'b']);
+    expect(b.projects.last.runningWorkers.single.id, 1);
+    expect(b.adHoc, isEmpty);
+    b.clear();
+    expect(b.known, isFalse);
+  });
+
+  test('long texts are cut before they travel', () {
+    final j = SentProjects.workerToJson(WorkerInfo(
+      id: 1,
+      title: 't',
+      status: 'running',
+      started: _t0,
+      progress: 'p' * 2000,
+    ));
+    expect((j['progress'] as String).length, lessThan(410));
+    expect(j.containsKey('result'), isFalse);
+    expect(j.containsKey('finished'), isFalse);
+  });
+
+  testWidgets('the phone lists what is in progress first, clearly marked', (tester) async {
+    tester.view.physicalSize = const Size(400, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage(_message());
+    expect(a.projects.known, isTrue);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Proyectos y workers'), findsOneWidget);
+    expect(find.byKey(RemoteProjectsPage.inProgressKey), findsOneWidget);
+    expect(find.text('EN CURSO'), findsOneWidget);
+    expect(find.text('WORKERS RECIENTES'), findsOneWidget);
+    expect(find.text('PROYECTOS'), findsOneWidget);
+    expect(find.byType(ProjectCard), findsNWidgets(3));
+    expect(find.byType(AdHocWorkerCard), findsNWidgets(2));
+
+    double top(Finder f) => tester.getTopLeft(f).dy;
+    final inProgress = top(find.text('EN CURSO'));
+    final running = top(find.byKey(const ValueKey('p:minerva')));
+    final adHoc = top(find.byKey(const ValueKey('w:9')));
+    final recent = top(find.text('WORKERS RECIENTES'));
+    final finished = top(find.byKey(const ValueKey('w:4')));
+    final projects = top(find.text('PROYECTOS'));
+    final oshimeku = top(find.byKey(const ValueKey('p:oshimeku')));
+    final sparkden = top(find.byKey(const ValueKey('p:sparkden')));
+    expect(inProgress, lessThan(running));
+    expect(running, lessThan(adHoc));
+    expect(adHoc, lessThan(recent));
+    expect(recent, lessThan(finished));
+    expect(finished, lessThan(projects));
+    expect(projects, lessThan(sparkden));
+    expect(sparkden, lessThan(oshimeku));
+    // The running project's card: its worker's progress and the other one that runs there.
+    expect(find.text('step 7'), findsOneWidget);
+    expect(find.text('Released 2.6.0'), findsOneWidget);
+
+    // A board where nothing runs has no in-progress section.
+    a.handleMessage({
+      't': 'projects',
+      'projects': [
+        {'name': 'sparkden', 'status': 'Released 2.6.0', 'modified': _t0.millisecondsSinceEpoch},
+      ],
+      'workers': <Object>[],
+    });
+    await tester.pump();
+    expect(find.byKey(RemoteProjectsPage.inProgressKey), findsNothing);
+    expect(find.byType(ProjectCard), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a desktop that sends no board says so', (tester) async {
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)..handleMessage({'t': 'hello'});
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pump();
+    expect(find.textContaining('Actualiza Minerva'), findsOneWidget);
+    expect(find.byType(ProjectCard), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+}

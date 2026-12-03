@@ -690,6 +690,30 @@
       }
     }
   },
+  "projectsPage": "Projects and workers",
+  "@projectsPage": {
+    "description": "Phone: the page listing the computer's projects and workers, and its button's tooltip."
+  },
+  "projectsInProgress": "In progress",
+  "@projectsInProgress": {
+    "description": "Phone projects page: the section of projects and workers with a worker running now."
+  },
+  "projectsRecentWorkers": "Recent workers",
+  "@projectsRecentWorkers": {
+    "description": "Phone projects page: workers outside any project that finished recently."
+  },
+  "projectsAll": "Projects",
+  "@projectsAll": {
+    "description": "Phone projects page: the section of the other projects, most recently active first."
+  },
+  "projectsNone": "No projects or workers yet.",
+  "@projectsNone": {
+    "description": "Phone projects page: the computer has no projects and no recent workers."
+  },
+  "projectsUnknown": "The computer has not sent its projects. Update Minerva on it to see them here.",
+  "@projectsUnknown": {
+    "description": "Phone projects page: connected to a computer whose Minerva is too old to send its projects (or not connected yet)."
+  },
   "projectEdited": "Edited {when}",
   "@projectEdited": {
     "description": "Projects panel (left of the orb): when a project's folder last changed, for a project no worker ran in.",

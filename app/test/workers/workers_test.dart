@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:minerva/brain/brain_session.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/projects/projects.dart';
+import 'package:minerva/remote/sent_projects.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/workers/workers.dart';
 
@@ -353,6 +355,15 @@ void main() {
     expect(board.first.runningWorkers.map((w) => w.title), ['Worker B', 'Worker A']);
     expect(board.first.worker?.title, 'Worker B');
     expect(board.last.status, 'Publicado artículo sobre Dart.');
+
+    // The same board on the phone (the `projects` message, through JSON).
+    final sent = SentProjects()
+      ..apply(jsonDecode(jsonEncode(SentProjects.message(board, workers.adHocBoard()))) as Map<String, dynamic>);
+    expect(sent.projects.map((p) => p.name), ['Casa', 'blog']);
+    expect(sent.runningProjects.single.runningWorkers.map((w) => w.title), ['Worker B', 'Worker A']);
+    expect(sent.runningProjects.single.worker?.latest, 'Revisando cocina.');
+    expect(sent.idleProjects.single.status, 'Publicado artículo sobre Dart.');
+    expect(sent.runningCount, 2);
   });
 
   test('adHocBoard returns running and recently finished non-project workers only', () {

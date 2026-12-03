@@ -35,6 +35,7 @@ import '../remote/phone_host.dart';
 import '../remote/phone_keys.dart';
 import '../remote/phone_tools.dart';
 import '../remote/protocol.dart';
+import '../remote/sent_projects.dart';
 import '../computer/computer_tools.dart';
 import '../routines/routines.dart';
 import '../store/secrets.dart';
@@ -504,6 +505,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Timer? _statusTimer;
   String _spokenStatus = '';
 
+  /// The projects board goes to the phone soon after the workers change ([_projectsSoon]), and
+  /// every half minute for what changes on disk ([_projectsTick]).
+  Timer? _projectsSoon;
+  Timer? _projectsTick;
+
   /// The voice is playing, on the phone while it is connected, else on the Mac.
   bool get _playing => onPhone ? phone!.playing : audio.isPlaying;
 
@@ -602,7 +608,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         assistantName: () => assistantName,
       )
         ..addListener(notifyListeners)
-        ..addListener(() => presence.workers = workers.runningIds);
+        ..addListener(() => presence.workers = workers.runningIds)
+        ..addListener(_pushProjectsSoon);
       _applyWorkerModel();
       routines = Routines(
         store: store,
@@ -1317,12 +1324,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _syncOutput();
     _listener.reset();
     _pushState();
+    _pushProjects();
+    _projectsTick?.cancel();
+    _projectsTick = Timer.periodic(const Duration(seconds: 30), (_) => _pushProjects());
     _updatePresence();
     notifyListeners();
   }
 
   void _phoneLeft() {
     phoneKeys.cancelRekey();
+    _projectsTick?.cancel();
+    _projectsTick = null;
+    _projectsSoon?.cancel();
+    _projectsSoon = null;
     unawaited(window.setOverlay(false));
     _syncAudio();
     _syncOutput();
@@ -1422,6 +1436,30 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final p = phone;
     if (p == null || !p.active || !ready) return;
     p.pushUsage([for (final u in usage.shown) u.toJson()]);
+  }
+
+  /// Sends the projects and workers board to the phone, for its projects page.
+  void _pushProjects() {
+    _projectsSoon?.cancel();
+    _projectsSoon = null;
+    final p = phone;
+    if (p == null || !p.active || !ready) return;
+    try {
+      p.pushProjects(SentProjects.message(
+        workers.projectsBoard(limit: 60),
+        workers.adHocBoard(recent: const Duration(minutes: 30), limit: 12),
+      ));
+    } catch (e) {
+      debugPrint('could not send the projects to the phone: $e');
+    }
+  }
+
+  /// The workers changed: the board goes to the phone within a second (progress notes come in
+  /// bursts).
+  void _pushProjectsSoon() {
+    final p = phone;
+    if (p == null || !p.active) return;
+    _projectsSoon ??= Timer(const Duration(seconds: 1), _pushProjects);
   }
 
   /// The user changed settings on the phone: the same as changing them here.
@@ -2364,6 +2402,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _statusTimer?.cancel();
+    _projectsSoon?.cancel();
+    _projectsTick?.cancel();
     _speechHold.clear();
     _logRotation?.cancel();
     _endPinEntry(null);

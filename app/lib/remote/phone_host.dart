@@ -82,6 +82,7 @@ class PhoneHost extends ChangeNotifier {
   String _lastState = '';
   String _lastSettings = '';
   String _lastUsage = '';
+  String _lastProjects = '';
   Timer? _partialTimer;
   (String, String)? _partial;
 
@@ -106,6 +107,7 @@ class PhoneHost extends ChangeNotifier {
           _lastState = '';
           _lastSettings = '';
           _lastUsage = '';
+          _lastProjects = '';
           link.send({'t': 'reset'});
           log.replay((name, args) => link.send({'t': 'tool', 'name': name, 'args': args}));
           debugPrint('phone joined (${width.round()}×${height.round()} $platform)');
@@ -244,6 +246,15 @@ class PhoneHost extends ChangeNotifier {
     final json = jsonEncode({'t': 'usage', 'providers': providers});
     if (json == _lastUsage) return;
     _lastUsage = json;
+    link.send(jsonDecode(json) as Map<String, Object?>);
+  }
+
+  /// Sends the projects and workers board to the phone when it changed (see SentProjects).
+  void pushProjects(Map<String, Object?> board) {
+    if (!active) return;
+    final json = jsonEncode({'t': 'projects', ...board});
+    if (json == _lastProjects) return;
+    _lastProjects = json;
     link.send(jsonDecode(json) as Map<String, Object?>);
   }
 

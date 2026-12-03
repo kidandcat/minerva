@@ -11,12 +11,14 @@ import '../app/main_view.dart';
 import '../app/settings.dart';
 
 import '../l10n/l10n.dart';
+import '../presence/presence.dart';
 import '../usage/usage_rings.dart';
 import 'phone_control.dart';
 import 'phone_control_page.dart';
 import 'pairing.dart';
 import 'protocol.dart';
 import 'remote_assistant.dart';
+import 'remote_projects.dart';
 import 'remote_settings.dart';
 
 /// Minerva on a phone: the remote of a desktop that does all the processing. Its screens are in
@@ -265,7 +267,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                 : a == null
                 ? _PairScreen(onCode: _pair)
                 : ListenableBuilder(
-                    listenable: Listenable.merge([a, a.display]),
+                    listenable: Listenable.merge([a, a.display, a.projects]),
                     builder: (context, _) => LayoutBuilder(builder: (context, box) {
                       // The display is the screen minus the status bar.
                       a.setDisplaySize(Size(box.maxWidth, box.maxHeight - 52));
@@ -280,7 +282,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                               )
                             : null,
                         actions: [
-
+                          _ProjectsButton(assistant: a),
                           IconButton(
                             tooltip: AppLocalizations.of(context).settings,
                             icon: const Icon(Icons.tune, color: Colors.white54),
@@ -308,6 +310,34 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                       );
                     }),
                   ),
+      ),
+    );
+  }
+}
+
+/// Opens the desktop's projects and workers ([RemoteProjectsPage]); its badge counts the workers
+/// running now.
+class _ProjectsButton extends StatelessWidget {
+  const _ProjectsButton({required this.assistant});
+
+  final RemoteAssistant assistant;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = assistant;
+    // A desktop from before the projects board only says how many jobs run.
+    final running = a.projects.known ? a.projects.runningCount : a.backgroundJobs;
+    return IconButton(
+      tooltip: AppLocalizations.of(context).projectsPage,
+      icon: Badge(
+        isLabelVisible: a.ready && running > 0,
+        backgroundColor: kPresenceWorkerAccent,
+        textColor: Colors.black,
+        label: Text('$running'),
+        child: Icon(Icons.folder_outlined, color: running > 0 && a.ready ? kPresenceWorkerAccent : Colors.white54),
+      ),
+      onPressed: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => RemoteProjectsPage(assistant: a)),
       ),
     );
   }

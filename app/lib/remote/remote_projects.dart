@@ -1,0 +1,150 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../app/main_view.dart';
+import '../app/projects_panel.dart';
+import '../app/workers_panel.dart';
+import '../l10n/l10n.dart';
+import '../presence/presence.dart';
+import 'remote_assistant.dart';
+import 'sent_projects.dart';
+
+/// The desktop's projects and workers on the phone, as the board around its orb shows them but in
+/// one scrolling list: what is in progress (a worker running in a project, or an ad-hoc one) on
+/// top, then the ad-hoc workers that finished recently, then the other projects, most recently
+/// active first. The desktop sends the board ([SentProjects]) while the phone is connected.
+class RemoteProjectsPage extends StatefulWidget {
+  const RemoteProjectsPage({super.key, required this.assistant});
+
+  final RemoteAssistant assistant;
+
+  /// The marker over the in-progress section.
+  static const inProgressKey = ValueKey('projects-in-progress');
+
+  @override
+  State<RemoteProjectsPage> createState() => _RemoteProjectsPageState();
+}
+
+class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
+  /// Running workers' times go on.
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (widget.assistant.projects.runningCount > 0) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final a = widget.assistant;
+    return Scaffold(
+      appBar: AppBar(title: Text(l.projectsPage), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([a, a.projects]),
+        builder: (context, _) {
+          final t = Theme.of(context).textTheme;
+          final b = a.projects;
+          final now = DateTime.now();
+          final note = !a.ready ? a.linkNote : (!b.known ? l.projectsUnknown : '');
+          final runningProjects = b.runningProjects;
+          final runningAdHoc = b.runningAdHoc;
+          final finishedAdHoc = b.finishedAdHoc;
+          final idle = b.idleProjects;
+          final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty;
+          Widget gap(Widget child) => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: child);
+          return ListView(
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [
+              if (note.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(note, style: t.bodySmall?.copyWith(color: kAccent)),
+                ),
+              if (empty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(l.projectsNone, textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: Colors.white54)),
+                ),
+              if (runningProjects.isNotEmpty || runningAdHoc.isNotEmpty) ...[
+                _Section(
+                  l.projectsInProgress,
+                  key: RemoteProjectsPage.inProgressKey,
+                  count: b.runningCount,
+                  color: kPresenceWorkerAccent,
+                  live: true,
+                ),
+                for (final p in runningProjects)
+                  gap(ProjectCard(key: ValueKey('p:${p.name}'), project: p, density: ProjectDensity.full, now: now)),
+                for (final w in runningAdHoc)
+                  gap(AdHocWorkerCard(
+                      key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
+              ],
+              if (finishedAdHoc.isNotEmpty) ...[
+                _Section(l.projectsRecentWorkers),
+                for (final w in finishedAdHoc)
+                  gap(AdHocWorkerCard(
+                      key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
+              ],
+              if (idle.isNotEmpty) ...[
+                _Section(l.projectsAll, count: idle.length),
+                for (final p in idle)
+                  gap(ProjectCard(key: ValueKey('p:${p.name}'), project: p, density: ProjectDensity.full, now: now)),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _Section extends StatelessWidget {
+  const _Section(this.title, {super.key, this.count, this.color = kAccent, this.live = false});
+
+  final String title;
+  final int? count;
+  final Color color;
+
+  /// A lit dot before the title: something runs now.
+  final bool live;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.labelMedium?.copyWith(color: color, letterSpacing: 1.2);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Row(
+        children: [
+          if (live) ...[
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                boxShadow: [BoxShadow(color: color.withValues(alpha: 0.6), blurRadius: 6)],
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Text(title.toUpperCase(), style: style),
+          if (count != null) ...[
+            const SizedBox(width: 8),
+            Text('$count', style: style?.copyWith(color: color.withValues(alpha: 0.6))),
+          ],
+        ],
+      ),
+    );
+  }
+}

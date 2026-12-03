@@ -1088,6 +1088,42 @@ abstract class AppLocalizations {
   /// **'+{count} more'**
   String workersMore(int count);
 
+  /// Phone: the page listing the computer's projects and workers, and its button's tooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Projects and workers'**
+  String get projectsPage;
+
+  /// Phone projects page: the section of projects and workers with a worker running now.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get projectsInProgress;
+
+  /// Phone projects page: workers outside any project that finished recently.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent workers'**
+  String get projectsRecentWorkers;
+
+  /// Phone projects page: the section of the other projects, most recently active first.
+  ///
+  /// In en, this message translates to:
+  /// **'Projects'**
+  String get projectsAll;
+
+  /// Phone projects page: the computer has no projects and no recent workers.
+  ///
+  /// In en, this message translates to:
+  /// **'No projects or workers yet.'**
+  String get projectsNone;
+
+  /// Phone projects page: connected to a computer whose Minerva is too old to send its projects (or not connected yet).
+  ///
+  /// In en, this message translates to:
+  /// **'The computer has not sent its projects. Update Minerva on it to see them here.'**
+  String get projectsUnknown;
+
   /// Projects panel (left of the orb): when a project's folder last changed, for a project no worker ran in.
   ///
   /// In en, this message translates to:

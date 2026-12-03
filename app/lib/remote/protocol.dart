@@ -47,6 +47,19 @@ import 'dart:typed_data';
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
 ///                                                     when it changes (times: ms since epoch)
+///                     projects {projects: [{name, summary, status, status_at?, modified, worker?,
+///                                           running?: [worker]}],
+///                               workers: [worker]}
+///                                                     the desktop's projects board, when it
+///                                                     changes: its projects with their one-line
+///                                                     status, latest worker and running ones, and
+///                                                     the ad-hoc workers running or finished
+///                                                     recently; worker {id, title, status,
+///                                                     started, finished?, model?, project?,
+///                                                     progress?, result?, computer?} (result: its
+///                                                     first line; times: ms since epoch; see
+///                                                     sent_projects.dart). A phone from before
+///                                                     ignores it
 ///   remote → host:    hello {w, h, platform, control?, rekey?}
 ///                                                     logical screen size of the remote display;
 ///                                                     control: the phone control's setup
