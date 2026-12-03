@@ -57,7 +57,7 @@ void main() {
       MemoryTools(store, readOnly: true),
       HistoryTools(store),
       SkillTools('${tmp.path}/skills', readOnly: true),
-      VaultTools(vault, readOnly: true),
+      VaultTools(vault, worker: true),
       McpTools(mcp, readOnly: true),
     ];
     final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {});
@@ -81,7 +81,7 @@ void main() {
       ),
     ]);
     worker = Workers.toolsFor(hostTools, const [], computer: false);
-    // A computer-use worker's: commands, files and vault_list of the host tools, the Mac's and the
+    // A computer-use worker's: commands, files, vault_list and vault_save of the host tools, the Mac's and the
     // phone's screens, report_progress.
     computer = Workers.toolsFor(hostTools, [ComputerTools(vault: vault), PhoneTools(phone: () => null)], computer: true);
   });
@@ -131,7 +131,7 @@ void main() {
     expect(computer.map((t) => t.name), containsAll(['screen', 'click', 'type_text', 'phone_click', 'run_command']));
   });
 
-  test('a computer-use worker gets the screens\' tools and only commands, files and vault_list besides', () {
+  test('a computer-use worker gets the screens\' tools and only commands, files, vault_list and vault_save besides', () {
     expect(computer.map((t) => t.name).toSet(), {
       // The Mac.
       'ui_tree', 'screen', 'zoom', 'apps', 'windows', 'click', 'type_text', 'press_key', 'scroll', 'open', 'activate',
@@ -139,7 +139,7 @@ void main() {
       'phone_screen', 'phone_ui_tree', 'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe',
       'phone_open', 'phone_apps',
       // Host tools.
-      'run_command', 'read_file', 'write_file', 'list_dir', 'vault_list',
+      'run_command', 'read_file', 'write_file', 'list_dir', 'vault_list', 'vault_save',
       'report_progress',
     });
     // A focused list: well under the plain worker's.

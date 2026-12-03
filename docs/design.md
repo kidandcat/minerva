@@ -184,7 +184,7 @@ the user's own `agy`, signed in with their Google account.
   catalog, capped at 14,000 by the same test); the 28,000 cap
   still holds for Codex, which gets them all (21,781 bytes, 44 tools), for workers
   (4,266 bytes, with `computer_use`) and for the computer-use worker (7,748 bytes, 26 tools, since 2026-12-01 only the screens'
-  tools plus commands, files and `vault_list`; the test checks its exact list and ≤ 10,000 bytes).
+  tools plus commands, files, `vault_list` and `vault_save`; the test checks its exact list and ≤ 10,000 bytes).
 - API errors: Antigravity reports a failed model request as the turn's text (`\n⚠ INVALID_ARGUMENT
   (code 400): …`, `⚠ RESOURCE_EXHAUSTED (code 429): …`) and ends the turn with `end_turn`. Such a
   chunk is not spoken: it becomes the turn's error, so the user hears the brain failed and a quota
@@ -507,7 +507,7 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 | `open`, `activate`, `apps`, `windows` | Apps, URLs and files; `open` leaves the user's app in front unless `visible`; `activate` picks a running app to work in by `pid` or app name (or bundle id), and brings it to the front only with `visible`. |
 | `minerva_window` | Minerva's own window: `orb` or `full` (see 3.8, it also switches on its own). |
 | `set_language` | Minerva's language (UI and voice): `system`, `en` or `es` (see 7.1). |
-| `vault_list`, `vault_request`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
+| `vault_list`, `vault_request`, `vault_save`, `vault_delete`, `vault_restore` | Saved credentials, used through `{{vault:name.field}}` placeholders (see 3.9). |
 | `camera` | A photo the brain looks at: `device` `mac` or `phone` (default: where the user is, the phone while it is connected), `facing` `back` (default) or `front` on the phone. Saved full size as `$TMPDIR/minerva-camera/photo-<time>.jpg` (path in the result, for `telegram_send_file`); the model gets a JPEG of at most 1568 px a side. |
 
 The native side is `macos/Runner/ComputerControl.swift` (method channel `minerva/computer`); it needs
@@ -536,8 +536,8 @@ for it. Now:
 - Its MCP endpoint (`Workers.toolsFor`): `ComputerTools` (11: `ui_tree`, `screen`, `zoom`, `apps`,
   `windows`, `click`, `type_text`, `press_key`, `scroll`, `open`, `activate`) and `PhoneTools` (9
   `phone_*`) (`computerTools` given to `Workers` by `Assistant`), of the host tools only
-  `Workers.computerHostTools` (`run_command`, `read_file`, `write_file`, `list_dir`, `vault_list`;
-  `_handle` refuses the others too), and `report_progress`: 26 tools, 7,748 bytes (7,407 before `visible`). No memories,
+  `Workers.computerHostTools` (`run_command`, `read_file`, `write_file`, `list_dir`, `vault_list`, `vault_save`;
+  `_handle` refuses the others too), and `report_progress`: 27 tools, 8,548 bytes (7,748 before `vault_save`, 7,407 before `visible`). No memories,
   history, skills, external MCP, routines, webhooks or workers: the list stays on the screens. Before a screen tool that touches the Mac's screen (`ComputerTools.needsScreen`: a full-display `screen` and visible actions; background ones leave Minerva as it is)
   `beforeComputerTool` shrinks Minerva's window to the orb (`_useMac(true)`, 3.8); results are scrubbed
   of vault values like any worker's.
@@ -988,11 +988,20 @@ log in, call APIs or fill passwords **without ever seeing a value** (`app/lib/va
   descriptions and field names; `vault_delete` moves one to the vault's trash, where it stays (still
   encrypted, its values still scrubbed) for 30 days, and `vault_restore` brings it back; `vault_list` shows
   the trash. There is no settings screen for them: Minerva lists, deletes and restores them with these tools.
+- **Saving without a form**: `vault_save {name, field, from_clipboard | from_file | value, description?,
+  secret?, overwrite?}` stores one field from exactly one source the model need not read: the clipboard
+  (`pbpaste`, UTF-8), a file (`~`/relative to home, ≤ 64 KB, UTF-8; Minerva's own protected files are
+  refused like in `read_file`) or a value it already has. The value is trimmed; empty is an error. Other
+  fields of the credential are kept; a field that already holds a different value needs `overwrite: true`.
+  `secret` defaults to true (or the field's current flag). Neither the result nor any error contains the
+  value: only `saved {{vault:name.field}} from <source>`. The brain, plain workers and computer-use workers
+  (`Workers.computerHostTools`) all get it; it is not in `Untrusted.webhookTools`, so webhook/email turns
+  can't use it. Workers get `VaultTools(worker: true)`: `vault_list` and `vault_save`, no delete/restore.
 - **Placeholders**: the brain writes `{{vault:name.field}}`. `write_file` content and `type_text` get the
   value in place. `run_command` instead gets each placeholder rewritten to an environment variable
   reference (`"${MINERVA_VAULT_1}"`, adapted to the quoting around it) and the value passed in the
   child's environment, so it is not in the command line (`ps`) or a shell history. An unknown
-  placeholder is a tool error naming it. Workers get `vault_list` and the same substitution.
+  placeholder is a tool error naming it. Workers get `vault_list`, `vault_save` and the same substitution.
 - **Redaction**: every result of Minerva's tools (brain and workers) is scrubbed in a single
   Aho-Corasick pass (`Vault.scrub` / `scrubRange`): each stored secret value of 4+ characters (also
   JSON-escaped, URL-encoded, reversed, hex, base64/base64url, and environment secrets) becomes its

@@ -289,6 +289,9 @@ void main() {
     expect(Assistant.guardedAs('message_worker', {'id': 8, 'text': 'x'}, isComputer: isComputer), 'message_worker');
     expect(Assistant.guardedAs('stop_worker', {'id': 7}, isComputer: isComputer), 'stop_worker');
     expect(Assistant.guardedAs('computer_use', {}, isComputer: isComputer), 'computer_use');
+    // Other tools' ids are text (vault_request's form is "vault-<name>"): never a cast error.
+    expect(Assistant.guardedAs('form', {'id': 'vault-stitch'}, isComputer: isComputer), 'form');
+    expect(Assistant.guardedAs('message_worker', {'id': '7', 'text': 'x'}, isComputer: isComputer), 'message_worker');
   });
 
   test('computer use is the owner\'s alone, whatever the level lists say', () {

@@ -37,6 +37,7 @@ abstract final class ToolCatalog {
     (['camera'], 'take a photo with the Mac\'s or the phone\'s camera and look at it'),
     (['vault_list'], 'the saved credentials: names and fields, never values'),
     (['vault_request'], 'ask the user for a missing credential with a form on the display'),
+    (['vault_save'], 'save a credential field from the clipboard, a file or a value, without seeing it'),
     (['vault_delete', 'vault_restore'], 'delete a credential, or restore one deleted in the last 30 days'),
     (['mcp_list', 'mcp_add', 'mcp_remove'], 'list, add and remove external MCP servers'),
     (['mcp_tools', 'mcp_call'], 'an external MCP server\'s tools (read their schemas first) and calling them'),

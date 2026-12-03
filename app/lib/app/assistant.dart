@@ -584,7 +584,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           MemoryTools(store, readOnly: true),
           HistoryTools(store),
           SkillTools(_skillsDir, readOnly: true),
-          VaultTools(vault, readOnly: true),
+          VaultTools(vault, worker: true, protect: _protectedFiles),
           McpTools(externalMcp, readOnly: true),
         ],
         projects: projects,
@@ -646,7 +646,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       }
       providers = [
         CommandTools(vault: vault, protect: _protectedFiles),
-        VaultTools(vault),
+        VaultTools(vault, protect: _protectedFiles),
         McpTools(externalMcp),
         MemoryTools(store),
         HistoryTools(store),
@@ -2083,8 +2083,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// message_worker to a computer-use worker ([isComputer]), else [name] itself.
   @visibleForTesting
   static String guardedAs(String name, Map<String, dynamic> args, {required bool Function(int id) isComputer}) {
-    final id = (args['id'] as num?)?.toInt();
-    return name == 'message_worker' && id != null && isComputer(id) ? 'computer_use' : name;
+    // Only message_worker's id is a worker's number; other tools' ids are text (a form's "vault-github").
+    if (name != 'message_worker') return name;
+    final id = args['id'];
+    return id is num && isComputer(id.toInt()) ? 'computer_use' : name;
   }
 
   /// Whether a worker started or resumed in this turn may delegate to `computer_use`.

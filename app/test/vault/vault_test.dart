@@ -365,8 +365,76 @@ void main() {
 
     test('workers get no vault_delete', () async {
       final v = await Vault.open(dir);
-      expect(VaultTools(v, readOnly: true).tools.map((t) => t.name), ['vault_list']);
-      expect(VaultTools(v).tools.map((t) => t.name), ['vault_list', 'vault_delete', 'vault_restore']);
+      expect(VaultTools(v, worker: true).tools.map((t) => t.name), ['vault_list', 'vault_save']);
+      expect(VaultTools(v).tools.map((t) => t.name), ['vault_list', 'vault_save', 'vault_delete', 'vault_restore']);
+    });
+
+    group('vault_save', () {
+      const key = 'sk-Stitch-0123456789abcdef';
+
+      test('from the clipboard: saved, scrubbed, never in the result', () async {
+        final v = await Vault.open(dir);
+        final tools = VaultTools(v, worker: true, clipboard: () async => '  $key\n');
+        final r = await tools.call('vault_save', {'name': 'Stitch', 'field': 'api_key', 'from_clipboard': true});
+        expect(r.isError, isFalse, reason: r.text);
+        expect(r.text, contains('{{vault:stitch.api_key}}'));
+        expect(r.text, isNot(contains(key)));
+        expect(v.value('stitch', 'api_key'), key);
+        expect(v['stitch']!.fields.single.secret, isTrue);
+        expect(v.scrub('token=$key'), 'token={{vault:stitch.api_key}}');
+        // Saved to disk: a new vault reads it back.
+        expect((await Vault.open(dir)).value('stitch', 'api_key'), key);
+      });
+
+      test('from a file (trimmed), and its other fields are kept', () async {
+        final v = await github();
+        final f = File('${tmp.path}/token.txt')..writeAsStringSync('$key\n');
+        final tools = VaultTools(v, home: tmp.path);
+        final r = await tools.call('vault_save', {'name': 'github', 'field': 'token', 'from_file': 'token.txt'});
+        expect(r.isError, isFalse, reason: r.text);
+        expect(r.text, isNot(contains(key)));
+        expect(v.value('github', 'token'), key);
+        expect(v.value('github', 'password'), _secret);
+        expect(v['github']!.description, 'GitHub login');
+        f.deleteSync();
+      });
+
+      test('a literal value, not secret when asked', () async {
+        final v = await Vault.open(dir);
+        final r = await VaultTools(v).call('vault_save', {'name': 'x', 'field': 'user', 'value': 'jdoe', 'secret': false});
+        expect(r.text, contains('(not secret)'));
+        expect(r.text, isNot(contains('jdoe')));
+        expect(v['x']!.fields.single.secret, isFalse);
+      });
+
+      test('refuses bad sources, empty values, Minerva\'s own files and silent overwrites', () async {
+        final v = await github();
+        final big = File('${tmp.path}/big')..writeAsStringSync('a' * (VaultTools.maxFileBytes + 1));
+        final tools = VaultTools(v, home: tmp.path, protect: [dir], clipboard: () async => ' \n');
+        Future<String> err(Map<String, dynamic> a) async {
+          final r = await tools.call('vault_save', {'name': 'github', 'field': 'password', ...a});
+          expect(r.isError, isTrue, reason: r.text);
+          expect(r.text, isNot(contains(_secret)));
+          return r.text;
+        }
+
+        expect(await err({}), contains('exactly one source'));
+        expect(await err({'value': 'a', 'from_clipboard': true}), contains('exactly one source'));
+        expect(await err({'from_clipboard': true}), contains('empty'));
+        expect(await err({'from_file': 'missing.txt'}), contains('no file'));
+        expect(await err({'from_file': big.path}), contains('KB'));
+        expect(await err({'from_file': '$dir/vault.bin'}), contains('Minerva\'s own secrets'));
+        expect(await err({'value': 'other-password'}), contains('overwrite true'));
+        expect(v.value('github', 'password'), _secret);
+        expect((await tools.call('vault_save', {'name': 'bad name', 'field': 'a', 'value': 'v'})).isError, isTrue);
+        expect((await tools.call('vault_save', {'name': 'a', 'field': 'a.b', 'value': 'v'})).isError, isTrue);
+
+        // The same value again is fine; another one with overwrite replaces it.
+        expect((await tools.call('vault_save', {'name': 'github', 'field': 'password', 'value': _secret})).isError, isFalse);
+        final r = await tools.call('vault_save', {'name': 'github', 'field': 'password', 'value': 'N3w-Passw0rd', 'overwrite': true});
+        expect(r.isError, isFalse, reason: r.text);
+        expect(v.value('github', 'password'), 'N3w-Passw0rd');
+      });
     });
 
     test('vault_list shows the trash and vault_restore empties it', () async {
