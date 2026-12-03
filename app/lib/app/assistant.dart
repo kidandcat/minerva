@@ -57,6 +57,7 @@ import '../voice/model_store.dart';
 import '../voice/biometrics.dart';
 import '../voice/speaker.dart';
 import '../voice/speaker_id.dart';
+import '../voice/speech_hold.dart';
 import '../voice/voice_gate.dart';
 import '../voice/voice_levels.dart';
 import '../voice/voice_pin.dart';
@@ -492,6 +493,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   DateTime? _turnSpeechEnd;
   Float32List? _earcon;
 
+  /// With the wake word mode on, a reply ready while somebody speaks waits for them to stop
+  /// before Minerva starts talking (see [SpeechHold]).
+  late final _speechHold = SpeechHold(release: _sayHeld);
+
   /// Status lines ([activity]) are spoken too, so nobody has to read them: after
   /// [statusDelay] (a status replaced sooner is skipped), only while the voice is silent, and
   /// not the same one twice in a row. Their audio comes back under [_statusGeneration].
@@ -503,7 +508,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   bool get _playing => onPhone ? phone!.playing : audio.isPlaying;
 
   bool get speaking => _pendingTts > 0 || _playing;
-  bool get busy => _brain.busy || speaking;
+  bool get busy => _brain.busy || speaking || _speechHold.holding;
 
   Future<void> start() async {
     try {
@@ -1496,6 +1501,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _userSpeaking = false;
         _barged = false;
         _carry = '';
+        _speechHold.userStopped();
       }
       if (!_playing) presence.reset();
       _drainNotices();
@@ -1536,6 +1542,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     switch (e) {
       case SpeechStarted():
         _userSpeaking = true;
+        _speechHold.userStarted();
         // A Telegram answer is not spoken: nothing to talk over (a real utterance takes over below).
         // With the wake word, anyone talking over her voice stops it; only what begins with the
         // wake word is then taken (below).
@@ -1545,6 +1552,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _heardNothing();
       case Utterance():
         _userSpeaking = false;
+        _speechHold.userStopped();
         final wasBargeIn = _barged;
         _barged = false;
         // Not what is heard over Minerva's own voice (it may carry its echo).
@@ -1659,6 +1667,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// and whatever waited for the silence (notices, the status line) goes on.
   void _heardNothing() {
     _userSpeaking = false;
+    _speechHold.userStopped();
     _barged = false;
     _carry = '';
     _updatePresence();
@@ -1682,6 +1691,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _generation++;
     _pendingTts = 0;
     _sentence.clear();
+    _speechHold.clear();
     _stopAudio();
     _brain.interrupt();
     display.cancelPartial();
@@ -1720,6 +1730,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _generation++;
     _pendingTts = 0;
     _sentence.clear();
+    _speechHold.clear();
     _firstAudioAt = null;
     _telegramTurn = written;
     _telegramText.clear();
@@ -1959,10 +1970,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Speaks [text] in the brain's language, or [lang] (for the app's own lines); while Minerva is
   /// muted it is held for when the sound comes back. Muted turns are written on Telegram instead
-  /// when it can be ([_ask]): only those without a chat get here.
+  /// when it can be ([_ask]): only those without a chat get here. With the wake word mode on,
+  /// she does not start talking while somebody else is: it waits for them ([SpeechHold]).
   void _say(String text, {String? lang}) {
     if (Speaker.cleanForSpeech(text).isEmpty) return;
     if (_muted) return _hold(text);
+    if (_speechHold.holding ||
+        SpeechHold.waits(
+            wakeActive: wakeActive, userSpeaking: _userSpeaking, speaking: speaking, telegram: _telegramTurn)) {
+      if (!_speechHold.holding) debugPrint('voice: somebody is talking, the reply waits for silence');
+      _speechHold.add(_generation, text, lang: lang);
+      return _updatePresence();
+    }
+    _speak(text, lang: lang);
+  }
+
+  void _speak(String text, {String? lang}) {
     _spokenStatus = '';
     _pendingTts++;
     _speaker.say(_generation, text, lang: lang);
@@ -1972,6 +1995,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _hold(String text) {
     text = text.trim();
     if (text.isNotEmpty) _unsaid.add(text);
+  }
+
+  /// What waited for silence ([_speechHold]): spoken now, but what a stopped turn left. Held
+  /// in its turn instead if the sound went off meanwhile.
+  void _sayHeld(List<HeldSentence> sentences) {
+    final current = sentences.where((s) => s.generation == _generation).toList();
+    debugPrint('voice: ${_userSpeaking ? 'still talking after ${_speechHold.cap.inSeconds}s' : 'silence'}, '
+        'speaking ${current.length} held sentence(s)');
+    for (final s in current) {
+      _muted ? _hold(s.text) : _speak(s.text, lang: s.lang);
+    }
+    _updatePresence();
+    _drainNotices();
+    notifyListeners();
   }
 
   // ---------------------------------------------------------------- tools
@@ -2278,8 +2315,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   int get _statusGeneration => -_generation - 1;
 
-  /// Nothing of the reply is queued or playing, the user is not talking and the mic is not muted.
-  bool get _statusQuiet => ready && _pendingTts == 0 && !_playing && !_userSpeaking && !_muted;
+  /// Nothing of the reply is queued, waiting or playing, the user is not talking and the mic is not muted.
+  bool get _statusQuiet =>
+      ready && _pendingTts == 0 && !_playing && !_userSpeaking && !_muted && !_speechHold.holding;
 
   /// "Thinking…" → "Thinking." (as [Speaker] cleans it, to match its audio).
   static String _statusSpeech(String status) {
@@ -2310,7 +2348,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       playing: _playing,
       pendingTts: _pendingTts > 0,
       firstAudioReady: _firstAudioAt != null,
-      brainBusy: _brain.busy,
+      brainBusy: _brain.busy || _speechHold.holding,
       muted: _muted,
       micMuted: _micMuted,
     );
@@ -2326,6 +2364,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _statusTimer?.cancel();
+    _speechHold.clear();
     _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();
