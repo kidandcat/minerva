@@ -2066,6 +2066,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     // A routine remembers the level of who created it, and runs at it.
     if (Routines.levelTools.contains(name)) args = {...args, Routines.levelKey: _turnLevel};
+    // A worker started or resumed from a webhook or below level 3 cannot use computer_use.
+    if (Workers.computerGuardTools.contains(name)) {
+      args = {
+        ...args,
+        Workers.allowComputerKey: workerAllowsComputer(thirdPartyTurn: _thirdPartyTurn, turnLevel: _turnLevel),
+      };
+    }
     final r = await _runTool(name, args);
     if (!elevated) return r;
     return ToolResult('[the owner confirmed with their fingerprint: this turn is level 3 now]\n${r.text}',
@@ -2079,6 +2086,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final id = (args['id'] as num?)?.toInt();
     return name == 'message_worker' && id != null && isComputer(id) ? 'computer_use' : name;
   }
+
+  /// Whether a worker started or resumed in this turn may delegate to `computer_use`.
+  @visibleForTesting
+  static bool workerAllowsComputer({required bool thirdPartyTurn, required int turnLevel}) =>
+      !thirdPartyTurn && turnLevel >= 3;
 
   /// [name] is beyond what the turn's speaker may do: the owner confirms with their fingerprint
   /// (or the PIN) that they want it, and the rest of the turn is level 3. Null when they did, else

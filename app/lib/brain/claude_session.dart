@@ -134,6 +134,8 @@ class ClaudeSession implements BrainSession {
     // With tool search Claude Code stops waiting for MCP servers before the first turn, which
     // could then start without Minerva's upfront tools.
     if (toolSearch) env['MCP_CONNECTION_NONBLOCKING'] = '0';
+    // Commands and worker-launched computer_use can run for minutes (matches Codex's tool_timeout_sec).
+    env.putIfAbsent('MCP_TOOL_TIMEOUT', () => '900000');
     final claude = findExecutable('claude', env['PATH']!);
     if (claude == null) throw StateError('`claude` not found. Install Claude Code and sign in first.');
     await Directory(workDir).create(recursive: true);

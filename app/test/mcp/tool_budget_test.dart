@@ -80,7 +80,7 @@ void main() {
         knownTools: () => const {},
       ),
     ]);
-    worker = [for (final p in hostTools) ...p.tools, Workers.progressTool];
+    worker = Workers.toolsFor(hostTools, const [], computer: false);
     // A computer-use worker's: commands, files and vault_list of the host tools, the Mac's and the
     // phone's screens, report_progress.
     computer = Workers.toolsFor(hostTools, [ComputerTools(vault: vault), PhoneTools(phone: () => null)], computer: true);
@@ -118,6 +118,9 @@ void main() {
     final total = worker.fold(0, (a, t) => a + _size(t));
     expect(total, lessThanOrEqualTo(totalCap));
     expect([for (final t in worker) if (_size(t) > toolCap) t.name], isEmpty);
+    final names = worker.map((t) => t.name).toSet();
+    expect(names, containsAll(['computer_use', 'report_progress']));
+    expect(names, isNot(anyElement(isIn(['click', 'screen']))));
   });
 
   test('and a computer-use worker\'s, with the screens\' tools', () {

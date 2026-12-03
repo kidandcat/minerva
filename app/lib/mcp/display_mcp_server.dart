@@ -46,6 +46,7 @@ class DisplayMcpServer {
     this.toJpeg,
     this.deferred = const {},
     this.loader = false,
+    this.progressHeartbeat = const Duration(seconds: 15),
   });
 
   final List<McpTool> tools;
@@ -59,6 +60,10 @@ class DisplayMcpServer {
   /// that cannot defer MCP tools themselves: Antigravity loads every tool of a server it is given
   /// upfront and silently drops the ones past its tool budget (design §3.1.4).
   final bool loader;
+
+  /// Interval for MCP `notifications/progress` heartbeats while a tool call waits (when the client
+  /// sent a progressToken), so long tools such as worker-launched `computer_use` do not time out.
+  final Duration progressHeartbeat;
 
   /// Reads deferred tools' descriptions and schemas (loader mode).
   static const loadTool = McpTool(
@@ -146,23 +151,37 @@ class DisplayMcpServer {
         // Claude Code and Antigravity load MCP tools on demand unless told otherwise.
         meta: deferred.contains(t.name) ? null : const {'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true},
         callback: (args, extra) => switch (t.name) {
-          _ when !loader || deferred.isEmpty => _run(t.name, Map<String, dynamic>.from(args)),
+          _ when !loader || deferred.isEmpty => _run(t.name, Map<String, dynamic>.from(args), extra),
           'load_tools' => _load(args['names']),
-          'use_tool' => _use(args['name'], args['args']),
-          _ => _run(t.name, Map<String, dynamic>.from(args)),
+          'use_tool' => _use(args['name'], args['args'], extra),
+          _ => _run(t.name, Map<String, dynamic>.from(args), extra),
         },
       );
     }
     return server;
   }
 
-  Future<CallToolResult> _run(String name, Map<String, dynamic> args) async {
+  Future<CallToolResult> _run(String name, Map<String, dynamic> args, [RequestHandlerExtra? extra]) async {
     onCall?.call(name);
+    Timer? heartbeat;
+    if (extra != null && extra.meta?['progressToken'] != null && progressHeartbeat > Duration.zero) {
+      var tick = 0;
+      heartbeat = Timer.periodic(progressHeartbeat, (_) {
+        if (extra.signal.aborted) {
+          heartbeat?.cancel();
+          return;
+        }
+        tick++;
+        unawaited(Future.sync(() => extra.sendProgress(tick.toDouble())).catchError((_) {}));
+      });
+    }
     ToolResult r;
     try {
       r = await handler(name, args);
     } catch (e) {
       r = ToolResult.error('error: $e');
+    } finally {
+      heartbeat?.cancel();
     }
     var png = r.png, jpeg = r.jpeg;
     final encode = toJpeg;
@@ -205,9 +224,9 @@ class DisplayMcpServer {
   }
 
   /// Calls [name], deferred or not (a model may call a listed tool through use_tool too).
-  Future<CallToolResult> _use(Object? name, Object? args) async {
+  Future<CallToolResult> _use(Object? name, Object? args, [RequestHandlerExtra? extra]) async {
     if (!tools.any((t) => t.name == name)) return _error('error: no such tool: $name (the "More tools" list has them)');
-    return _run('$name', args is Map ? Map<String, dynamic>.from(args) : {});
+    return _run('$name', args is Map ? Map<String, dynamic>.from(args) : {}, extra);
   }
 
   /// A copy of [schema] acceptable to every brain: Gemini (Antigravity) refuses the whole

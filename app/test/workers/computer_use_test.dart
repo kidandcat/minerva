@@ -38,18 +38,22 @@ class _FakeSession implements BrainSession {
     }
   }
 
+  /// Calls [name] on the worker's MCP server and returns the full MCP result.
+  Future<CallToolResult> callRaw(String name, [Map<String, dynamic> args = const {}]) =>
+      _client((c) => c.callTool(CallToolRequest(name: name, arguments: args)));
+
   /// Calls [name] on the worker's MCP server, as the agent would.
-  Future<String> call(String name, [Map<String, dynamic> args = const {}]) => _client((c) async {
-        final r = await c.callTool(CallToolRequest(name: name, arguments: args));
-        return (r.content.first as TextContent).text;
-      });
+  Future<String> call(String name, [Map<String, dynamic> args = const {}]) async {
+    final r = await callRaw(name, args);
+    return (r.content.first as TextContent).text;
+  }
 
   /// The tools the worker's MCP server lists.
   Future<List<String>> tools() => _client((c) async => [for (final t in (await c.listTools()).tools) t.name]);
 
-  void finish(String report) {
+  void finish(String report, {String? error, ProviderLimit? limit}) {
     _events.add(MessageTaken());
-    _events.add(TurnDone(interrupted: false, result: report));
+    _events.add(TurnDone(interrupted: false, result: report, error: error, limit: limit));
   }
 
   @override
@@ -226,15 +230,17 @@ void main() {
     expect(await sessions.last.call('memory_search'), 'memory_search ok');
   });
 
-  test('a plain worker has no screens and the plain prompt', () async {
+  test('a plain worker has computer_use (not direct screen tools) and the plain prompt', () async {
     final r = await workers.call('start_worker', {'title': 'Research', 'task': 'Find flights'});
     expect(r.isError, isFalse, reason: r.text);
     final s = sessions.single;
     expect(s.provider, BrainProvider.claude);
     expect(s.systemPrompt, contains('You have no screen'));
+    expect(s.systemPrompt, contains('computer_use'));
     final tools = await s.tools();
-    expect(tools, contains('report_progress'));
+    expect(tools, containsAll(['report_progress', 'computer_use']));
     expect(tools, isNot(contains('click')));
+    expect(tools, isNot(contains('screen')));
     await expectLater(s.call('click'), throwsA(isA<McpError>()));
     expect(screens, isEmpty);
     expect(before, isEmpty);
@@ -326,6 +332,312 @@ void main() {
       expect(defaultModel(BrainProvider.antigravity, role: ModelRole.computer), defaultComputerModel);
       expect(defaultModel(BrainProvider.claude, role: ModelRole.computer), claudeComputerModel);
       expect(defaultModel(BrainProvider.codex, role: ModelRole.computer), codexComputerModel);
+    });
+  });
+
+  group('worker-launched computer_use', () {
+    Future<_FakeSession> waitForSession(int index) async {
+      for (var i = 0; i < 120; i++) {
+        if (sessions.length > index && sessions[index].sent.isNotEmpty) return sessions[index];
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      throw StateError('timed out waiting for session $index (${sessions.length} created)');
+    }
+
+    String textOf(CallToolResult r) => r.content.whereType<TextContent>().map((t) => t.text).join();
+
+    test('plain worker delegates screen work synchronously on computerChain without notify or project contamination',
+        () async {
+      File('${tmp.path}/projects/Casa/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('Reforma de la casa.\n');
+      workers.computerChain = const [ModelChoice(model: 'sonnet', effort: 'low'), defaultComputerModel];
+
+      final started = await workers.call('start_worker', {
+        'title': 'Presupuesto',
+        'task': 'Revisa la web del proveedor',
+        'project': 'Casa',
+      });
+      expect(started.isError, isFalse, reason: started.text);
+      final parent = await waitForSession(0);
+
+      final callFuture = parent.callRaw('computer_use', {
+        'title': 'Mirar portal',
+        'task': 'Abre el portal y lee el importe',
+      });
+      final child = await waitForSession(1);
+
+      expect(child.provider, BrainProvider.claude);
+      expect(child.model, contains('sonnet'));
+      expect(child.sent.single, 'Abre el portal y lee el importe');
+      expect(child.systemPrompt, contains('computer-use agent'));
+      expect(await child.tools(), containsAll(['screen', 'click', 'report_progress']));
+      expect(workers.isComputer(2), isTrue);
+
+      final row = store.db.select('SELECT kind, origin, cwd FROM workers WHERE id = 2').single;
+      expect(row['kind'], 'computer');
+      expect(row['origin'], 'worker 1 «Presupuesto»');
+      expect(row['cwd'], isNull);
+      expect(workers.adHocBoard().map((w) => w.id), contains(2));
+      expect((await workers.call('list_workers', {})).text, contains('2 «Mirar portal» (computer use) running'));
+      expect((await workers.call('worker_status', {'id': 2})).text, contains('started by: worker 1 «Presupuesto»'));
+
+      expect(await child.call('click'), 'click ok [secret]');
+      expect(before, ['click']);
+
+      child.finish('Hecho: total 420 EUR, clave S3CRET.');
+      final result = await callFuture;
+      expect(result.isError, isFalse);
+      final text = textOf(result);
+      expect(text, contains('computer-use worker 2'));
+      expect(text, contains('<<<report '));
+      expect(text, contains('total 420 EUR'));
+      expect(text, contains('[secret]'));
+      expect(text, isNot(contains('S3CRET')));
+
+      // Child report goes only to the parent worker, never to the main brain, and does not touch project_status.
+      expect(reports, isEmpty);
+      expect(store.projectStatus('Casa'), isNull);
+
+      parent.finish('Hecho: portal comprobado en 420 EUR.');
+      await pumpEventQueue();
+      expect(reports.single, contains('420 EUR'));
+      expect(store.projectStatus('Casa'), 'Hecho: portal comprobado en 420 EUR.');
+    });
+
+    test('anti-recursion: computer-use workers never get computer_use whether launched by brain or worker',
+        () async {
+      await workers.call('computer_use', {'title': 'Directo', 'task': 'Haz algo'});
+      final brainChild = await waitForSession(0);
+      expect(await brainChild.tools(), isNot(contains('computer_use')));
+      await expectLater(brainChild.call('computer_use', {'title': 'x', 'task': 'y'}), throwsA(isA<McpError>()));
+      brainChild.finish('Hecho');
+      await pumpEventQueue();
+
+      await workers.call('start_worker', {'title': 'Padre', 'task': 'Delega'});
+      final parent = await waitForSession(1);
+      final fut = parent.callRaw('computer_use', {'title': 'Hijo', 'task': 'Usa pantalla'});
+      final workerChild = await waitForSession(2);
+      expect(await workerChild.tools(), isNot(contains('computer_use')));
+      await expectLater(workerChild.call('computer_use', {'title': 'x', 'task': 'y'}), throwsA(isA<McpError>()));
+      workerChild.finish('Hecho');
+      expect((await fut).isError, isFalse);
+      parent.finish('Listo');
+      await pumpEventQueue();
+    });
+
+    test('mutual exclusion queues worker computer_use requests in FIFO order while brain fails fast', () async {
+      await workers.call('computer_use', {'title': 'Cerebro', 'task': 'Primero'});
+      final brainComp = await waitForSession(0);
+
+      await workers.call('start_worker', {'title': 'Uno', 'task': 'Tarea 1'});
+      final p1 = await waitForSession(1);
+      await workers.call('start_worker', {'title': 'Dos', 'task': 'Tarea 2'});
+      final p2 = await waitForSession(2);
+
+      final fut1 = p1.callRaw('computer_use', {'title': 'Pantalla 1', 'task': 'En cola 1'});
+      await pumpEventQueue();
+      final fut2 = p2.callRaw('computer_use', {'title': 'Pantalla 2', 'task': 'En cola 2'});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Nothing extra started while #1 holds the screen, and the brain still gets an immediate busy error.
+      expect(sessions, hasLength(3));
+      final busyBrain = await workers.call('computer_use', {'title': 'Otro', 'task': 'Choque'});
+      expect(busyBrain.isError, isTrue);
+      expect(busyBrain.text, contains('message_worker 1'));
+
+      // Finishing #1 starts p1's child first (FIFO), while p2 stays queued and the brain sees the new holder.
+      brainComp.finish('Uno listo');
+      final c1 = await waitForSession(3);
+      expect(c1.sent.single, 'En cola 1');
+      expect(sessions, hasLength(4));
+      final busyDuringC1 = await workers.call('computer_use', {'title': 'Otro2', 'task': 'Choque 2'});
+      expect(busyDuringC1.isError, isTrue);
+      expect(busyDuringC1.text, contains('message_worker 4'));
+
+      c1.finish('Cola 1 hecha');
+      final r1 = await fut1;
+      expect(r1.isError, isFalse);
+      expect(textOf(r1), contains('Cola 1 hecha'));
+
+      final c2 = await waitForSession(4);
+      expect(c2.sent.single, 'En cola 2');
+      c2.finish('Cola 2 hecha');
+      final r2 = await fut2;
+      expect(r2.isError, isFalse);
+      expect(textOf(r2), contains('Cola 2 hecha'));
+
+      p1.finish('P1 ok');
+      p2.finish('P2 ok');
+      await pumpEventQueue();
+    });
+
+    test('waiting worker times out cleanly if screen stays busy and does not start late', () async {
+      final newSession = workers.newSession;
+      workers.dispose();
+      workers = Workers(
+        store: store,
+        hostTools: const [],
+        projects: Projects('${tmp.path}/projects', home: tmp.path),
+        notify: reports.add,
+        computerTools: () => [_FakeScreen()],
+        computerWaitTimeout: const Duration(milliseconds: 80),
+      )..newSession = newSession;
+
+      await workers.call('computer_use', {'title': 'Ocupado', 'task': 'Largo'});
+      final holder = await waitForSession(0);
+
+      await workers.call('start_worker', {'title': 'Esperando', 'task': 'Intenta'});
+      final parent = await waitForSession(1);
+
+      final res = await parent.callRaw('computer_use', {'title': 'Tarde', 'task': 'Nunca'});
+      expect(res.isError, isTrue);
+      expect(textOf(res), contains('timed out waiting'));
+      expect(textOf(res), contains('worker 1'));
+
+      holder.finish('Por fin');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(sessions, hasLength(2));
+      parent.finish('Sin pantalla');
+      await pumpEventQueue();
+    });
+
+    test('child failure, stopping child, stopping running parent and stopping queued parent release the lock',
+        () async {
+      // 1. Child fails.
+      await workers.call('start_worker', {'title': 'P1', 'task': 'T1'});
+      final p1 = await waitForSession(0);
+      final futFail = p1.callRaw('computer_use', {'title': 'Falla', 'task': 'Rompe'});
+      final c1 = await waitForSession(1);
+      c1.finish('', error: 'boom');
+      final failRes = await futFail;
+      expect(failRes.isError, isTrue);
+      expect(textOf(failRes), contains('failed'));
+      expect(textOf(failRes), contains('boom'));
+      expect(reports, isEmpty);
+
+      // 2. Stopping the child unblocks the parent with an error and passes the lock to the next queued worker.
+      await workers.call('start_worker', {'title': 'P2', 'task': 'T2'});
+      final p2 = await waitForSession(2);
+      final futStoppedChild = p1.callRaw('computer_use', {'title': 'C2', 'task': 'Stop child'});
+      await waitForSession(3); // worker id 4
+      final futQueued = p2.callRaw('computer_use', {'title': 'C3', 'task': 'Next'});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect((await workers.call('stop_worker', {'id': 4})).isError, isFalse);
+      final stoppedChildRes = await futStoppedChild;
+      expect(stoppedChildRes.isError, isTrue);
+      expect(textOf(stoppedChildRes), contains('was stopped'));
+      expect(reports, isEmpty);
+
+      final c3 = await waitForSession(4); // worker id 5, launched for p2
+      expect(c3.sent.single, 'Next');
+
+      // 3. Stopping a queued waiter cancels it so it never launches when the lock frees.
+      await workers.call('start_worker', {'title': 'P3', 'task': 'T3'}); // worker id 6
+      final p3 = await waitForSession(5);
+      final futCancelledWaiter = p3.callRaw('computer_use', {'title': 'C4', 'task': 'Skip me'});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect((await workers.call('stop_worker', {'id': 6})).isError, isFalse);
+      final cancelledRes = await futCancelledWaiter;
+      expect(cancelledRes.isError, isTrue);
+      expect(textOf(cancelledRes), contains('stopped'));
+
+      // 4. Stopping p2 while c3 is running stops both p2 and c3 and frees the lock.
+      expect((await workers.call('stop_worker', {'id': 3})).isError, isFalse);
+      final p2ChildRes = await futQueued;
+      expect(p2ChildRes.isError, isTrue);
+      expect(store.db.select('SELECT status FROM workers WHERE id = 3').single['status'], 'stopped');
+      expect(store.db.select('SELECT status FROM workers WHERE id = 5').single['status'], 'stopped');
+
+      final afterStop = await workers.call('computer_use', {'title': 'Libre', 'task': 'Ya libre'});
+      expect(afterStop.isError, isFalse, reason: afterStop.text);
+      final freeChild = await waitForSession(6);
+      freeChild.finish('Libre ok');
+      p1.finish('P1 fin');
+      await pumpEventQueue();
+    });
+
+    test('child provider fallback keeps the screen lock until the fallback session finishes', () async {
+      workers.computerChain = const [defaultComputerModel, claudeComputerModel];
+      await workers.call('start_worker', {'title': 'Padre', 'task': 'Usa pantalla'});
+      final parent = await waitForSession(0);
+
+      final fut = parent.callRaw('computer_use', {'title': 'Con fallback', 'task': 'Haz algo'});
+      final firstAttempt = await waitForSession(1);
+      expect(firstAttempt.provider, BrainProvider.antigravity);
+
+      firstAttempt.finish('', error: '429 quota', limit: const ProviderLimit(LimitReason.usage));
+      final fallbackAttempt = await waitForSession(2);
+      expect(fallbackAttempt.provider, BrainProvider.claude);
+      expect(fallbackAttempt.model, contains('sonnet'));
+
+      // Lock must still be held during fallback.
+      expect((await workers.call('computer_use', {'title': 'Choque', 'task': 'No'})).isError, isTrue);
+
+      fallbackAttempt.finish('Hecho desde fallback');
+      final res = await fut;
+      expect(res.isError, isFalse);
+      expect(textOf(res), contains('Hecho desde fallback'));
+      expect(reports, isEmpty);
+
+      // Lock is released once the fallback finishes.
+      final next = await workers.call('computer_use', {'title': 'Siguiente', 'task': 'Adelante'});
+      expect(next.isError, isFalse, reason: next.text);
+      (await waitForSession(3)).finish('Ok');
+      parent.finish('Padre listo');
+      await pumpEventQueue();
+    });
+
+    test('trust level gate blocks computer_use on webhook/low-level workers, and resuming child notifies brain',
+        () async {
+      expect(Assistant.workerAllowsComputer(thirdPartyTurn: false, turnLevel: 3), isTrue);
+      expect(Assistant.workerAllowsComputer(thirdPartyTurn: true, turnLevel: 3), isFalse);
+      expect(Assistant.workerAllowsComputer(thirdPartyTurn: false, turnLevel: 2), isFalse);
+
+      // Restricted worker (webhook or speaker below level 3) never sees computer_use, even after message_worker.
+      final restricted = await workers.call('start_worker', {
+        'title': 'Webhook',
+        'task': 'Solo leer',
+        Workers.allowComputerKey: false,
+      });
+      expect(restricted.isError, isFalse, reason: restricted.text);
+      final rw = await waitForSession(0);
+      expect(await rw.tools(), isNot(contains('computer_use')));
+      expect(rw.systemPrompt, isNot(contains('call computer_use')));
+      await expectLater(rw.call('computer_use', {'title': 'x', 'task': 'y'}), throwsA(isA<McpError>()));
+      expect(store.db.select('SELECT kind FROM workers WHERE id = 1').single['kind'], 'no_computer');
+
+      rw.finish('Leído');
+      await pumpEventQueue();
+      reports.clear();
+
+      await workers.call('message_worker', {'id': 1, 'text': 'Sigue', Workers.allowComputerKey: true});
+      final resumedRw = await waitForSession(1);
+      expect(await resumedRw.tools(), isNot(contains('computer_use')));
+      resumedRw.finish('Fin');
+      await pumpEventQueue();
+      reports.clear();
+
+      // A finished worker-launched computer_use resumed later by the brain notifies the brain normally.
+      await workers.call('start_worker', {'title': 'Normal', 'task': 'Usa pantalla'});
+      final parent = await waitForSession(2);
+      final fut = parent.callRaw('computer_use', {'title': 'Hijo', 'task': 'Paso 1'});
+      final child = await waitForSession(3);
+      child.finish('Paso 1 ok');
+      await fut;
+      expect(reports, isEmpty);
+
+      final resumedChild = await workers.call('message_worker', {'id': 3, 'text': 'Paso 2'});
+      expect(resumedChild.isError, isFalse, reason: resumedChild.text);
+      final child2 = await waitForSession(4);
+      expect(child2.systemPrompt, contains('computer-use agent'));
+      child2.finish('Paso 2 ok');
+      await pumpEventQueue();
+      expect(reports.single, contains('Paso 2 ok'));
+
+      parent.finish('Todo listo');
+      await pumpEventQueue();
     });
   });
 }

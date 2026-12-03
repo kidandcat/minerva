@@ -230,4 +230,31 @@ void main() {
       expect(text(await call(client, 'show', {})), 'ran show');
     });
   });
+
+  test('sends progress heartbeats for slow tools when the client asks for progress', () async {
+    final server = DisplayMcpServer(
+      tools: const [McpTool('slow', 'Slow tool.', {'type': 'object', 'properties': {}})],
+      handler: (_, _) async {
+        await Future<void>.delayed(const Duration(milliseconds: 95));
+        return const ToolResult('slow done');
+      },
+      progressHeartbeat: const Duration(milliseconds: 25),
+    );
+    await server.start();
+    addTearDown(server.stop);
+    final client = McpClient(const Implementation(name: 'test', version: '1'));
+    await client.connect(StreamableHttpClientTransport(Uri.parse(server.url)));
+    addTearDown(client.close);
+
+    final ticks = <num>[];
+    final res = await client.callTool(
+      CallToolRequest(name: 'slow', arguments: const {}),
+      options: RequestOptions(onprogress: (p) => ticks.add(p.progress)),
+    );
+    expect((res.content.first as TextContent).text, 'slow done');
+    expect(ticks.length, greaterThanOrEqualTo(2));
+    for (var i = 1; i < ticks.length; i++) {
+      expect(ticks[i], greaterThan(ticks[i - 1]));
+    }
+  });
 }
