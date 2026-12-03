@@ -269,6 +269,89 @@ void main() {
     });
   });
 
+  group('scrubber range, overlaps, and scale', () {
+    test('maxScrubLength is 0 when empty and tracks longest encoded form when populated', () async {
+      final empty = await Vault.open(dir);
+      expect(empty.maxScrubLength, 0);
+      expect(empty.scrubRange('hello world', 0, 11), 'hello world');
+      expect(empty.scrubRange('hello world', 6, 11), 'world');
+      expect(empty.scrubRange('hello world', 5, 5), '');
+      expect(empty.scrubRange('hello world', 8, 3), '');
+
+      final v = await github();
+      // Hex form is 2x UTF-8 length, which is the longest generated form.
+      expect(v.maxScrubLength, utf8.encode(_secret).length * 2);
+    });
+
+    test('scrubRange catches secrets straddling keepStart and keepEnd without leaking cuts', () async {
+      final v = await Vault.open(dir);
+      const secA = 'AlphaSecretToken12345';
+      const secB = 'BetaSecretToken67890';
+      await v.save('svc', '', const [
+        VaultField('a', secA),
+        VaultField('b', secB),
+      ]);
+      const phA = '{{' 'vault:svc.a}}';
+      const phB = '{{' 'vault:svc.b}}';
+
+      // secA straddles keepStart (= 10), secB straddles keepEnd.
+      final text = '01234${secA}middle_padding_${secB}tail';
+      const keepStart = 10; // inside secA
+      final keepEnd = text.indexOf(secB) + 8; // inside secB
+      final result = v.scrubRange(text, keepStart, keepEnd);
+      expect(result, '${phA}middle_padding_$phB');
+      expect(result, isNot(contains('Alpha')));
+      expect(result, isNot(contains('Beta')));
+      expect(result, isNot(contains('67890')));
+    });
+
+    test('scrubRange ignores secrets strictly outside the kept slice', () async {
+      final v = await github();
+      final text = 'BEFORE $_secret MIDDLE clean-text AFTER $_secret END';
+      final start = text.indexOf('MIDDLE');
+      final end = text.indexOf(' AFTER');
+      expect(v.scrubRange(text, start, end), 'MIDDLE clean-text');
+    });
+
+    test('overlapping, adjacent, and self-overlapping secrets resolve deterministically', () async {
+      final v = await Vault.open(dir);
+      await v.save('ov', '', const [
+        VaultField('long', 'abcdef123456'),
+        VaultField('short', 'def123'),
+        VaultField('right', '123456xyz'),
+        VaultField('rep', 'aaaa'),
+      ]);
+      const phLong = '{{' 'vault:ov.long}}';
+      const phRep = '{{' 'vault:ov.rep}}';
+      expect(v.scrub('abcdef123456xyz'), '${phLong}xyz');
+      expect(v.scrub('abcdef123456abcdef123456'), '$phLong$phLong');
+      expect(v.scrub('aaaaaa'), '${phRep}aa');
+    });
+
+    test('scrubs 5 MB across 40 credentials in well under a second', () async {
+      final v = await Vault.open(dir);
+      for (var i = 0; i < 40; i++) {
+        await v.save('cred$i', '', [VaultField('secret', 'SecretValue_${i}_AbCdEfGhIjKlMnOpQrStUvWxYz')]);
+      }
+      final chunk = 'normal log line without secrets 0123456789 abcdefghijklmnopqrstuvwxyz\n' * 64;
+      final body = StringBuffer();
+      for (var i = 0; i < 1200; i++) {
+        body.write(chunk);
+      }
+      body.write('LEAK=SecretValue_27_AbCdEfGhIjKlMnOpQrStUvWxYz\n');
+      final input = body.toString();
+      expect(input.length, greaterThan(5 * 1024 * 1024));
+
+      final sw = Stopwatch()..start();
+      final scrubbed = v.scrub(input);
+      sw.stop();
+
+      expect(scrubbed, endsWith('LEAK={{' 'vault:cred27.secret}}\n'));
+      expect(scrubbed, isNot(contains('SecretValue_27_AbCdEfGhIjKlMnOpQrStUvWxYz')));
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+  });
+
   group('tools', () {
     test('vault_list shows names and fields, never values', () async {
       final v = await github();

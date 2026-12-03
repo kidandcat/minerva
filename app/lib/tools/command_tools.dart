@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import '../mcp/display_mcp_server.dart';
 import '../vault/vault.dart';
@@ -25,6 +27,10 @@ class CommandTools extends ToolProvider {
   final List<String> protect;
 
   static const _maxOutput = 12000;
+  static const _headOutput = _maxOutput * 2 ~/ 3;
+  static const _tailOutput = _maxOutput - _headOutput;
+  static const _minScrubMargin = 512;
+  static const _maxExactLineCountBytes = 2 << 20;
 
   @override
   final List<McpTool> tools = const [
@@ -167,23 +173,78 @@ class CommandTools extends ToolProvider {
     final shell = Platform.environment['SHELL'] ?? '/bin/zsh';
     final p = await Process.start(shell, ['-lc', script], workingDirectory: cwd, environment: env);
     unawaited(p.stdin.close());
-    final out = StringBuffer();
-    final done = Future.wait([
-      p.stdout.transform(utf8.decoder).forEach(out.write),
-      p.stderr.transform(utf8.decoder).forEach(out.write),
-    ]);
-    int code;
-    try {
-      code = await p.exitCode.timeout(timeout);
-      await done.timeout(const Duration(seconds: 2), onTimeout: () => []);
-    } on TimeoutException {
-      p.kill(ProcessSignal.sigkill);
-      return ToolResult('timeout after ${timeout.inSeconds}s; output so far:\n${_truncate(_scrub(out.toString()))}',
-          isError: true);
+    final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
+    final out = CommandOutputBuffer(headLimit: _headOutput, tailLimit: _tailOutput, margin: margin);
+    final stdoutDone = Completer<void>();
+    final stderrDone = Completer<void>();
+    void finish(Completer<void> c) {
+      if (!c.isCompleted) c.complete();
     }
-    // Scrubbed before truncating, so a cut can't leave part of a secret.
-    final text = _truncate(_scrub(out.toString()));
-    return ToolResult('exit $code\n$text', isError: code != 0);
+
+    final stdoutSub = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(
+          out.add,
+          onError: (_) => finish(stdoutDone),
+          onDone: () => finish(stdoutDone),
+        );
+    final stderrSub = p.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
+          out.add,
+          onError: (_) => finish(stderrDone),
+          onDone: () => finish(stderrDone),
+        );
+    try {
+      final code = await p.exitCode.timeout(timeout);
+      await Future.wait([stdoutDone.future, stderrDone.future])
+          .timeout(const Duration(seconds: 2), onTimeout: () => const []);
+      return ToolResult('exit $code\n${out.finish(vault)}', isError: code != 0);
+    } on TimeoutException {
+      await _killTree(p);
+      await stdoutSub.cancel();
+      await stderrSub.cancel();
+      return ToolResult('timeout after ${timeout.inSeconds}s; output so far:\n${out.finish(vault)}',
+          isError: true);
+    } finally {
+      await stdoutSub.cancel();
+      await stderrSub.cancel();
+    }
+  }
+
+  static Future<void> _killTree(Process p) async {
+    final root = p.pid;
+    try {
+      final r = await Process.run('/bin/ps', ['-eo', 'pid=,ppid=']).timeout(const Duration(seconds: 2));
+      if (r.exitCode == 0) {
+        final children = <int, List<int>>{};
+        for (final line in '${r.stdout}'.split('\n')) {
+          final parts = line.trim().split(RegExp(r'\s+'));
+          if (parts.length != 2) continue;
+          final pid = int.tryParse(parts[0]);
+          final ppid = int.tryParse(parts[1]);
+          if (pid != null && ppid != null) {
+            (children[ppid] ??= []).add(pid);
+          }
+        }
+        final order = <int>[];
+        final stack = <int>[root];
+        final seen = <int>{root};
+        while (stack.isNotEmpty) {
+          final cur = stack.removeLast();
+          for (final child in children[cur] ?? const <int>[]) {
+            if (seen.add(child)) {
+              order.add(child);
+              stack.add(child);
+            }
+          }
+        }
+        for (final pid in order.reversed) {
+          try {
+            Process.killPid(pid, ProcessSignal.sigkill);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    try {
+      p.kill(ProcessSignal.sigkill);
+    } catch (_) {}
   }
 
   Future<ToolResult> _read(Map<String, dynamic> args) async {
@@ -192,13 +253,36 @@ class CommandTools extends ToolProvider {
     if (refused != null) return ToolResult.error(refused);
     if (!f.existsSync()) return ToolResult.error('error: not found: ${f.path}');
     if (_images.contains(f.path.split('.').last.toLowerCase())) return _readImage(f);
-    final lines = await f.openRead().transform(utf8.decoder).transform(const LineSplitter()).toList();
-    final offset = ((args['offset'] as num?)?.toInt() ?? 0).clamp(0, lines.length);
+    final offset = max(0, (args['offset'] as num?)?.toInt() ?? 0);
     final limit = ((args['limit'] as num?)?.toInt() ?? 400).clamp(1, 2000);
-    final end = (offset + limit).clamp(0, lines.length);
-    final body = lines.sublist(offset, end).join('\n');
-    final more = end < lines.length ? '\n[… ${lines.length - end} more lines; use offset]' : '';
-    return ToolResult('${_truncate(body)}$more');
+    final end = offset + limit;
+    final countExact = await f.length() <= _maxExactLineCountBytes;
+    final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
+    final out = CommandOutputBuffer(headLimit: _headOutput, tailLimit: _tailOutput, margin: margin);
+    var lineIndex = 0;
+    var selectedCount = 0;
+    var hasMore = false;
+    final stream = f.openRead().transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter());
+    await for (final line in stream) {
+      if (lineIndex >= offset && lineIndex < end) {
+        if (selectedCount > 0) out.add('\n');
+        out.add(line);
+        selectedCount++;
+      } else if (lineIndex >= end) {
+        hasMore = true;
+        if (!countExact) break;
+      }
+      lineIndex++;
+    }
+    final String more;
+    if (!hasMore) {
+      more = '';
+    } else if (countExact) {
+      more = '\n[… ${lineIndex - end} more lines; use offset]';
+    } else {
+      more = '\n[… more lines; use offset]';
+    }
+    return ToolResult('${out.finish(vault)}$more');
   }
 
   static const _images = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'tif', 'tiff', 'bmp'};
@@ -259,12 +343,106 @@ class CommandTools extends ToolProvider {
     return ToolResult(b.toString());
   }
 
-  String _scrub(String s) => vault?.scrub(s) ?? s;
+  /// Cuts [s] to at most [maxOutput] characters, keeping [head] at the start and the rest at the end.
+  static String truncate(String s, {int maxOutput = _maxOutput, int? head}) {
+    if (s.length <= maxOutput) return s;
+    final h = (head ?? (maxOutput * 2 ~/ 3)).clamp(0, maxOutput);
+    final t = maxOutput - h;
+    return '${s.substring(0, h)}\n[… ${s.length - maxOutput} chars cut …]\n${s.substring(s.length - t)}';
+  }
+}
 
-  static String _truncate(String s) {
-    if (s.length <= _maxOutput) return s;
-    const head = _maxOutput * 2 ~/ 3;
-    const tail = _maxOutput - head;
-    return '${s.substring(0, head)}\n[… ${s.length - _maxOutput} chars cut …]\n${s.substring(s.length - tail)}';
+/// Bounded accumulator of stdout/stderr or file text keeping only head + tail plus overlap
+/// [margin] so [Vault.scrubRange] still catches secrets straddling either cut boundary.
+class CommandOutputBuffer {
+  CommandOutputBuffer({
+    required this.headLimit,
+    required this.tailLimit,
+    this.margin = 0,
+  })  : assert(headLimit >= 0),
+        assert(tailLimit >= 0),
+        assert(margin >= 0),
+        _headCap = headLimit + margin,
+        _tailCap = tailLimit + margin;
+
+  final int headLimit;
+  final int tailLimit;
+  final int margin;
+  final int _headCap;
+  final int _tailCap;
+
+  final _head = StringBuffer();
+  int _headLen = 0;
+  final _tail = Queue<String>();
+  int _tailLen = 0;
+  int _total = 0;
+
+  /// Total number of characters passed to [add].
+  int get totalChars => _total;
+
+  /// Appends [chunk], discarding middle characters once head and tail buffers are full.
+  void add(String chunk) {
+    if (chunk.isEmpty) return;
+    _total += chunk.length;
+
+    if (_headLen < _headCap) {
+      final take = (_headCap - _headLen).clamp(0, chunk.length);
+      _head.write(take == chunk.length ? chunk : chunk.substring(0, take));
+      _headLen += take;
+    }
+
+    if (_tailCap == 0) return;
+    if (chunk.length >= _tailCap) {
+      _tail.clear();
+      _tail.addLast(chunk.substring(chunk.length - _tailCap));
+      _tailLen = _tailCap;
+    } else {
+      _tail.addLast(chunk);
+      _tailLen += chunk.length;
+      while (_tail.length > 1 && _tailLen - _tail.first.length >= _tailCap) {
+        _tailLen -= _tail.removeFirst().length;
+      }
+    }
+  }
+
+  String _tailString() {
+    if (_tail.isEmpty) return '';
+    if (_tail.length == 1) {
+      final s = _tail.first;
+      return s.length <= _tailCap ? s : s.substring(s.length - _tailCap);
+    }
+    final b = StringBuffer();
+    for (final s in _tail) {
+      b.write(s);
+    }
+    final joined = b.toString();
+    return joined.length <= _tailCap ? joined : joined.substring(joined.length - _tailCap);
+  }
+
+  /// Scrubs with [vault] (without retaining discarded middle output) and truncates to
+  /// `headLimit + tailLimit`.
+  String finish(Vault? vault) {
+    final maxOut = headLimit + tailLimit;
+    if (_total <= _headCap + _tailCap) {
+      final String full;
+      if (_total <= _headCap) {
+        full = _head.toString();
+      } else {
+        final tailRaw = _tailString();
+        final overlap = _headLen + tailRaw.length - _total;
+        full = '${_head.toString()}${tailRaw.substring(overlap)}';
+      }
+      final scrubbed = vault?.scrub(full) ?? full;
+      return CommandTools.truncate(scrubbed, maxOutput: maxOut, head: headLimit);
+    }
+    final headRaw = _head.toString();
+    final tailRaw = _tailString();
+    final headText = vault != null
+        ? vault.scrubRange(headRaw, 0, headLimit)
+        : (headLimit >= headRaw.length ? headRaw : headRaw.substring(0, headLimit));
+    final tailStart = tailLimit >= tailRaw.length ? 0 : tailRaw.length - tailLimit;
+    final tailText = vault != null ? vault.scrubRange(tailRaw, tailStart, tailRaw.length) : tailRaw.substring(tailStart);
+    final cut = _total - maxOut;
+    return '$headText\n[… $cut chars cut …]\n$tailText';
   }
 }

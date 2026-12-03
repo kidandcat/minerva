@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -121,6 +122,7 @@ class Vault extends ChangeNotifier {
 
   /// (text to find, placeholder), longest first.
   List<(String, String)> _scrubs = const [];
+  _Scrubber _scrubber = _Scrubber.empty;
 
   Future<void> _writes = Future.value();
 
@@ -526,20 +528,222 @@ class Vault extends ChangeNotifier {
       out.putIfAbsent(s, () => ph);
     }
     _scrubs = out.entries.map((e) => (e.key, e.value)).toList()..sort((a, b) => b.$1.length.compareTo(a.$1.length));
+    _scrubber = _Scrubber.build(_scrubs);
   }
 
+  /// Length of the longest tracked secret form (0 when none are registered).
+  int get maxScrubLength => _scrubber.maxLength;
+
   /// [text] with every stored secret value replaced by its placeholder.
-  String scrub(String text) {
-    for (final (s, ph) in _scrubs) {
-      if (text.contains(s)) text = text.replaceAll(s, ph);
-    }
-    return text;
-  }
+  String scrub(String text) => _scrubber.scrubRange(text, 0, text.length);
+
+  /// Scrubs [text] across the full string so matches straddling [start] or [end] are detected,
+  /// returning only the scrubbed slice covering `[start, end)`.
+  String scrubRange(String text, int start, int end) => _scrubber.scrubRange(text, start, end);
 
   /// [r] with its text scrubbed (images cannot be).
   ToolResult scrubResult(ToolResult r) {
     final text = scrub(r.text);
     if (identical(text, r.text) || text == r.text) return r;
     return ToolResult(text, png: r.png, jpeg: r.jpeg, isError: r.isError);
+  }
+}
+
+/// Single-pass Aho-Corasick multi-pattern scrubber over UTF-16 code units.
+class _Scrubber {
+  _Scrubber._(this._empty, this.maxLength);
+
+  static final _Scrubber empty = _Scrubber.build(const []);
+
+  final bool _empty;
+  final int maxLength;
+  final Int32List _rootAscii = Int32List(128);
+  Map<int, int>? _rootOther;
+  final List<int> _singleChar = [-1];
+  final List<int> _singleNext = [0];
+  final List<Map<int, int>?> _multi = [null];
+  final List<int> _fail = [0];
+  final List<int> _dict = [0];
+  final List<int> _outLen = [0];
+  final List<String?> _outPh = [null];
+
+  factory _Scrubber.build(List<(String, String)> patterns) {
+    var nonEmpty = false;
+    var maxLen = 0;
+    for (final (pat, _) in patterns) {
+      if (pat.isNotEmpty) {
+        nonEmpty = true;
+        if (pat.length > maxLen) maxLen = pat.length;
+      }
+    }
+    final s = _Scrubber._(!nonEmpty, maxLen);
+    if (!nonEmpty) return s;
+
+    for (final (pat, ph) in patterns) {
+      if (pat.isEmpty) continue;
+      var u = s._addRootChild(pat.codeUnitAt(0));
+      for (var i = 1; i < pat.length; i++) {
+        u = s._addChild(u, pat.codeUnitAt(i));
+      }
+      if (s._outLen[u] == 0) {
+        s._outLen[u] = pat.length;
+        s._outPh[u] = ph;
+      }
+    }
+
+    final q = Queue<int>();
+    for (var cu = 0; cu < 128; cu++) {
+      final v = s._rootAscii[cu];
+      if (v != 0) {
+        s._fail[v] = 0;
+        s._dict[v] = 0;
+        q.add(v);
+      }
+    }
+    final other = s._rootOther;
+    if (other != null) {
+      for (final v in other.values) {
+        s._fail[v] = 0;
+        s._dict[v] = 0;
+        q.add(v);
+      }
+    }
+    while (q.isNotEmpty) {
+      final u = q.removeFirst();
+      s._forEachChild(u, (cu, v) {
+        var f = s._fail[u];
+        while (f != 0 && s._goto(f, cu) == 0) {
+          f = s._fail[f];
+        }
+        final failState = s._goto(f, cu);
+        s._fail[v] = failState;
+        s._dict[v] = s._outLen[failState] > 0 ? failState : s._dict[failState];
+        q.add(v);
+      });
+    }
+    return s;
+  }
+
+  int _newNode() {
+    final id = _singleChar.length;
+    _singleChar.add(-1);
+    _singleNext.add(0);
+    _multi.add(null);
+    _fail.add(0);
+    _dict.add(0);
+    _outLen.add(0);
+    _outPh.add(null);
+    return id;
+  }
+
+  int _addRootChild(int cu) {
+    if (cu < 128) {
+      final next = _rootAscii[cu];
+      if (next != 0) return next;
+      final created = _newNode();
+      _rootAscii[cu] = created;
+      return created;
+    }
+    final other = _rootOther ??= <int, int>{};
+    return other.putIfAbsent(cu, _newNode);
+  }
+
+  int _addChild(int u, int cu) {
+    final sc = _singleChar[u];
+    if (sc == -1) {
+      final created = _newNode();
+      _singleChar[u] = cu;
+      _singleNext[u] = created;
+      return created;
+    }
+    if (sc >= 0) {
+      if (sc == cu) return _singleNext[u];
+      final created = _newNode();
+      _multi[u] = <int, int>{sc: _singleNext[u], cu: created};
+      _singleChar[u] = -2;
+      return created;
+    }
+    return _multi[u]!.putIfAbsent(cu, _newNode);
+  }
+
+  int _goto(int u, int cu) {
+    if (u == 0) return cu < 128 ? _rootAscii[cu] : (_rootOther?[cu] ?? 0);
+    final sc = _singleChar[u];
+    if (sc == -1) return 0;
+    if (sc >= 0) return sc == cu ? _singleNext[u] : 0;
+    return _multi[u]![cu] ?? 0;
+  }
+
+  void _forEachChild(int u, void Function(int cu, int v) fn) {
+    final sc = _singleChar[u];
+    if (sc == -1) return;
+    if (sc >= 0) {
+      fn(sc, _singleNext[u]);
+      return;
+    }
+    _multi[u]!.forEach(fn);
+  }
+
+  String scrubRange(String text, int keepStart, int keepEnd) {
+    final n = text.length;
+    final startClamp = keepStart < 0 ? 0 : (keepStart > n ? n : keepStart);
+    final endClamp = keepEnd < 0 ? 0 : (keepEnd > n ? n : keepEnd);
+    if (startClamp >= endClamp) return '';
+    if (_empty) {
+      return (startClamp == 0 && endClamp == n) ? text : text.substring(startClamp, endClamp);
+    }
+
+    var state = 0;
+    List<(int, int, String)>? matches;
+    for (var i = 0; i < n; i++) {
+      final cu = text.codeUnitAt(i);
+      while (state != 0 && _goto(state, cu) == 0) {
+        state = _fail[state];
+      }
+      state = _goto(state, cu);
+      if (_outLen[state] > 0) {
+        (matches ??= []).add((i + 1 - _outLen[state], i + 1, _outPh[state]!));
+      }
+      var d = _dict[state];
+      while (d != 0) {
+        (matches ??= []).add((i + 1 - _outLen[d], i + 1, _outPh[d]!));
+        d = _dict[d];
+      }
+    }
+
+    if (matches == null) {
+      return (startClamp == 0 && endClamp == n) ? text : text.substring(startClamp, endClamp);
+    }
+
+    final List<(int, int, String)> chosen;
+    if (matches.length == 1) {
+      chosen = matches;
+    } else {
+      matches.sort((a, b) {
+        final lenCmp = (b.$2 - b.$1).compareTo(a.$2 - a.$1);
+        return lenCmp != 0 ? lenCmp : a.$1.compareTo(b.$1);
+      });
+      final accepted = SplayTreeMap<int, (int, String)>();
+      for (final (start, end, ph) in matches) {
+        final prev = accepted.lastKeyBefore(end);
+        if (prev != null && accepted[prev]!.$1 > start) continue;
+        accepted[start] = (end, ph);
+      }
+      chosen = [
+        for (final e in accepted.entries) (e.key, e.value.$1, e.value.$2),
+      ];
+    }
+
+    final b = StringBuffer();
+    var cursor = startClamp;
+    for (final (start, end, ph) in chosen) {
+      if (end <= startClamp) continue;
+      if (start >= endClamp) break;
+      if (start > cursor) b.write(text.substring(cursor, start));
+      b.write(ph);
+      cursor = end;
+    }
+    if (cursor < endClamp) b.write(text.substring(cursor, endClamp));
+    return b.toString();
   }
 }

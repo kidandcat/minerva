@@ -498,8 +498,8 @@ brain's built-ins), so any MCP-capable brain gets the same capabilities.
 
 | Tool | Purpose |
 |---|---|
-| `run_command` | zsh login shell, cwd = home, timeout, output truncated to ~12k chars. |
-| `read_file`, `write_file`, `list_dir` | Text files and directories. |
+| `run_command` | zsh login shell, cwd = home, timeout (kills the descendant process tree), bounded head+tail capture with scrub-margin overlap (~12k chars) and malformed-UTF-8 tolerance. |
+| `read_file`, `write_file`, `list_dir` | Text files (`read_file` streams lines, stops early past 2 MB, and bounds long lines like `run_command`) and directories. |
 | `screen` | Screenshot of the main display or one window (ScreenCaptureKit): JPEG (quality 0.8), longest side ≤ 1024 px (see "Image sizes" below). `wait` (seconds, ≤ 30) waits first, for a page or app that is still loading. |
 | `ui_tree` | Compact accessibility tree of the front window (or app `pid`): only what is visible, `[n]` targets for `click`/`type_text` (see "ui_tree is back" below); `region` `[x0, y0, x1, y1]` in pixels of the last `screen` reads one part. |
 | `zoom` | `region` `[x0, y0, x1, y1]` in pixels of the last `screen`, captured again at higher resolution (see "Screenshots only" below). Only to look: x,y stay pixels of the last `screen`. |
@@ -966,10 +966,13 @@ log in, call APIs or fill passwords **without ever seeing a value** (`app/lib/va
   reference (`"${MINERVA_VAULT_1}"`, adapted to the quoting around it) and the value passed in the
   child's environment, so it is not in the command line (`ps`) or a shell history. An unknown
   placeholder is a tool error naming it. Workers get `vault_list` and the same substitution.
-- **Redaction**: every result of Minerva's tools (brain and workers) is scrubbed: each stored secret
-  value of 4+ characters (also JSON-escaped and URL-encoded) becomes its placeholder. Values of deleted
-  credentials stay in the scrub list until restart. `type_text` does not report the typed length.
-  `snapshot` draws secret fields obscured even if the user revealed them.
+- **Redaction**: every result of Minerva's tools (brain and workers) is scrubbed in a single
+  Aho-Corasick pass (`Vault.scrub` / `scrubRange`): each stored secret value of 4+ characters (also
+  JSON-escaped, URL-encoded, reversed, hex, base64/base64url, and environment secrets) becomes its
+  placeholder, and bounded `CommandOutputBuffer` margins catch secrets straddling cut boundaries
+  without buffering discarded output. Values of deleted credentials stay in the scrub list until
+  restart. `type_text` does not report the typed length. `snapshot` draws secret fields obscured
+  even if the user revealed them.
 - **Threat model**: it keeps values out of what goes to Anthropic (prompts, tool results), the
   conversation history (`minerva.db`), the logs and the display readback. It is not protection against
   someone with the user's account: the key file sits next to the data, protected only by file
