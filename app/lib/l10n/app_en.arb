@@ -734,9 +734,14 @@
   "@confirmIdentityReason": {
     "description": "Touch ID dialog on the Mac, read after \"Minerva is trying to\"."
   },
-  "confirmIdentityPrompt": "Minerva isn't sure it was your voice.",
+  "confirmIdentityPrompt": "{name} isn't sure it was your voice.",
   "@confirmIdentityPrompt": {
-    "description": "Subtitle of the phone's fingerprint prompt and of the PIN pad."
+    "description": "Subtitle of the phone's fingerprint prompt and of the PIN pad.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "confirmUsePin": "Use PIN",
   "@confirmUsePin": {
@@ -831,5 +836,82 @@
   "pairDenied": "The computer refused the pairing.",
   "@pairDenied": {
     "description": "Phone: the user refused the phone on the computer."
+  },
+  "wakeSettingsTitle": "Name & wake word",
+  "@wakeSettingsTitle": {
+    "description": "Settings dialog title and status bar tooltip for assistant name and wake word."
+  },
+  "assistantNameLabel": "Assistant name / wake word",
+  "@assistantNameLabel": {
+    "description": "Text field label for the assistant's name and primary wake word."
+  },
+  "assistantNameHelp": "Used to wake the assistant, in its prompt and window title.",
+  "@assistantNameHelp": {
+    "description": "Helper text below the assistant name field."
+  },
+  "wakeModeLabel": "When to require the wake word",
+  "@wakeModeLabel": {
+    "description": "Section label for selecting wake word requirement mode."
+  },
+  "wakeModeAuto": "Auto",
+  "@wakeModeAuto": {
+    "description": "Wake mode option: turns on automatically when another voice is heard."
+  },
+  "wakeModeAlways": "Always",
+  "@wakeModeAlways": {
+    "description": "Wake mode option: always require wake word."
+  },
+  "wakeModeOff": "Off",
+  "@wakeModeOff": {
+    "description": "Wake mode option: never require wake word."
+  },
+  "wakeModeAutoHelp": "Turns on automatically when another voice is heard.",
+  "@wakeModeAutoHelp": {
+    "description": "Explanation for Auto wake mode."
+  },
+  "wakeModeAlwaysHelp": "Always required — ideal when two assistants share a room.",
+  "@wakeModeAlwaysHelp": {
+    "description": "Explanation for Always wake mode."
+  },
+  "wakeModeOffHelp": "Never required; listens directly.",
+  "@wakeModeOffHelp": {
+    "description": "Explanation for Off wake mode."
+  },
+  "wakeAliasesLabel": "Allowed aliases / variants",
+  "@wakeAliasesLabel": {
+    "description": "Header for the editable list of wake word aliases and misrecognitions."
+  },
+  "wakeAliasesHelp": "Misrecognitions or synonyms that also trigger the wake word and boost local speech recognition. Separate several with commas.",
+  "@wakeAliasesHelp": {
+    "description": "Explanation under wake aliases header."
+  },
+  "wakeAliasesHint": "e.g. Atena, Athena, Tenea",
+  "@wakeAliasesHint": {
+    "description": "Hint text inside the alias input field."
+  },
+  "wakeAliasesAdd": "Add",
+  "@wakeAliasesAdd": {
+    "description": "Button to add the entered alias or comma-separated aliases."
+  },
+  "wakeAliasesReset": "Restore defaults",
+  "@wakeAliasesReset": {
+    "description": "Button to restore Minerva's default wake word aliases."
+  },
+  "wakeAliasesEmpty": "No aliases yet — only the main name (and close spellings) will match.",
+  "@wakeAliasesEmpty": {
+    "description": "Empty state shown when no aliases are configured."
+  },
+  "wakeRecentHeard": "Recently heard — tap to add",
+  "@wakeRecentHeard": {
+    "description": "Header above recent short STT transcripts that can be tapped to add as aliases."
+  },
+  "wakeAliasCount": "{count, plural, =0{no aliases} =1{1 alias} other{{count} aliases}}",
+  "@wakeAliasCount": {
+    "description": "Summary count of configured wake word aliases.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

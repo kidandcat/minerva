@@ -628,8 +628,9 @@ class AppLocalizationsEs extends AppLocalizations {
       'confirmar que eres tú antes de hacer lo que has dicho';
 
   @override
-  String get confirmIdentityPrompt =>
-      'Minerva no está segura de que fuera tu voz.';
+  String confirmIdentityPrompt(String name) {
+    return '$name no puede confirmar que fuera tu voz.';
+  }
 
   @override
   String get confirmUsePin => 'Usar PIN';
@@ -699,4 +700,72 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get pairDenied => 'El ordenador ha rechazado el emparejamiento.';
+
+  @override
+  String get wakeSettingsTitle => 'Nombre y palabra de activación';
+
+  @override
+  String get assistantNameLabel => 'Nombre / palabra de activación';
+
+  @override
+  String get assistantNameHelp =>
+      'Se usa para activar al asistente, en su prompt y en el título.';
+
+  @override
+  String get wakeModeLabel => 'Cuándo exigir la palabra de activación';
+
+  @override
+  String get wakeModeAuto => 'Auto';
+
+  @override
+  String get wakeModeAlways => 'Siempre';
+
+  @override
+  String get wakeModeOff => 'Nunca';
+
+  @override
+  String get wakeModeAutoHelp =>
+      'Se activa automáticamente cuando se oyen otras voces.';
+
+  @override
+  String get wakeModeAlwaysHelp =>
+      'Siempre obligatoria: ideal con dos asistentes en la misma habitación.';
+
+  @override
+  String get wakeModeOffHelp => 'Nunca se exige; escucha directamente.';
+
+  @override
+  String get wakeAliasesLabel => 'Alias y variantes permitidas';
+
+  @override
+  String get wakeAliasesHelp =>
+      'Variantes o sinónimos que también activan al asistente y refuerzan el STT local. Separa varios con comas.';
+
+  @override
+  String get wakeAliasesHint => 'ej. Atena, Athena, Tenea';
+
+  @override
+  String get wakeAliasesAdd => 'Añadir';
+
+  @override
+  String get wakeAliasesReset => 'Restaurar';
+
+  @override
+  String get wakeAliasesEmpty =>
+      'Sin alias todavía: solo coincidirá el nombre principal (y variantes cercanas).';
+
+  @override
+  String get wakeRecentHeard => 'Escuchado recientemente — pulsa para añadir';
+
+  @override
+  String wakeAliasCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count alias',
+      one: '1 alias',
+      zero: 'sin alias',
+    );
+    return '$_temp0';
+  }
 }

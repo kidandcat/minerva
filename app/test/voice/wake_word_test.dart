@@ -262,4 +262,93 @@ void main() {
       expect(WakeWord.interrupts(wakeActive: true, busy: false, speaking: false), isFalse);
     });
   });
+
+  group('configurable name and aliases', () {
+    final t0 = DateTime(2026, 12, 3, 10);
+
+    test('matches custom names alone and before orders, and ignores Minerva', () {
+      for (final (name, said, expected) in [
+        ('Atenea', 'Atenea, ¿qué hora es?', '¿qué hora es?'),
+        ('Atenea', 'Oye Atenea, pon música', 'pon música'),
+        ('Atenea', 'Atenea.', ''),
+        ('Jarvis', 'Hey Jarvis, check the logs', 'check the logs'),
+        ('Jarvis', 'Jarvi, check the logs', 'check the logs'),
+        ('Nova', 'Nova, dime', 'dime'),
+        ('Nova', 'Noba, dime', 'dime'),
+        ('Nova', 'Oye Nova, dime', 'dime'),
+        ('Hey Work', 'Hey Work, open mail', 'open mail'),
+        ('Hey Work', 'Hey Work!', ''),
+      ]) {
+        expect(WakeWord.strip(said, name: name), expected, reason: '$name <- $said');
+      }
+
+      for (final said in [
+        'Minerva, ¿qué hora es?',
+        'Mi nerva, apaga la luz',
+        'Meneer vaan.',
+        'Mine.',
+        'Ateneas hay muchas',
+      ]) {
+        expect(WakeWord.strip(said, name: 'Atenea'), isNull, reason: said);
+      }
+    });
+
+    test('short custom names reject 1-edit false positives', () {
+      expect(WakeWord.strip('Nota esto', name: 'Nova'), isNull);
+      expect(WakeWord.strip('No va bien', name: 'Nova'), isNull);
+    });
+
+    test('matches configured single-word and multi-word aliases', () {
+      const aliases = ['Atena', 'Athena', 'Tenea', 'A tener', 'Mi jefa'];
+      expect(WakeWord.strip('Atena, dime la hora', name: 'Atenea', aliases: aliases), 'dime la hora');
+      expect(WakeWord.strip('Oye Athena!', name: 'Atenea', aliases: aliases), '');
+      expect(WakeWord.strip('Tenea pon música', name: 'Atenea', aliases: aliases), 'pon música');
+      expect(WakeWord.strip('A tener, apunta esto', name: 'Atenea', aliases: aliases), 'apunta esto');
+      expect(WakeWord.strip('Vale, mi jefa, llama a Ana', name: 'Atenea', aliases: aliases), 'llama a Ana');
+      expect(WakeWord.strip('Atená.', name: 'Atenea', aliases: aliases), '');
+    });
+
+    test('customizing Minerva aliases overrides defaults cleanly', () {
+      final withoutMinero = WakeWord.defaultMinervaAliases.where((a) => a != 'Minero').toList();
+      expect(WakeWord.strip('Minero, ¿qué hora es?', name: 'Minerva', aliases: withoutMinero), isNull);
+      expect(WakeWord.strip('Menerva, ¿qué hora es?', name: 'Minerva', aliases: withoutMinero), '¿qué hora es?');
+
+      // Empty alias list disables _heardAlone while keeping exact/1-edit Minerva matching.
+      expect(WakeWord.strip('Mine.', name: 'Minerva', aliases: const []), isNull);
+      expect(WakeWord.strip('Minerva, hola', name: 'Minerva', aliases: const []), 'hola');
+    });
+
+    test('configure updates live take() matching and resets pending arming', () {
+      final w = WakeWord(name: 'Atenea', aliases: ['Atena']);
+      expect(w.take('Atenea', t0), '');
+      expect(w.take('pon música', t0.add(const Duration(seconds: 2))), 'pon música');
+      expect(w.take('Minerva, pon música', t0.add(const Duration(seconds: 3))), isNull);
+
+      // Pending arming resets when reconfigured.
+      expect(w.take('Atena', t0.add(const Duration(seconds: 4))), '');
+      w.configure(name: 'Jarvis', aliases: ['Yarvis']);
+      expect(w.take('pon música', t0.add(const Duration(seconds: 5))), isNull);
+      expect(w.take('Yarvis, abre el correo', t0.add(const Duration(seconds: 6))), 'abre el correo');
+    });
+
+    test('normalization and parsing helpers handle edge cases', () {
+      expect(WakeWord.normalizeName(null), 'Minerva');
+      expect(WakeWord.normalizeName('   ...   '), 'Minerva');
+      expect(WakeWord.normalizeName('  Atenea   Pro  '), 'Atenea Pro');
+      expect(WakeWord.isDefaultName('minerva'), isTrue);
+      expect(WakeWord.isDefaultName('Mínerva'), isTrue);
+      expect(WakeWord.isDefaultName('Atenea'), isFalse);
+      expect(WakeWord.defaultAliasesFor('Minerva'), WakeWord.defaultMinervaAliases);
+      expect(WakeWord.defaultAliasesFor('Atenea'), isEmpty);
+
+      expect(
+        WakeWord.parseAliases(' Atena, Athena ; Tenea\n  Mi jefa , , ... '),
+        ['Atena', 'Athena', 'Tenea', 'Mi jefa'],
+      );
+      expect(
+        WakeWord.normalizeAliases(['Atenea', 'Atena', 'aténa', 'Athena', '  athena  '], excludeName: 'Atenea'),
+        ['Atena', 'Athena'],
+      );
+    });
+  });
 }

@@ -348,8 +348,8 @@ i.e. we would have to ship espeak-ng (GPL-3.0) ourselves. Supertonic does not ne
 | Piece | Choice | Size | License | Measured on M1 Pro (CPU, 4 threads) |
 |---|---|---|---|---|
 | VAD | Silero VAD v5 | 2 MB | MIT | 0.15–0.3 ms per 32 ms frame |
-| STT | NeMo Parakeet TDT 0.6B **v3** int8 (25 EU languages) | 464 MB | CC-BY-4.0 | 165–225 ms per 2.4–3.1 s utterance; `modified_beam_search` + pre-tokenized `"Minerva"` hotword (`Listener.encodeHotwords`) |
-| STT (`es` specialist) | NeMo FastConformer transducer es int8 | 102 MB | CC-BY-4.0 | 30–70 ms; downloaded on demand when language is `es`, handles short utterances (≤ 2.2 s) and cross-language fallback with `"Minerva"` hotword |
+| STT | NeMo Parakeet TDT 0.6B **v3** int8 (25 EU languages) | 464 MB | CC-BY-4.0 | 165–225 ms per 2.4–3.1 s utterance; `modified_beam_search` + pre-tokenized configurable wake word & alias hotwords (`Listener.hotwordsFor`, `Listener.setHotwords`) |
+| STT (`es` specialist) | NeMo FastConformer transducer es int8 | 102 MB | CC-BY-4.0 | 30–70 ms; downloaded on demand when language is `es`, handles short utterances (≤ 2.2 s) and cross-language fallback with the same configurable wake word & alias hotwords |
 | STT alt | Kroko streaming zipformer es | 118 MB | see model card | streaming, but cut the last words in our test |
 | TTS (default) | **Supertonic 3** int8 (31 languages incl. es) | 122 MB | code MIT, weights OpenRAIL-M | short sentence ~0.4–0.5 s, RTF ~0.17–0.2; no phonemizer |
 | TTS alt | Piper es_ES (miro-high, davefx) | 64 MB | per voice (miro: CC0) | short sentence ~75 ms, RTF ~0.04; **needs espeak-ng** |
@@ -817,14 +817,14 @@ works on the desktop; it uses the phone when the user asks for something there.
   kind (1 mic, phone→desktop; 2 voice, desktop→phone) then PCM16LE. JSON messages:
   - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,wake}`, `stop`, `reset`,
     `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo; `phone_*` act on the phone), `partial{name,json}`, `cancel_partial`,
-    `settings{brain,workers,catalog,fast_unavailable,language}` (whenever they change);
+    `settings{brain,workers,computer,brain_fallbacks,worker_fallbacks,computer_fallbacks,active_brain,limits,catalogs,catalog,unavailable,fast_unavailable,language,assistant_name,wake_aliases,wake_mode,recent_heard}` (whenever they change);
   - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
     control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
     `home` (the user tapped the home button: the desktop clears its display and log too),
     `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
-    `set{brain?,workers?,language?}`.
+    `set{brain?,workers?,computer?,brain_fallbacks?,worker_fallbacks?,computer_fallbacks?,language?,assistant_name?,wake_aliases?,wake_mode?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
-  (conversation and worker models with effort and speed, language) plus the phone control's setup. They are
+  (conversation, worker and computer models, name/wake word/aliases/mode, language) plus the phone control's setup. They are
   the desktop's: the phone shows the last `settings` it got and sends changes with `set`, which the desktop
   applies as if made there. The phone's screens follow the desktop's language setting.
 - **While the phone is connected the desktop is quiet**: its mic is ignored, the phone's mic feeds the VAD
@@ -1110,27 +1110,32 @@ barge-in.
   device (which one it is, its mute and its virtual main volume, or its channels' when it has only
   those), so nothing polls; a device without those controls (HDMI, some USB) never counts as silent.
   Not while a phone is connected: Minerva speaks there.
-- **Wake word mode** (`lib/voice/wake_word.dart`). It has no button. It reads `kv.wake_mode` at launch:
-  `off`, `on` or `auto`, and `auto` (by voice) when unset. sherpa-onnx has no Spanish keyword spotter, so it
-  matches the transcript: while the mode is active, an utterance from the mic (the Mac's or the phone's)
-  reaches the brain only when it starts with "Minerva", loosely (case, punctuation, "oye/hey/ok"
-  before it, and Parakeet's spellings: "mi nerva", "minerba", "menerva"…); the name is stripped. Anything
-  else is dropped silently: no reply, no barge-in, nothing sent. "Minerva" alone lets the next
-  utterance within 8 s through. Whenever "Minerva" is heard (alone or before an order, in any mode) the
-  *wake cue* replaces the earcon: the orb flashes (`PresenceSignal.cue`, sent to the phone as
-  `state.cue`, a counter) and a discreet 110 ms two-note beep (880 → 1320 Hz, quieter than the voice)
-  plays. It plays once the utterance ended and its audio is cut, so it is never in what is transcribed;
-  the echo canceller keeps it out of what comes next. No haptics. Matching is lax on purpose (a false "Minerva", which only lets one utterance through, is better
-  than a missed one): before an order,
-  the name (accents folded, v/w = b, h silent, doubled letters squeezed) is within one edit of
-  "minerba", or two when its "rva" is heard ("merva", "mi merda", "meneer vaan", "mir vahaa"), only
-  the "r" was lost ("mine vaan") or as "minero"; it must end in a vowel (or vowel + n), and real
-  words like "mierda", "hierba", "me enerva", "minería", "mineral" never count. Said alone, Parakeet
-  often writes it as English or Finnish ("Me never.", "Mine of.", "Meneer vaan.", "Mine vähän.",
-  "Niin, va.", "Minima.", "Mine."): a whole utterance of up to three words and 10 letters (after
-  fillers like "oye", "vale") starting with "mi/me"+"n", "mi/me"+"r…v" or "ni/ne"+"n/r" counts as
-  the name (`WakeWord._heardAlone`). Checked against 796 real utterances in the log (2026-11-30):
-  every failed try matches, no new false positive. The name is still only detected after the end of the utterance
+- **Configurable name, aliases and wake word mode** (`lib/voice/wake_word.dart`, `lib/app/wake_settings.dart`).
+  Configurable from the status bar button (`WakeSettingsButton`, showing the assistant name) on the Mac and
+  from Settings on the phone (`WakeSettingsDialog`), so multiple instances can share a room with distinct
+  names and wake words:
+  - **Assistant name / primary wake word** (`kv.assistant_name`, default `"Minerva"`): updates `WakeWord`
+    matching, live STT hotwords (`Listener.setHotwords`), the brain's system prompt and `[settings]` notice
+    (`buildSystemPrompt`, `identityPromptSection`, `languagePromptSection`), worker prompts, window/panel
+    title (`assistantNameSetting`), and the PIN pad subtitle.
+  - **Allowed aliases / variants** (`kv.wake_aliases`): editable chip list (accepting comma/semicolon/line-separated
+    entries, plus quick-add chips from the last 6 short STT transcripts `recentHeard` so the user can add
+    whatever local STT mishears for a custom name). Defaults to Minerva's 14 variants (`WakeWord.defaultMinervaAliases`)
+    when the name is `"Minerva"` and empty for custom names.
+  - **Wake mode** (`kv.wake_mode`: `auto` default, `on` always, `off` never): `on` always requires the wake
+    word (recommended when two assistants share a room), `auto` enables it when another voice is heard.
+  sherpa-onnx has no Spanish keyword spotter, so `WakeWord` matches the transcript: while active, an
+  utterance from the mic (the Mac's or the phone's) reaches the brain only when it starts with the
+  configured name or one of its aliases (case, accents, v/w=b, silent h, doubled letters squeezed, up to
+  2 filler words before it); the name is stripped. Anything else is dropped silently: no reply, no barge-in,
+  nothing sent. The wake word alone lets the next utterance within 8 s through. Whenever the name/alias is
+  heard (alone or before an order, in any mode) the *wake cue* replaces the earcon: the orb flashes
+  (`PresenceSignal.cue`, sent to the phone as `state.cue`, a counter) and a discreet 110 ms two-note beep
+  (880 → 1320 Hz, quieter than the voice) plays once the utterance ended. For `"Minerva"` with its default
+  aliases, 1-edit phonetic matching (plus `_notName` exclusions for real words like "mierda", "hierba",
+  "me enerva", "minería", "mineral") and `_heardAlone` (English/Finnish short-clip guesses when aliases
+  are non-empty) also apply; custom names ≥ 5 letters allow 1-edit prefix-preserving slips (excluding `+s`
+  plurals) alongside explicit configured aliases. The name is still only detected after the end of the utterance
   (0.4 s of silence plus the transcription, ~0.6–0.8 s). An addressed utterance interrupts Minerva once it is
   transcribed (no barge-in at speech start while the mode is active). Telegram, webhooks and display
   taps are not affected. While it is active the orb turns blue (`PresenceSignal.wake`, Mac and phone).
@@ -1233,7 +1238,9 @@ barge-in.
 - **Language-aware STT & wake-word arming** (`lib/voice/listener.dart`, `lib/voice/wake_word.dart`):
   Parakeet v3 has no native language parameter in sherpa-onnx, so short Spanish clips ("Minerva",
   "Sí") used to flip to English. Both transducer recognizers now run `modified_beam_search` with
-  pre-tokenized `"Minerva"` hotwords (`Listener.encodeHotwords`). When Minerva's language is
+  pre-tokenized weighted hotwords derived from the configured assistant name (`score = 2.0`) and
+  editable aliases (`score = 1.0`, up to 24 variants ≥ 3 chars) via `Listener.hotwordsFor` /
+  `Listener.encodeWeightedHotwords`, reloaded live on change (`Listener.setHotwords`). When Minerva's language is
   Spanish (`es`), `ModelStore` provides `sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8`
   (downloaded on demand if absent) and `Listener` routes segments ≤ 2.2 s directly through it,
   while longer segments run through Parakeet v3 (preserving English tech loanwords) with automatic
@@ -1365,10 +1372,10 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
     room, and the status bar shows running worker counts.
 - **Ordinals**: every selectable item gets a visible number; `get_state` reports them so the agent can
   resolve "la segunda", "el último", "ese".
-- Settings: provider and model (with fallbacks), language and the phone pairing. Nothing else has a
-  button:
+- Settings: name/wake word/aliases/mode (`WakeSettingsButton` / `WakeSettingsDialog`), provider and model
+  (with fallbacks), language and phone pairing. Nothing else has a button:
   - The voice is fixed: Supertonic 3's female 2 (`defaultVoice`).
-  - Wake word, voice confirmation and PIN: see 5.
+  - Voice confirmation and PIN: see 5.
   - Credentials (3.9), webhooks and MCP servers (3.4) are handled by Minerva through her tools.
 
 ### 7.1 Language

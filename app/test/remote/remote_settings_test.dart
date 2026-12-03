@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/pin_pad.dart';
+import 'package:minerva/app/settings.dart';
 import 'package:minerva/brain/fallback.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
@@ -33,7 +34,10 @@ Map<String, dynamic> _settings() => {
     };
 
 void main() {
-  tearDown(() => languageSetting.value = null);
+  tearDown(() {
+    languageSetting.value = null;
+    assistantNameSetting.value = defaultAssistantName;
+  });
 
   testWidgets('the phone shows the desktop settings on a narrow screen', (tester) async {
     tester.view.physicalSize = const Size(377, 702);
@@ -69,9 +73,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Ajustes'), findsOneWidget);
     expect(find.text('Claude · Opus 5.5 · Bajo'), findsOneWidget);
-    // No voice, wake word, PIN, credentials nor webhooks: Minerva handles those herself.
+    // Name & wake word settings are present; voice, PIN, credentials and webhooks stay internal.
+    expect(find.text('Nombre y palabra de activación'), findsOneWidget);
     expect(find.text('Voz'), findsNothing);
-    expect(find.text('Palabra de activación'), findsNothing);
     expect(find.text('Confirmar que soy yo si duda'), findsNothing);
     expect(find.text('CREDENCIALES'), findsNothing);
     expect(find.text('WEBHOOKS'), findsNothing);
@@ -386,5 +390,53 @@ void main() {
       await tester.tap(find.text('Cancelar'));
       expect(cancelled, 1);
     });
+  });
+
+  testWidgets('syncs assistant name, wake mode and aliases between desktop settings and phone dialog', (tester) async {
+    tester.view.physicalSize = const Size(377, 702);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
+    addTearDown(a.dispose);
+    a
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({
+        ..._settings(),
+        'assistant_name': 'Trabajo',
+        'wake_aliases': ['Traba', 'Travajo'],
+        'wake_mode': 'on',
+        'recent_heard': ['Trabago', 'Trabajo'],
+      });
+    expect(a.assistantName, 'Trabajo');
+    expect(assistantNameSetting.value, 'Trabajo');
+    expect(a.wakeAliases, ['Traba', 'Travajo']);
+    expect(a.wakeMode, WakeMode.on);
+    expect(a.recentHeard, ['Trabago', 'Trabajo']);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteSettingsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Nombre y palabra de activación'), findsOneWidget);
+    expect(find.text('Trabajo · Siempre · 2 alias'), findsOneWidget);
+
+    await tester.tap(find.text('Nombre y palabra de activación'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Trabago'), findsOneWidget);
+
+    await tester.tap(find.text('Trabago'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('wake-settings-save')));
+    await tester.pumpAndSettle();
+
+    expect(a.wakeAliases, ['Traba', 'Travajo', 'Trabago']);
+    expect(find.text('Trabajo · Siempre · 3 alias'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
   });
 }

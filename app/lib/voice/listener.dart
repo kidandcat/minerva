@@ -6,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 
+import 'wake_word.dart';
+
 /// Something the listener heard.
 sealed class HeardEvent {}
 
@@ -51,9 +53,12 @@ class Listener {
     this.events,
     this._transcripts,
     this._langReplies,
+    this._hwReplies,
     this._speakerReplies,
     this._inOrder,
     this._language,
+    this._hotwords,
+    this._aliasHotwords,
   );
 
   static const double endSilence = 0.4;
@@ -63,10 +68,16 @@ class Listener {
   /// loaded (Parakeet v3 tends to decode short Spanish words like "Sí" or "Minerva" as English).
   static const double shortSegmentSeconds = 2.2;
 
-  /// Hotword boosting score for [defaultHotwords] when decoding with `modified_beam_search`.
+  /// Hotword boosting score for primary wake words when decoding with `modified_beam_search`.
   static const double hotwordsScore = 2.0;
 
-  /// Wake-word variants boosted at decode time on transducer models.
+  /// Milder hotword boosting score for configured wake-word aliases / variants.
+  static const double aliasHotwordsScore = 1.0;
+
+  /// Cap on expanded alias entries sent to STT hotword boosting so beam search stays focused.
+  static const int maxAliasHotwords = 24;
+
+  /// Default wake-word variants boosted at decode time on transducer models.
   static const List<String> defaultHotwords = ['Minerva', 'minerva'];
 
   /// Audio put back before each segment: the VAD starts it late and cuts soft onsets (the "m" of
@@ -88,11 +99,21 @@ class Listener {
   int _nextTranscript = 0;
   final Map<int, Completer<void>> _langReplies;
   int _nextLang = 0;
+  final Map<int, Completer<void>> _hwReplies;
+  int _nextHw = 0;
   final StreamController<Map<Object?, Object?>> _speakerReplies;
   String _language;
+  List<String> _hotwords;
+  List<String> _aliasHotwords;
 
   /// The currently configured speech recognition language (ISO 639-1).
   String get language => _language;
+
+  /// Currently configured primary hotwords.
+  List<String> get hotwords => _hotwords;
+
+  /// Currently configured alias hotwords.
+  List<String> get aliasHotwords => _aliasHotwords;
 
   /// Utterances shorter than this carry no voice (see [Utterance.voice]).
   static const double voiceMinSeconds = 1.0;
@@ -114,16 +135,62 @@ class Listener {
     return [for (var i = 0; i < n; i++) ((length - w) * i / (n - 1)).round()];
   }
 
-  /// Pre-tokenizes [words] against a SentencePiece `tokens.txt` vocabulary so sherpa-onnx can
-  /// boost them in `modified_beam_search` without an external BPE model file.
-  ///
-  /// Uses the fewest tokens possible, breaking ties by lowest token ID sum (which tracks the BPE
-  /// merge order in `tokens.txt`) and then longest initial piece.
-  static List<String> encodeHotwords(
-    Iterable<String> tokenLines,
-    Iterable<String> words, {
-    double score = hotwordsScore,
-  }) {
+  /// Derives primary and alias STT hotword forms from the configured wake [name] and [aliases].
+  static ({List<String> primary, List<String> aliases}) hotwordsFor(
+    String name,
+    Iterable<String> aliases,
+  ) {
+    final cleanName = WakeWord.normalizeName(name);
+    final primary = <String>[];
+    final primarySeen = <String>{};
+
+    void addPrimary(String value) {
+      final clean = value.trim();
+      if (clean.isEmpty) return;
+      if (primarySeen.add(clean)) primary.add(clean);
+    }
+
+    String capWords(String value) => value
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
+
+    void addWithVariants(String value, void Function(String) add) {
+      add(value);
+      add(capWords(value));
+      add(value.toLowerCase());
+      final folded = WakeWord.fold(value);
+      if (folded != value) {
+        add(folded);
+        add(capWords(folded));
+      }
+    }
+
+    addWithVariants(cleanName, addPrimary);
+
+    final aliasOut = <String>[];
+    final aliasSeen = <String>{};
+    for (final raw in WakeWord.normalizeAliases(aliases, excludeName: cleanName)) {
+      final letters = WakeWord.fold(raw)
+          .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '')
+          .replaceAllMapped(RegExp(r'(.)\1+'), (m) => m[1]!);
+      if (letters.length < 3) continue;
+      for (final candidate in [raw, raw.toLowerCase(), WakeWord.fold(raw)]) {
+        final clean = candidate.trim();
+        if (clean.isEmpty || primarySeen.contains(clean)) continue;
+        if (aliasSeen.add(clean)) {
+          aliasOut.add(clean);
+          if (aliasOut.length >= maxAliasHotwords) break;
+        }
+      }
+      if (aliasOut.length >= maxAliasHotwords) break;
+    }
+
+    return (primary: List.unmodifiable(primary), aliases: List.unmodifiable(aliasOut));
+  }
+
+  static Map<String, int> _parseVocab(Iterable<String> tokenLines) {
     final vocab = <String, int>{};
     var fallbackId = 0;
     for (final line in tokenLines) {
@@ -136,14 +203,15 @@ class Listener {
       vocab.putIfAbsent(token, () => id);
       fallbackId++;
     }
+    return vocab;
+  }
 
-    final scoreSuffix = score.toStringAsFixed(1);
-    final seen = <String>{};
+  static List<String> _encodeTokenSequences(Map<String, int> vocab, Iterable<String> words) {
     final out = <String>[];
     for (final word in words) {
       final clean = word.trim();
       if (clean.isEmpty) continue;
-      final target = '\u2581$clean';
+      final target = '\u2581${clean.split(RegExp(r'\s+')).join('\u2581')}';
       final n = target.length;
       final bestCount = List<int?>.filled(n + 1, null)..[n] = 0;
       final bestSum = List<int>.filled(n + 1, 0);
@@ -171,9 +239,54 @@ class Listener {
 
       final pieces = bestPieces[0];
       if (pieces == null || pieces.isEmpty || !pieces.first.startsWith('\u2581')) continue;
-      final entry = '${pieces.join(' ')} :$scoreSuffix';
+      out.add(pieces.join(' '));
+    }
+    return out;
+  }
+
+  /// Pre-tokenizes [words] against a SentencePiece `tokens.txt` vocabulary so sherpa-onnx can
+  /// boost them in `modified_beam_search` without an external BPE model file.
+  ///
+  /// Uses the fewest tokens possible, breaking ties by lowest token ID sum (which tracks the BPE
+  /// merge order in `tokens.txt`) and then longest initial piece.
+  static List<String> encodeHotwords(
+    Iterable<String> tokenLines,
+    Iterable<String> words, {
+    double score = hotwordsScore,
+  }) {
+    final vocab = _parseVocab(tokenLines);
+    final scoreSuffix = score.toStringAsFixed(1);
+    final seen = <String>{};
+    final out = <String>[];
+    for (final seq in _encodeTokenSequences(vocab, words)) {
+      final entry = '$seq :$scoreSuffix';
       if (seen.add(entry)) out.add(entry);
     }
+    return out;
+  }
+
+  /// Pre-tokenizes [primary] and [aliases] hotwords against [tokenLines] with separate boost
+  /// scores, deduplicating by token sequence so [primary] always wins on collisions.
+  static List<String> encodeWeightedHotwords(
+    Iterable<String> tokenLines, {
+    required Iterable<String> primary,
+    Iterable<String> aliases = const [],
+    double primaryScore = hotwordsScore,
+    double aliasScore = aliasHotwordsScore,
+  }) {
+    final vocab = _parseVocab(tokenLines);
+    final seenSeqs = <String>{};
+    final out = <String>[];
+
+    void addAll(Iterable<String> words, double score) {
+      final suffix = score.toStringAsFixed(1);
+      for (final seq in _encodeTokenSequences(vocab, words)) {
+        if (seenSeqs.add(seq)) out.add('$seq :$suffix');
+      }
+    }
+
+    addAll(primary, primaryScore);
+    addAll(aliases, aliasScore);
     return out;
   }
 
@@ -265,7 +378,11 @@ class Listener {
     required String parakeetDir,
     String language = 'en',
     String? languageModelDir,
+    List<String> hotwords = defaultHotwords,
+    List<String> aliasHotwords = const [],
   }) async {
+    final hw = List<String>.unmodifiable(hotwords);
+    final aliasHw = List<String>.unmodifiable(aliasHotwords);
     final rx = ReceivePort();
     final isolate = await Isolate.spawn(_main, [
       rx.sendPort,
@@ -273,11 +390,14 @@ class Listener {
       parakeetDir,
       language,
       languageModelDir,
+      hw,
+      aliasHw,
     ]);
     final ready = Completer<SendPort>();
     final ctrl = StreamController<HeardEvent>.broadcast();
     final transcripts = <int, Completer<String>>{};
     final langReplies = <int, Completer<void>>{};
+    final hwReplies = <int, Completer<void>>{};
     final speakerReplies = StreamController<Map<Object?, Object?>>.broadcast();
     final inOrder = _InOrder(ctrl);
     rx.listen((m) {
@@ -290,6 +410,14 @@ class Listener {
       } else if (m is Map && m.containsKey('lang')) {
         // [setLanguage]: the listener isolate updated its active language and recognizer.
         final c = langReplies.remove(m['lang'] as int);
+        if (m['error'] != null) {
+          c?.completeError(Exception(m['error'] as String));
+        } else {
+          c?.complete();
+        }
+      } else if (m is Map && m.containsKey('hw')) {
+        // [setHotwords]: the listener isolate reloaded recognizers with the new hotwords.
+        final c = hwReplies.remove(m['hw'] as int);
         if (m['error'] != null) {
           c?.completeError(Exception(m['error'] as String));
         } else {
@@ -323,9 +451,12 @@ class Listener {
       ctrl.stream,
       transcripts,
       langReplies,
+      hwReplies,
       speakerReplies,
       inOrder,
       language,
+      hw,
+      aliasHw,
     );
   }
 
@@ -335,6 +466,16 @@ class Listener {
     final id = _nextLang++;
     final c = _langReplies[id] = Completer<void>();
     _send.send(['language', id, language, modelDir]);
+    return c.future;
+  }
+
+  /// Reloads the transducer recognizers with new [hotwords] and [aliasHotwords] live.
+  Future<void> setHotwords(List<String> hotwords, {List<String> aliasHotwords = const []}) {
+    _hotwords = List<String>.unmodifiable(hotwords);
+    _aliasHotwords = List<String>.unmodifiable(aliasHotwords);
+    final id = _nextHw++;
+    final c = _hwReplies[id] = Completer<void>();
+    _send.send(['hotwords', id, _hotwords, _aliasHotwords]);
     return c.future;
   }
 
@@ -394,6 +535,10 @@ class Listener {
       c.completeError(StateError('the listener stopped'));
     }
     _langReplies.clear();
+    for (final c in _hwReplies.values) {
+      c.completeError(StateError('the listener stopped'));
+    }
+    _hwReplies.clear();
     unawaited(_speakerReplies.close());
   }
 
@@ -448,10 +593,14 @@ class Listener {
 
   static int _hwSeq = 0;
 
-  static so.OfflineRecognizer _openTransducer(String dir, {List<String> hotwords = defaultHotwords}) {
+  static so.OfflineRecognizer _openTransducer(
+    String dir, {
+    List<String> hotwords = defaultHotwords,
+    List<String> aliasHotwords = const [],
+  }) {
     final tokensPath = '$dir/tokens.txt';
     final lines = File(tokensPath).readAsLinesSync();
-    final encoded = encodeHotwords(lines, hotwords);
+    final encoded = encodeWeightedHotwords(lines, primary: hotwords, aliases: aliasHotwords);
     File? hwFile;
     if (encoded.isNotEmpty) {
       hwFile = File(
@@ -488,12 +637,22 @@ class Listener {
     }
   }
 
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   static void _main(List<Object?> args) {
     final out = args[0] as SendPort;
     final vadModel = args[1] as String;
     final dir = args[2] as String;
     var activeLanguage = args[3] as String;
     final initialLangDir = args[4] as String?;
+    var activeHotwords = List<String>.from(args[5] as List);
+    var activeAliasHotwords = List<String>.from(args[6] as List);
     try {
       so.initBindings();
       final vadConfig = so.VadModelConfig(
@@ -517,17 +676,21 @@ class Listener {
       SendPort? speaker;
       var nextVoice = 0;
 
-      final asr = _openTransducer(dir);
+      var asr = _openTransducer(dir, hotwords: activeHotwords, aliasHotwords: activeAliasHotwords);
       String? activeLangDir;
       so.OfflineRecognizer? langAsr;
 
-      void loadLanguageModel(String? modelDir) {
-        if (modelDir == activeLangDir) return;
+      void loadLanguageModel(String? modelDir, {bool force = false}) {
+        if (!force && modelDir == activeLangDir) return;
         langAsr?.free();
         langAsr = null;
         activeLangDir = null;
         if (modelDir != null && File('$modelDir/tokens.txt').existsSync()) {
-          langAsr = _openTransducer(modelDir);
+          langAsr = _openTransducer(
+            modelDir,
+            hotwords: activeHotwords,
+            aliasHotwords: activeAliasHotwords,
+          );
           activeLangDir = modelDir;
         }
       }
@@ -669,6 +832,29 @@ class Listener {
             out.send({'lang': id, 'error': null});
           } catch (e) {
             out.send({'lang': id, 'error': '$e'});
+          }
+          return;
+        }
+        if (m is List && m.first == 'hotwords') {
+          final id = m[1] as int;
+          final newHotwords = List<String>.from(m[2] as List);
+          final newAliases = List<String>.from(m[3] as List);
+          try {
+            if (_sameList(newHotwords, activeHotwords) && _sameList(newAliases, activeAliasHotwords)) {
+              out.send({'hw': id, 'error': null});
+              return;
+            }
+            if (!File('$dir/tokens.txt').existsSync()) {
+              throw FileSystemException('missing tokens.txt', '$dir/tokens.txt');
+            }
+            activeHotwords = newHotwords;
+            activeAliasHotwords = newAliases;
+            asr.free();
+            asr = _openTransducer(dir, hotwords: activeHotwords, aliasHotwords: activeAliasHotwords);
+            if (activeLangDir != null) loadLanguageModel(activeLangDir, force: true);
+            out.send({'hw': id, 'error': null});
+          } catch (e) {
+            out.send({'hw': id, 'error': '$e'});
           }
           return;
         }

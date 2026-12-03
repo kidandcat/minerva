@@ -1,21 +1,79 @@
-/// The wake word: while its mode is on, Minerva only takes utterances that begin with "Minerva"
-/// (see [WakeWord.take]); everything else is ignored.
+/// The wake word: while its mode is on, the assistant only takes utterances that begin with its
+/// configured name (default "Minerva", or one of its allowed aliases; see [WakeWord.take]);
+/// everything else is ignored.
 class WakeWord {
-  WakeWord({this.window = const Duration(seconds: 8)});
+  WakeWord({
+    this.window = const Duration(seconds: 8),
+    String name = defaultName,
+    List<String>? aliases,
+  })  : _name = normalizeName(name),
+        _aliases = List.unmodifiable(
+          normalizeAliases(
+            aliases ?? defaultAliasesFor(normalizeName(name)),
+            excludeName: normalizeName(name),
+          ),
+        ) {
+    _matcher = _WakeMatcher(_name, _aliases);
+  }
 
-  /// After "Minerva" alone, the next utterance this soon is addressed to her too.
+  /// Default assistant name and primary wake word.
+  static const String defaultName = 'Minerva';
+
+  /// Maximum length of the configured wake word or an alias entry.
+  static const int maxEntryLength = 40;
+
+  /// Default allowed aliases/mis-hearings for "Minerva" when no custom list is set.
+  static const List<String> defaultMinervaAliases = [
+    'Mi nerva',
+    'Menerva',
+    'Minelva',
+    'Minera',
+    'Minierba',
+    'Minerve',
+    'Minero',
+    'Merva',
+    'Nerva',
+    'Mi merda',
+    'Meneer vaan',
+    'Mine er vaan',
+    'Mine vaan',
+    'Mir vahaa',
+  ];
+
+  /// After the wake word alone, the next utterance this soon is addressed to the assistant too.
   final Duration window;
 
+  String _name;
+  List<String> _aliases;
+  late _WakeMatcher _matcher;
   DateTime? _armedUntil;
 
-  /// What [text] asks Minerva, without the wake word: empty after "Minerva" alone (the next
-  /// utterance within [window] is hers, judged at [speechStart] if given so long commands do not
-  /// expire while being spoken), null when it is not addressed to her.
+  /// Current primary name / wake word.
+  String get name => _name;
+
+  /// Current allowed aliases / variants.
+  List<String> get aliases => _aliases;
+
+  /// Updates the configured wake [name] and [aliases], resetting any pending armed window if
+  /// either changed.
+  void configure({required String name, required List<String> aliases}) {
+    final nextName = normalizeName(name);
+    final nextAliases = List<String>.unmodifiable(normalizeAliases(aliases, excludeName: nextName));
+    if (nextName == _name && _listEquals(nextAliases, _aliases)) return;
+    _name = nextName;
+    _aliases = nextAliases;
+    _matcher = _WakeMatcher(_name, _aliases);
+    reset();
+  }
+
+  /// What [text] asks the assistant, without the wake word: empty after the wake word alone (the
+  /// next utterance within [window] is addressed to it, judged at [speechStart] if given so long
+  /// commands do not expire while being spoken), null when it is not addressed to it.
   ///
   /// Empty or punctuation-only transcripts do not disarm a pending wake word.
   String? take(String text, DateTime now, {DateTime? speechStart}) {
     if (!_wordy.hasMatch(text)) return null;
-    final rest = strip(text);
+    final rest = stripText(text);
     final armed = _armedUntil;
     if (rest != null) {
       _armedUntil = rest.isEmpty ? now.add(window) : null;
@@ -25,13 +83,17 @@ class WakeWord {
     return armed != null && (speechStart ?? now).isBefore(armed) ? text : null;
   }
 
-  /// Forgets a pending "Minerva" alone.
+  /// [text] without the configured wake word near its start (empty when nothing else was said), or
+  /// null when it does not begin with it.
+  String? stripText(String text) => _matcher.strip(text);
+
+  /// Forgets a pending wake word alone.
   void reset() => _armedUntil = null;
 
-  /// Speech that began while Minerva is busy interrupts her at once (before it is transcribed):
-  /// without the wake word mode, always; with it, only while she is speaking (anyone talking
-  /// over her voice stops it, and [take] decides afterwards whether what they said is for her),
-  /// not while she is still thinking, so other people's chatter does not cancel a question.
+  /// Speech that began while the assistant is busy interrupts it at once (before it is
+  /// transcribed): without the wake word mode, always; with it, only while it is speaking (anyone
+  /// talking over its voice stops it, and [take] decides afterwards whether what they said is for
+  /// it), not while it is still thinking, so other people's chatter does not cancel a question.
   static bool interrupts({required bool wakeActive, required bool busy, required bool speaking}) =>
       busy && (!wakeActive || speaking);
 
@@ -41,52 +103,87 @@ class WakeWord {
   static final _word = RegExp(r'[\p{L}\p{N}]+', unicode: true);
   static final _after = RegExp(r'''^[\s,.;:!?…\-–—"'”’»)]*''');
   static final _wordy = RegExp(r'[\p{L}\p{N}]', unicode: true);
+  static final _spaces = RegExp(r'\s+');
+  static final _aliasSplit = RegExp(r'[,;\n]+');
+
+  /// Whether [text] contains at least one letter or digit.
+  static bool hasWord(String text) => _wordy.hasMatch(text);
+
+  /// Lowercase and without accents, one character for one, so offsets match [text]'s.
+  static String fold(String text) => _fold(text);
+
+  /// Cleans [raw] into a valid assistant name, falling back to [defaultName] when empty or without
+  /// letters/digits.
+  static String normalizeName(String? raw) {
+    final clean = _cleanEntry(raw);
+    return clean.isEmpty ? defaultName : clean;
+  }
+
+  /// Whether [name] refers to the default "Minerva" identity.
+  static bool isDefaultName(String name) => _fold(normalizeName(name)) == 'minerva';
+
+  /// Default aliases for [name]: [defaultMinervaAliases] for "Minerva", empty otherwise.
+  static List<String> defaultAliasesFor(String name) =>
+      isDefaultName(name) ? defaultMinervaAliases : const [];
+
+  /// Splits user-entered alias text (commas, semicolons, or lines) into cleaned alias entries.
+  static List<String> parseAliases(String raw) => [
+        for (final part in raw.split(_aliasSplit))
+          if (_cleanEntry(part) case final item when item.isNotEmpty) item,
+      ];
+
+  /// Normalizes, deduplicates (case/accent-insensitively), and optionally removes [excludeName]
+  /// from [raw].
+  static List<String> normalizeAliases(Iterable<String> raw, {String? excludeName}) {
+    final excluded = excludeName == null ? null : _fold(normalizeName(excludeName));
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in raw) {
+      final clean = _cleanEntry(item);
+      if (clean.isEmpty) continue;
+      final key = _fold(clean);
+      if (excluded != null && key == excluded) continue;
+      if (seen.add(key)) out.add(clean);
+    }
+    return out;
+  }
+
+  static String _cleanEntry(String? raw) {
+    if (raw == null) return '';
+    final collapsed = raw.trim().replaceAll(_spaces, ' ');
+    if (collapsed.isEmpty || !_wordy.hasMatch(collapsed)) return '';
+    return collapsed.length <= maxEntryLength
+        ? collapsed
+        : collapsed.substring(0, maxEntryLength).trim();
+  }
+
+  static bool _listEquals(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static final _defaultMatcher = _WakeMatcher(defaultName, defaultMinervaAliases);
 
   /// [text] without the wake word near its start (empty when nothing else was said), or null
   /// when it does not begin with it. Case, accents and punctuation don't matter. Loose on purpose:
-  /// a false "Minerva" only lets one utterance through, a missed one makes the user repeat it.
-  static String? strip(String text) {
-    final folded = _fold(text);
-    final words = _word.allMatches(folded).toList();
-    final sounds = [for (final w in words) _sound(w[0]!)];
-    for (var i = 0; i <= maxBefore && i < words.length; i++) {
-      // The name heard as one word or split in two or three ("mi nerva", "miner va").
-      int? best;
-      var bestDistance = 3;
-      var joined = '';
-      for (var j = i; j < i + 3 && j < words.length; j++) {
-        joined += sounds[j];
-        final d = _distance(sounds.sublist(i, j + 1), joined);
-        if (d != null && d < bestDistance) {
-          best = j;
-          bestDistance = d;
-        }
-      }
-      if (best == null) continue;
-      final end = words[best].end;
-      final rest = text.substring(end + _after.firstMatch(text.substring(end))!.end).trim();
-      return _wordy.hasMatch(rest) ? rest : '';
-    }
-    for (var i = 0; i <= maxBefore && i < words.length; i++) {
-      if (_heardAlone(sounds.sublist(i))) return '';
-      if (!_fillers.contains(sounds[i])) break;
-    }
-    return null;
+  /// a false wake only lets one utterance through, a missed one makes the user repeat it.
+  static String? strip(String text, {String name = defaultName, List<String>? aliases}) {
+    if (aliases == null && isDefaultName(name)) return _defaultMatcher.strip(text);
+    final n = normalizeName(name);
+    final a = normalizeAliases(aliases ?? defaultAliasesFor(n), excludeName: n);
+    return _WakeMatcher(n, a).strip(text);
   }
 
-  static const _name = 'minerba';
-
-  /// Real words that sound close to the name ("mierda", "hierba", "me enerva", "minería", "mineral").
+  /// Real words that sound close to "Minerva" ("mierda", "hierba", "me enerva", "minería", "mineral").
   static const _notName = {
     'mierda', 'hierba', 'ierba', 'yerba', 'enerba', 'mineria', 'minerias', 'mineral', 'minerales', //
   };
 
-  /// How the name may end: in a vowel, or with an "n" after it ("Mine er vaan.").
+  /// How "Minerva" may end: in a vowel, or with an "n" after it ("Mine er vaan.").
   static final _nameEnd = RegExp(r'[aeo]n?$');
-
-  /// Two edits away it is still the name when its "rva" is heard ("merva", "nerva", "mi merda",
-  /// "meneer vaan", "mir vahaa"), when only the "r" was lost ("mine vaan") or as "minero".
-  static final _nearName = RegExp(r'([rl][bd]|neb)[aeo]n?$|^m[ie]ner[aeo]$');
 
   /// "Minerva" said alone is too short for Parakeet to tell its language: it comes out as English
   /// or Finnish ("Me never.", "Mine of.", "Meneer vaan.", "Mine vähän.", "Niin, va.", "Mir vahaa?",
@@ -107,19 +204,6 @@ class WakeWord {
     if (words.isEmpty || words.length > 3 || words.any(_notName.contains)) return false;
     final joined = _squeeze(words.join());
     return joined.length <= _aloneLetters && _aloneStart.hasMatch(joined);
-  }
-
-  /// How far [together] (the [words] joined) is from the name, or null when it is not the name.
-  /// Parakeet's spellings of it: "minerba", "menerva", "minelva", "minera", "minierba" (one edit);
-  /// with the start cut off or blurred, "merva", "nerva", "mi merda", "meneer vaan" (two).
-  static int? _distance(Iterable<String> words, String together) {
-    if (words.any(_notName.contains)) return null;
-    final joined = _squeeze(together);
-    if (!joined.startsWith(RegExp('[mn]')) || !_nameEnd.hasMatch(joined)) return null;
-    final d = _levenshtein(joined, _name);
-    if (d <= 1) return d;
-    if (d == 2 && joined.length >= 5 && _nearName.hasMatch(joined)) return d;
-    return null;
   }
 
   /// A word as it sounds in Spanish: "v" is "b" and "h" is silent.
@@ -158,5 +242,103 @@ class WakeWord {
       b.write(lower.length == 1 ? (_plain[lower] ?? lower) : c);
     }
     return b.toString();
+  }
+}
+
+class _WakeMatcher {
+  _WakeMatcher(String name, List<String> aliases)
+      : isMinerva = WakeWord.isDefaultName(name),
+        hasAliases = aliases.isNotEmpty {
+    final nWords = [
+      for (final m in WakeWord._word.allMatches(WakeWord._fold(name))) WakeWord._sound(m[0]!),
+    ];
+    nameJoined = WakeWord._squeeze(nWords.join());
+    nameMaxSpan = nWords.length > 1 ? nWords.length + 1 : (nameJoined.length >= 5 ? 3 : 1);
+    var maxSpan = nameMaxSpan;
+    for (final a in aliases) {
+      final aWords = [
+        for (final m in WakeWord._word.allMatches(WakeWord._fold(a))) WakeWord._sound(m[0]!),
+      ];
+      if (aWords.isEmpty) continue;
+      explicitAliasWords.addAll(aWords);
+      final aJoined = WakeWord._squeeze(aWords.join());
+      final singleWordOnly = aWords.length == 1 && aJoined.length <= 4;
+      final aMaxSpan = aWords.length > 1 ? aWords.length + 1 : (aJoined.length >= 5 ? 3 : 1);
+      if (aMaxSpan > maxSpan) maxSpan = aMaxSpan;
+      final prev = aliasSpecs[aJoined];
+      aliasSpecs[aJoined] = prev == null
+          ? (singleWordOnly: singleWordOnly, maxSpan: aMaxSpan)
+          : (
+              singleWordOnly: prev.singleWordOnly && singleWordOnly,
+              maxSpan: aMaxSpan > prev.maxSpan ? aMaxSpan : prev.maxSpan,
+            );
+    }
+    totalMaxSpan = maxSpan;
+  }
+
+  final bool isMinerva;
+  final bool hasAliases;
+  late final String nameJoined;
+  late final int nameMaxSpan;
+  late final int totalMaxSpan;
+  final Map<String, ({bool singleWordOnly, int maxSpan})> aliasSpecs = {};
+  final Set<String> explicitAliasWords = {};
+
+  String? strip(String text) {
+    if (nameJoined.isEmpty) return null;
+    final folded = WakeWord._fold(text);
+    final words = WakeWord._word.allMatches(folded).toList();
+    final sounds = [for (final w in words) WakeWord._sound(w[0]!)];
+    for (var i = 0; i <= WakeWord.maxBefore && i < words.length; i++) {
+      int? best;
+      var bestRank = 100;
+      var rawTogether = '';
+      for (var j = i; j < i + totalMaxSpan && j < words.length; j++) {
+        rawTogether += sounds[j];
+        final span = j - i + 1;
+        final slice = sounds.sublist(i, j + 1);
+        if (isMinerva && slice.any((w) => WakeWord._notName.contains(w) && !explicitAliasWords.contains(w))) {
+          continue;
+        }
+        final joined = WakeWord._squeeze(rawTogether);
+        int? rank;
+        if (span <= nameMaxSpan && joined == nameJoined) {
+          rank = 0;
+        } else if (aliasSpecs[joined] case final spec?
+            when spec.singleWordOnly ? span == 1 : span <= spec.maxSpan) {
+          rank = 1;
+        } else if (nameJoined.length >= 5 && span <= nameMaxSpan) {
+          if (isMinerva) {
+            if (joined.startsWith(RegExp('[mn]')) &&
+                WakeWord._nameEnd.hasMatch(joined) &&
+                WakeWord._levenshtein(joined, nameJoined) == 1) {
+              rank = 2;
+            }
+          } else {
+            if (joined.length >= 4 &&
+                joined != '${nameJoined}s' &&
+                WakeWord._levenshtein(joined, nameJoined) == 1 &&
+                (joined[0] == nameJoined[0] || (nameJoined.length >= 6 && joined == nameJoined.substring(1)))) {
+              rank = 2;
+            }
+          }
+        }
+        if (rank != null && rank < bestRank) {
+          best = j;
+          bestRank = rank;
+        }
+      }
+      if (best == null) continue;
+      final end = words[best].end;
+      final rest = text.substring(end + WakeWord._after.firstMatch(text.substring(end))!.end).trim();
+      return WakeWord._wordy.hasMatch(rest) ? rest : '';
+    }
+    if (isMinerva && hasAliases) {
+      for (var i = 0; i <= WakeWord.maxBefore && i < words.length; i++) {
+        if (WakeWord._heardAlone(sounds.sublist(i))) return '';
+        if (!WakeWord._fillers.contains(sounds[i])) break;
+      }
+    }
+    return null;
   }
 }

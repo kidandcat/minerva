@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app/main_view.dart';
 import '../app/model_picker.dart';
+import '../app/wake_settings.dart';
 import '../brain/models.dart';
 import '../l10n/l10n.dart';
 import 'phone_control.dart';
@@ -57,6 +58,22 @@ class RemoteSettingsPage extends StatelessWidget {
               _modelTile(context, l.modelWorkers, a.workerModel, role: ModelRole.workers, enabled: on),
               _modelTile(context, l.modelComputer, a.computerModel, role: ModelRole.computer, enabled: on),
               const Divider(height: 24, color: Colors.white12),
+              ListTile(
+                enabled: on,
+                leading: const Icon(Icons.record_voice_over_outlined),
+                title: Text(l.wakeSettingsTitle),
+                subtitle: Text(
+                  '${a.assistantName} · ${wakeModeLabel(l, a.wakeMode)} · ${l.wakeAliasCount(a.wakeAliases.length)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white54),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => WakeSettingsDialog(assistant: a),
+                ),
+              ),
               _menuTile<String>(
                 context,
                 icon: Icons.translate,

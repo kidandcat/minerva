@@ -1,11 +1,12 @@
 /// The visual system prompt appended to Claude Code's own (see docs/design.md §3.2).
 ///
 /// Kept short: it is sent with every request and every token costs first-voice latency.
-/// [buildSystemPrompt] adds the language, the essential memories and the skills index at each
-/// start.
+/// [buildSystemPrompt] adds the identity (when customized), language, essential memories and the
+/// skills index at each start.
 library;
 
 import '../l10n/l10n.dart';
+import '../voice/wake_word.dart';
 
 const String systemPrompt = '''
 You are Minerva, a voice assistant on the user's Mac. The user talks to you by voice; your text replies are spoken aloud by a TTS voice. There is no chat window: next to the voice there is a large display you control with the display tools (show, update, form, video, html, clear, get_state, snapshot).
@@ -64,20 +65,52 @@ Context:
 - If the user interrupts you, stop and attend to the new request.
 ''';
 
+/// Tells the brain which assistant name and wake word the user configured for this instance.
+String identityPromptSection(String assistantName) {
+  final name = WakeWord.normalizeName(assistantName);
+  if (name == WakeWord.defaultName) {
+    return 'Name:\n- Your name and wake word is $name.';
+  }
+  return '''
+Name:
+- Your name and wake word is $name (configured by the user in this Minerva instance). Answer to $name and introduce yourself as $name, not Minerva. The app and tool names (such as minerva_window) are still named Minerva.'''
+      .trim();
+}
+
 /// The language to reply in: [language] is the ISO 639-1 code the voice reads replies as
 /// (Minerva's language setting or the OS language, see `speechLanguage` in l10n.dart); [l] gives
 /// the app's own phrases.
-String languagePromptSection(String language, AppLocalizations l) {
+String languagePromptSection(
+  String language,
+  AppLocalizations l, {
+  String assistantName = WakeWord.defaultName,
+}) {
   final name = speechLanguages[language] ?? 'English';
+  final who = WakeWord.normalizeName(assistantName);
   return '''
 Language:
-- Minerva's language is $name: the voice reads your replies as $name. Reply in $name unless the user speaks to you in another language.
+- $who's language is $name: the voice reads your replies as $name. Reply in $name unless the user speaks to you in another language.
 - When the user asks you to switch to another language for good ("speak English from now on"), call set_language.
 - Reminder phrase: "${l.reminderLead}" (or the same in the language of the reply).'''
       .trim();
 }
 
-/// The system prompt plus the sections that change between starts (language, essential memories,
-/// skills).
-String buildSystemPrompt(List<String> sections) =>
-    [systemPrompt.trimRight(), ...sections.where((s) => s.isNotEmpty)].join('\n\n');
+/// The system prompt plus the sections that change between starts (identity when customized,
+/// language, essential memories, skills).
+String buildSystemPrompt(
+  List<String> sections, {
+  String assistantName = WakeWord.defaultName,
+}) {
+  final name = WakeWord.normalizeName(assistantName);
+  final base = name == WakeWord.defaultName
+      ? systemPrompt.trimRight()
+      : systemPrompt.trimRight().replaceFirst(
+            "You are Minerva, a voice assistant on the user's Mac.",
+            "You are $name, a voice assistant on the user's Mac (running in the Minerva app).",
+          );
+  return [
+    base,
+    if (name != WakeWord.defaultName) identityPromptSection(name),
+    ...sections.where((s) => s.isNotEmpty),
+  ].join('\n\n');
+}

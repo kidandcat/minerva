@@ -14,6 +14,8 @@ import 'app/main_view.dart';
 import 'app/model_picker.dart';
 import 'app/overlay_shell.dart';
 import 'app/projects_panel.dart';
+import 'app/settings.dart';
+import 'app/wake_settings.dart';
 import 'l10n/l10n.dart';
 import 'store/legacy_data.dart';
 import 'usage/usage_rings.dart';
@@ -77,10 +79,12 @@ class _MinervaAppState extends State<MinervaApp> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-        valueListenable: languageSetting,
-        builder: (context, language, _) => MaterialApp(
-          title: 'Minerva',
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([languageSetting, assistantNameSetting]),
+        builder: (context, _) {
+          final language = languageSetting.value;
+          return MaterialApp(
+          title: assistantNameSetting.value,
           debugShowCheckedModeBanner: false,
           theme: minervaTheme(),
           // The window covers the whole screen and is transparent: the app (its navigator, so
@@ -92,7 +96,8 @@ class _MinervaAppState extends State<MinervaApp> {
           locale: language == null ? null : Locale(language),
           localeListResolutionCallback: (_, _) => appLocale,
           home: HomePage(models: _models, assistant: _assistant),
-        ),
+        );
+        },
       );
 }
 
@@ -124,6 +129,7 @@ class HomePage extends StatelessWidget {
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
                 board: a.ready ? ProjectsPanel(workers: a.workers) : null,
                 actions: [
+                  if (a.ready) WakeSettingsButton(assistant: a),
                   if (a.ready) ModelButton(assistant: a),
                   if (a.ready) _LanguageButton(assistant: a),
                   if (a.ready) _PhoneButton(assistant: a),

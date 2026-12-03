@@ -7,6 +7,9 @@ import '../presence/presence.dart';
 /// What the main screen needs from an assistant: the desktop [Assistant] that does all the
 /// processing, or the phone's [RemoteAssistant] that only shows and plays what it is sent.
 abstract interface class AssistantUi implements Listenable {
+  /// Configured assistant name (default "Minerva").
+  String get assistantName;
+
   DisplayController get display;
   PresenceSignal get presence;
 

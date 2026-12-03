@@ -35,6 +35,22 @@ void main() {
     expect(en, contains("Minerva's language is English"));
     expect(en, contains('"Just a reminder"'));
     expect(systemPrompt, isNot(contains('Spanish')));
+
+    final customLang = languagePromptSection(
+      'es',
+      lookupAppLocalizations(const Locale('es')),
+      assistantName: 'Atenea',
+    );
+    expect(customLang, contains("Atenea's language is Spanish"));
+
+    final defaultBuilt = buildSystemPrompt([en]);
+    expect(defaultBuilt, startsWith("You are Minerva, a voice assistant on the user's Mac."));
+    expect(defaultBuilt, isNot(contains('configured by the user in this Minerva instance')));
+
+    final customBuilt = buildSystemPrompt([customLang], assistantName: 'Atenea');
+    expect(customBuilt, startsWith("You are Atenea, a voice assistant on the user's Mac (running in the Minerva app)."));
+    expect(customBuilt, contains('Your name and wake word is Atenea'));
+    expect(customBuilt, contains('minerva_window'));
   });
 
   test('strings outside widgets follow the OS language', () {

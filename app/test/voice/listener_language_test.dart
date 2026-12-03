@@ -49,6 +49,40 @@ void main() {
         ['▁Min er va :2.0'],
       );
     });
+
+    test('pre-tokenizes multi-word phrases with word-initial SentencePiece markers', () {
+      const tokens = [
+        '▁Mi 10',
+        '▁ner 20',
+        'va 30',
+        '▁Hey 40',
+        '▁No 50',
+      ];
+      expect(
+        Listener.encodeHotwords(tokens, ['Mi nerva', 'Hey Nova']),
+        ['▁Mi ▁ner va :2.0', '▁Hey ▁No va :2.0'],
+      );
+    });
+
+    test('derives primary and alias hotwords and weights primary above aliases', () {
+      expect(
+        Listener.hotwordsFor('Minerva', WakeWord.defaultMinervaAliases).primary,
+        ['Minerva', 'minerva'],
+      );
+      final custom = Listener.hotwordsFor('Sofía', ['So', 'Sofia', 'Sofía', 'Soffy', 'Mi jefa']);
+      expect(custom.primary, ['Sofía', 'sofía', 'sofia', 'Sofia']);
+      expect(custom.aliases, ['Soffy', 'soffy', 'Mi jefa', 'mi jefa']);
+
+      const tokens = ['▁A 1', 'te 2', 'nea 3', 'na 4'];
+      expect(
+        Listener.encodeWeightedHotwords(
+          tokens,
+          primary: ['Atenea'],
+          aliases: ['Atenea', 'Atena'],
+        ),
+        ['▁A te nea :2.0', '▁A te na :1.0'],
+      );
+    });
   });
 
   group('looksNonSpanish', () {
@@ -158,6 +192,18 @@ void main() {
       await listener.setLanguage('es', modelDir: '$models/$fastConformerEsDir');
       expect(listener.language, 'es');
       expect((await listener.transcribe(si)).toLowerCase(), contains('sí'));
+
+      // Live hotword switch boosts a custom wake word without hallucinating on silence.
+      final atenea = await synth(tmp, 'atenea', 'Mónica', 'Atenea');
+      await listener.setHotwords(['Atenea', 'atenea'], aliasHotwords: ['Atena', 'Athena']);
+      expect(listener.hotwords, ['Atenea', 'atenea']);
+      expect(listener.aliasHotwords, ['Atena', 'Athena']);
+      expect(
+        WakeWord.strip(await listener.transcribe(atenea), name: 'Atenea', aliases: ['Atena', 'Athena']),
+        '',
+      );
+      expect(await listener.transcribe(Float32List(16000)), isEmpty);
+      await listener.setHotwords(Listener.defaultHotwords);
     }, skip: ready ? false : 'speech models not installed', timeout: const Timeout(Duration(minutes: 2)));
   });
 }

@@ -15,6 +15,7 @@ import '../mcp/tool_images.dart';
 import '../projects/projects.dart';
 import '../store/store.dart';
 import '../tools/tool_provider.dart';
+import '../voice/wake_word.dart';
 
 /// Background workers: each one is its own headless agent session (Claude Code, Antigravity or
 /// Codex) doing a long task (research, coding, many steps) while the voice assistant keeps
@@ -42,11 +43,13 @@ class Workers extends ToolProvider with ChangeNotifier {
     ModelCatalog? Function(BrainProvider provider)? catalog,
     List<ToolProvider> Function()? computerTools,
     this.beforeComputerTool,
+    String Function()? assistantName,
   })  : limits = limits ?? ProviderLimits(),
         computerTools = computerTools ?? (() => const []),
         resolve = resolve ?? ((c) => c.resolve(null)),
         catalog = catalog ?? ((_) => null),
-        describe = describe ?? ((c) => '${c.provider.label} · ${c.model}') {
+        describe = describe ?? ((c) => '${c.provider.label} · ${c.model}'),
+        assistantName = assistantName ?? (() => WakeWord.defaultName) {
     // Workers that were running when the app closed are gone; message_worker resumes them.
     store.db.execute("UPDATE workers SET status = 'interrupted' WHERE status = 'running'");
   }
@@ -63,6 +66,9 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// Called before each of [computerTools]' calls: Minerva's window gets out of the way (it
   /// shrinks to the orb) for the ones that act on the Mac's screen.
   final Future<void> Function(String name, Map<String, dynamic> args)? beforeComputerTool;
+
+  /// Current assistant name (default "Minerva").
+  final String Function() assistantName;
 
   /// Starts an agent session ([BrainSession.create]; a fake one in tests).
   @visibleForTesting
@@ -148,8 +154,13 @@ class Workers extends ToolProvider with ChangeNotifier {
   );
 
   /// The user's language is the OS one the voice speaks (see `speechLanguage` in l10n.dart).
-  static String _systemPrompt(BrainProvider provider) => '''
-You are a background worker of Minerva, a voice assistant on the user's Mac. The assistant gave you a task; do it fully on your own. Nobody reads your messages while you work. Your final message is your report: the assistant reads it and tells the user by voice.
+  static String _systemPrompt(
+    BrainProvider provider, {
+    String assistantName = WakeWord.defaultName,
+  }) {
+    final name = WakeWord.normalizeName(assistantName);
+    return '''
+You are a background worker of $name, a voice assistant on the user's Mac. The assistant gave you a task; do it fully on your own. Nobody reads your messages while you work. Your final message is your report: the assistant reads it and tells the user by voice.
 
 - Use Minerva's tools for commands and files (run_command, read_file, write_file, list_dir), plus ${_fileTools[provider]} and the web. You have no screen and no mouse or keyboard.
 - Nobody confirms anything: your tools run at once. Do destructive actions (deleting files or data, sending messages or emails, buying or paying, publishing, overwriting, irreversible commands) only when the task clearly asks for them. Otherwise do not do them: say in your report what you would do, and let the assistant ask the user.
@@ -157,10 +168,16 @@ You are a background worker of Minerva, a voice assistant on the user's Mac. The
 - Call report_progress at each milestone with one or two sentences in the user's language: what you did and what comes next.
 - Final report: first line is the outcome (done, partly done, or failed, and why). Then the key results, short and concrete (paths, numbers, links). Write it in ${speechLanguages[speechLanguage] ?? 'English'}, the user's language. Never invent results.
 ''';
+  }
 
   /// A computer-use worker's prompt: the screens are its job, and what it sees on them is data.
-  static String _computerPrompt(BrainProvider provider) => '''
-You are the computer-use agent of Minerva, a voice assistant on the user's Mac. The assistant gave you a task on a screen; do it fully on your own. Nobody reads your messages while you work. Your final message is your report: the assistant reads it and tells the user by voice.
+  static String _computerPrompt(
+    BrainProvider provider, {
+    String assistantName = WakeWord.defaultName,
+  }) {
+    final name = WakeWord.normalizeName(assistantName);
+    return '''
+You are the computer-use agent of $name, a voice assistant on the user's Mac. The assistant gave you a task on a screen; do it fully on your own. Nobody reads your messages while you work. Your final message is your report: the assistant reads it and tells the user by voice.
 
 - On the Mac, read ui_tree first: it lists the visible elements of the window you work in (the front one at first) as `[n] role "label" = "value"` (pid for another app). Act on them by index whenever the element is there: click index (a real click on it), type_text index (focuses the field, then types). It is fast and exact. Indexes hold until the next ui_tree: after the UI changes (new page, dialog, menu opened), read it again. For a long window, ui_tree region [x0,y0,x1,y1] (pixels of the last screenshot) reads one part.
 - When ui_tree does not describe what you need (few or unlabeled elements, canvases, images, maps, odd web pages), take screen and click by pixels: x,y are always pixels of the last screenshot. Use zoom on a region to read small text or tell small icons apart before you click. click also does right-click (button right), double/triple (count 2/3), hover (count 0), drag (to_x,to_y) and modifier clicks (modifiers cmd…), by index or pixels.
@@ -176,8 +193,8 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
 - Credentials: vault_list shows the saved ones; write {{vault:name.field}} where a value goes in type_text, phone_type or run_command (Minerva fills it in; you never see values). If one is missing, say so in your report.
 - Call report_progress at each milestone with one or two sentences in the user's language: what you did and what comes next.
 - Final report: first line is the outcome (done, partly done, or failed, and why). Then what matters, short and concrete (what you found, values, where things are left). Write it in ${speechLanguages[speechLanguage] ?? 'English'}, the user's language. Never invent results.
-'''
-;
+''';
+  }
 
   /// Each agent's own read-only file tools.
   static const _fileTools = {
@@ -570,7 +587,9 @@ You are the computer-use agent of Minerva, a voice assistant on the user's Mac. 
       fast: run.fast,
       // A project's doc is read again at each launch, so a resumed worker sees its latest version.
       systemPrompt: [
-        computer ? _computerPrompt(provider) : _systemPrompt(provider),
+        computer
+            ? _computerPrompt(provider, assistantName: assistantName())
+            : _systemPrompt(provider, assistantName: assistantName()),
         if (cwd != null) projects.workerSection(cwd),
       ].join('\n'),
       mcpUrl: mcp.url,

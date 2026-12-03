@@ -15,8 +15,9 @@ import 'dart:typed_data';
 /// JSON messages have a "t" field:
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
-///                     state {mode, activity, heard, jobs, workers, muted, wake, voice?}
-///                                                     (muted: nobody can hear the Mac; wake:
+///                     state {mode, activity, heard, jobs, workers, muted, mic_muted?, wake, voice?}
+///                                                     (muted: nobody can hear the Mac; mic_muted:
+///                                                     only the mic is muted while Minerva still speaks; wake:
 ///                                                     wake word mode is on now; voice
 ///                                                     {c, n}: how sure the last judged utterance
 ///                                                     was the owner's, 0..1, n its sequence)
@@ -39,7 +40,8 @@ import 'dart:typed_data';
 ///                     cancel_partial
 ///                     settings {brain, workers, computer, brain_fallbacks, worker_fallbacks,
 ///                               computer_fallbacks, active_brain, limits, catalogs, catalog,
-///                               unavailable, fast_unavailable, language}
+///                               unavailable, fast_unavailable, language, assistant_name,
+///                               wake_aliases, wake_mode, recent_heard}
 ///                                                     the desktop's settings, when they change
 ///                     usage {providers: [{provider, read_at, windows: [{kind, used, resets_at?,
 ///                                         scope?, minutes?}]}]}
@@ -66,7 +68,8 @@ import 'dart:typed_data';
 ///                                                     host saves it in its vault, never in the
 ///                                                     brain's conversation
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
-///                          computer_fallbacks?, language?}
+///                          computer_fallbacks?, language?, assistant_name?, wake_aliases?,
+///                          wake_mode?}
 ///                                                     the user changed settings on the phone
 ///                                                     (brain/workers/computer: {model, effort, fast};
 ///                                                     language null: follow the OS)

@@ -3,12 +3,37 @@ import 'package:flutter/foundation.dart';
 import '../brain/fallback.dart';
 import '../brain/models.dart';
 import '../l10n/l10n.dart';
+import '../voice/wake_word.dart';
+
+/// Default assistant name and wake word.
+const String defaultAssistantName = WakeWord.defaultName;
+
+/// Current assistant name for top-level app titles and shell chrome.
+final assistantNameSetting = ValueNotifier<String>(defaultAssistantName);
 
 /// Minerva's settings, as the status bar on the Mac and the settings screen on the phone change
 /// them: the desktop [Assistant] applies them itself, the phone's [RemoteAssistant] sends them
 /// to the desktop (see [RemoteProtocol]), which applies them and sends back what it now has. The
 /// language is [languageSetting] on both.
 abstract interface class AssistantSettings implements Listenable {
+  /// Configured assistant name and primary wake word (default "Minerva").
+  String get assistantName;
+
+  /// Allowed wake-word aliases / variants boosted in local STT and matched at the start of speech.
+  List<String> get wakeAliases;
+
+  /// When wake-word matching is required for mic input.
+  WakeMode get wakeMode;
+
+  /// Recent short STT transcripts heard by the desktop, for quick alias adding.
+  List<String> get recentHeard;
+
+  /// Updates the assistant name / primary wake word and its allowed aliases.
+  Future<void> setWakeIdentity({required String name, required List<String> aliases});
+
+  /// Updates when the wake word is required (`auto`, `on`, or `off`).
+  void setWakeMode(WakeMode mode);
+
   /// The conversation's model (the main brain), the workers' and computer use's (the
   /// computer-use workers, which use the Mac's and the phone's screens).
   ModelChoice get brainModel;
@@ -46,13 +71,12 @@ abstract interface class AssistantSettings implements Listenable {
 
   /// [code] one of [languageChoices], or null to follow the OS.
   Future<void> setLanguage(String? code);
-
 }
 
-/// Wake word mode: Minerva only takes what is said to her starting with "Minerva" (voice from the
-/// Mac or the phone; not Telegram or the display), always, never, or for [defaultWakeTimeout]
-/// minutes after a voice that is not the owner's ([WakeMode.auto]). Not a setting any more: the
-/// store's `wake_mode` and `wake_timeout`, else these defaults, read at launch.
+/// Wake word mode: the assistant only takes what is said starting with its wake word (voice from
+/// the Mac or the phone; not Telegram or the display), always, never, or for [defaultWakeTimeout]
+/// minutes after a voice that is not the owner's ([WakeMode.auto]). Configurable in settings
+/// (`kv.wake_mode`) and persisted across restarts alongside `kv.wake_timeout`.
 enum WakeMode { off, on, auto }
 
 const defaultWakeMode = WakeMode.auto;

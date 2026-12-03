@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app/main_view.dart';
+import '../app/settings.dart';
 
 import '../l10n/l10n.dart';
 import '../usage/usage_rings.dart';
@@ -24,10 +25,12 @@ class RemoteApp extends StatelessWidget {
   const RemoteApp({super.key});
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-        valueListenable: languageSetting,
-        builder: (context, language, _) => MaterialApp(
-          title: 'Minerva',
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([languageSetting, assistantNameSetting]),
+        builder: (context, _) {
+          final language = languageSetting.value;
+          return MaterialApp(
+          title: assistantNameSetting.value,
           debugShowCheckedModeBanner: false,
           theme: minervaTheme(background: Colors.black),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -35,7 +38,8 @@ class RemoteApp extends StatelessWidget {
           locale: language == null ? null : Locale(language),
           localeListResolutionCallback: (locales, _) => resolveLocale(locales),
           home: const RemoteHome(),
-        ),
+        );
+        },
       );
 }
 

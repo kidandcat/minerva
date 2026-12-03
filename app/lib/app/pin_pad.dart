@@ -5,15 +5,23 @@ import '../l10n/l10n.dart';
 import '../voice/voice_pin.dart';
 import 'assistant_ui.dart';
 import 'main_view.dart';
+import 'settings.dart';
 
 /// The PIN asked for over the orb to confirm an order is the owner's ([AssistantUi.pinPrompt]),
 /// on the Mac and on the phone.
 class PinPad extends StatefulWidget {
-  const PinPad({super.key, required this.prompt, required this.onSubmit, required this.onCancel});
+  const PinPad({
+    super.key,
+    required this.prompt,
+    required this.onSubmit,
+    required this.onCancel,
+    this.assistantName = defaultAssistantName,
+  });
 
   final PinPrompt prompt;
   final void Function(String pin) onSubmit;
   final VoidCallback onCancel;
+  final String assistantName;
 
   @override
   State<PinPad> createState() => _PinPadState();
@@ -62,7 +70,7 @@ class _PinPadState extends State<PinPad> {
             const SizedBox(height: 8),
             Text(l.confirmIdentityTitle, style: t.titleMedium?.copyWith(color: kAccent)),
             const SizedBox(height: 4),
-            Text(l.confirmIdentityPrompt, textAlign: TextAlign.center, style: t.bodySmall?.copyWith(color: Colors.white54)),
+            Text(l.confirmIdentityPrompt(widget.assistantName), textAlign: TextAlign.center, style: t.bodySmall?.copyWith(color: Colors.white54)),
             const SizedBox(height: 12),
             TextField(
               key: const ValueKey('pin-pad-field'),

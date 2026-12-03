@@ -17,6 +17,7 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage.dart';
 import '../voice/biometrics.dart';
+import '../voice/wake_word.dart';
 import 'pairing.dart';
 import 'phone_control.dart';
 import 'protocol.dart';
@@ -86,6 +87,14 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   /// The desktop has sent its settings.
   bool settingsKnown = false;
+  @override
+  String assistantName = defaultAssistantName;
+  @override
+  List<String> wakeAliases = WakeWord.defaultMinervaAliases;
+  @override
+  WakeMode wakeMode = defaultWakeMode;
+  @override
+  List<String> recentHeard = const [];
   @override
   ModelChoice brainModel = defaultBrainModel;
   @override
@@ -296,6 +305,24 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     fastUnavailable = m['fast_unavailable'] as String?;
     // The phone's screens follow the desktop's language too.
     languageSetting.value = validLanguage(m['language'] as String?);
+    final prevName = assistantName;
+    if (m['assistant_name'] is String) {
+      assistantName = WakeWord.normalizeName(m['assistant_name'] as String);
+      assistantNameSetting.value = assistantName;
+    }
+    if (m['wake_aliases'] is List) {
+      wakeAliases = List.unmodifiable(
+        WakeWord.normalizeAliases((m['wake_aliases'] as List).whereType<String>(), excludeName: assistantName),
+      );
+    } else if (assistantName != prevName) {
+      wakeAliases = WakeWord.defaultAliasesFor(assistantName);
+    }
+    if (m['wake_mode'] is String) {
+      wakeMode = WakeMode.values.where((v) => v.name == m['wake_mode']).firstOrNull ?? wakeMode;
+    }
+    if (m['recent_heard'] is List) {
+      recentHeard = List.unmodifiable((m['recent_heard'] as List).whereType<String>());
+    }
     notifyListeners();
   }
 
@@ -345,6 +372,24 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   Future<void> setLanguage(String? code) async {
     languageSetting.value = validLanguage(code);
     _set({'language': languageSetting.value});
+  }
+
+  @override
+  Future<void> setWakeIdentity({required String name, required List<String> aliases}) async {
+    final nextName = WakeWord.normalizeName(name);
+    final nextAliases = List<String>.unmodifiable(
+      WakeWord.normalizeAliases(aliases, excludeName: nextName),
+    );
+    assistantName = nextName;
+    wakeAliases = nextAliases;
+    assistantNameSetting.value = nextName;
+    _set({'assistant_name': nextName, 'wake_aliases': nextAliases});
+  }
+
+  @override
+  void setWakeMode(WakeMode mode) {
+    wakeMode = mode;
+    _set({'wake_mode': mode.name});
   }
 
 

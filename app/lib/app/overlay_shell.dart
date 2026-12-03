@@ -11,6 +11,7 @@ import 'assistant.dart';
 import 'desktop_window.dart';
 import 'idle_cursor.dart';
 import 'main_view.dart';
+import 'settings.dart';
 
 /// Everything Minerva draws on the desktop window, which covers the whole main screen,
 /// transparent and click-through (macos/Runner/MainFlutterWindow.swift):
@@ -249,6 +250,7 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                           enabled: t == 0 && !orbMode && _window.open,
                           onIdle: () => unawaited(_window.hideCursor()),
                           child: _Panel(
+                            title: a?.assistantName ?? assistantNameSetting.value,
                             onMove: (d) => setState(() => _panel = _fit(panel.shift(d), usable)),
                             onResize: (d) => setState(() => _panel = _fit(
                                   Rect.fromLTWH(
@@ -317,6 +319,7 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
 /// bottom-right corner to resize it.
 class _Panel extends StatelessWidget {
   const _Panel({
+    required this.title,
     required this.onMove,
     required this.onResize,
     required this.onDone,
@@ -324,6 +327,7 @@ class _Panel extends StatelessWidget {
     required this.child,
   });
 
+  final String title;
   final ValueChanged<Offset> onMove;
   final ValueChanged<Offset> onResize;
   final VoidCallback onDone;
@@ -355,7 +359,7 @@ class _Panel extends StatelessWidget {
                           const SizedBox(width: 10),
                           _CloseButton(onTap: onClose),
                           const Spacer(),
-                          Text('Minerva',
+                          Text(title,
                               style: TextStyle(
                                   fontSize: 12, letterSpacing: 2, color: kAccent.withValues(alpha: 0.6))),
                           const Spacer(),

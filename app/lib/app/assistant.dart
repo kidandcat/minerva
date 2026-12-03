@@ -139,9 +139,23 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Supertonic 3 speaker id the replies are read with (see [defaultVoice]).
   final int voice = defaultVoice;
 
+  /// Configured assistant name / primary wake word (default "Minerva"), saved in `kv.assistant_name`.
+  @override
+  String assistantName = defaultAssistantName;
+
+  /// Allowed wake-word aliases / variants, saved in `kv.wake_aliases`.
+  @override
+  List<String> wakeAliases = WakeWord.defaultMinervaAliases;
+
   /// Wake word mode (see [WakeMode]): [defaultWakeMode] unless the store's `wake_mode` says
   /// otherwise, read at launch.
+  @override
   WakeMode wakeMode = defaultWakeMode;
+
+  final _recentHeard = <String>[];
+
+  @override
+  List<String> get recentHeard => List.unmodifiable(_recentHeard);
 
   /// Minutes another voice keeps the wake word on, and the [VoiceGate]'s conversation window:
   /// [defaultWakeTimeout] unless the store's `wake_timeout` says otherwise, read at launch.
@@ -244,6 +258,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Listener _listener;
   bool _listenerReady = false;
   int _langSyncSeq = 0;
+  int _hwSyncSeq = 0;
   late final Speaker _speaker;
   /// The conversation, on [brainModel]'s provider (replaced when the user switches it).
   late BrainSession _brain;
@@ -507,6 +522,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       computerFallbacks = loadComputerFallbacks(store);
       limits = ProviderLimits(store: store, onChange: notifyListeners);
       activeBrainModel = limits.pick(brainChain);
+      assistantName = WakeWord.normalizeName(store.get('assistant_name'));
+      assistantNameSetting.value = assistantName;
+      wakeAliases = _loadWakeAliases(store.get('wake_aliases'), assistantName);
+      _wake.configure(name: assistantName, aliases: wakeAliases);
       wakeMode = WakeMode.values.where((m) => m.name == store.get('wake_mode')).firstOrNull ?? defaultWakeMode;
       final timeout = int.tryParse(store.get('wake_timeout') ?? '');
       wakeTimeout = timeout != null && timeout >= 1 ? timeout : defaultWakeTimeout;
@@ -571,6 +590,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         beforeComputerTool: (name, args) async {
           if (ComputerTools.needsScreen(name, args)) await _useMac(true);
         },
+        assistantName: () => assistantName,
       )
         ..addListener(notifyListeners)
         ..addListener(() => presence.workers = workers.runningIds);
@@ -628,12 +648,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ];
       final lang = speechLanguage;
       final langDir = models.sttDirIfInstalled(lang);
+      final hw = Listener.hotwordsFor(assistantName, wakeAliases);
       _speaker = await Speaker.start(modelDir: models.supertonic, voice: voice, language: lang);
       _listener = await Listener.start(
         vadModel: models.vad,
         parakeetDir: models.parakeet,
         language: lang,
         languageModelDir: langDir,
+        hotwords: hw.primary,
+        aliasHotwords: hw.aliases,
       );
       _listenerReady = true;
       if (langDir == null && models.hasLanguageStt(lang)) unawaited(_syncListenerLanguage());
@@ -727,8 +750,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     languageSetting.value = code;
     _speaker.language = speechLanguage;
     await _syncListenerLanguage();
-    final section = languagePromptSection(speechLanguage, strings);
-    if (tell) notify('[settings] The user changed Minerva\'s language.\n$section');
+    final section = languagePromptSection(speechLanguage, strings, assistantName: assistantName);
+    if (tell) notify('[settings] The user changed $assistantName\'s language.\n$section');
     notifyListeners();
     return section;
   }
@@ -759,6 +782,72 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   // ---------------------------------------------------------------- wake word
+
+  static List<String> _loadWakeAliases(String? raw, String name) {
+    if (raw == null) return WakeWord.defaultAliasesFor(name);
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return List.unmodifiable(
+          WakeWord.normalizeAliases(decoded.whereType<String>(), excludeName: name),
+        );
+      }
+    } catch (e) {
+      debugPrint('wake aliases load failed: $e');
+    }
+    return WakeWord.defaultAliasesFor(name);
+  }
+
+  @override
+  Future<void> setWakeIdentity({required String name, required List<String> aliases}) async {
+    final nextName = WakeWord.normalizeName(name);
+    final nextAliases = List<String>.unmodifiable(
+      WakeWord.normalizeAliases(aliases, excludeName: nextName),
+    );
+    final nameChanged = nextName != assistantName;
+    final aliasesChanged = !listEquals(nextAliases, wakeAliases);
+    if (!nameChanged && !aliasesChanged) return;
+    assistantName = nextName;
+    wakeAliases = nextAliases;
+    assistantNameSetting.value = nextName;
+    store.set('assistant_name', nextName == defaultAssistantName ? null : nextName);
+    final isDefaultAliases =
+        WakeWord.isDefaultName(nextName) && listEquals(nextAliases, WakeWord.defaultMinervaAliases);
+    store.set('wake_aliases', isDefaultAliases ? null : jsonEncode(nextAliases));
+    _wake.configure(name: nextName, aliases: nextAliases);
+    await _syncListenerHotwords();
+    if (nameChanged) {
+      notify(
+        '[settings] The user changed the assistant\'s name to "$nextName".\n${identityPromptSection(nextName)}',
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> _syncListenerHotwords() async {
+    if (!_listenerReady) return;
+    final seq = ++_hwSyncSeq;
+    final hw = Listener.hotwordsFor(assistantName, wakeAliases);
+    try {
+      await _listener.setHotwords(hw.primary, aliasHotwords: hw.aliases);
+    } catch (e) {
+      if (seq == _hwSyncSeq) debugPrint('stt hotwords: $e');
+    }
+  }
+
+  @override
+  void setWakeMode(WakeMode mode) {
+    if (mode == wakeMode) return;
+    wakeMode = mode;
+    store.set('wake_mode', mode == defaultWakeMode ? null : mode.name);
+    if (mode != WakeMode.auto) {
+      _foreignTimer?.cancel();
+      _foreignTimer = null;
+      _foreign = false;
+    }
+    debugPrint('wake word mode: ${mode.name}');
+    _wakeChanged();
+  }
 
   /// Speaker identification is always on (confirming the owner's voice needs it, and automatic
   /// wake word mode too): the model is downloaded the first time and loaded into the listener. If
@@ -1031,24 +1120,27 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       effort: r.effort,
       fast: r.fast,
       describe: true,
-      systemPrompt: buildSystemPrompt([
-        languagePromptSection(speechLanguage, strings),
-        MemoryTools.promptSection(store),
-        SkillTools.promptSection(_skillsDir),
-        projects.promptSection(statuses: {
-          for (final e in store.projectStatuses().entries) e.key: e.value.status,
-        }),
-        webhooks?.promptSection() ?? '',
-        telegram?.promptSection() ?? '',
-        externalMcp.promptSection(),
-        _levels.promptSection(),
-        // Codex has no tool search: it gets every tool upfront.
-        switch (choice.provider) {
-          BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
-          BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
-          BrainProvider.codex => '',
-        },
-      ]),
+      systemPrompt: buildSystemPrompt(
+        [
+          languagePromptSection(speechLanguage, strings, assistantName: assistantName),
+          MemoryTools.promptSection(store),
+          SkillTools.promptSection(_skillsDir),
+          projects.promptSection(statuses: {
+            for (final e in store.projectStatuses().entries) e.key: e.value.status,
+          }),
+          webhooks?.promptSection() ?? '',
+          telegram?.promptSection() ?? '',
+          externalMcp.promptSection(),
+          _levels.promptSection(),
+          // Codex has no tool search: it gets every tool upfront.
+          switch (choice.provider) {
+            BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
+            BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
+            BrainProvider.codex => '',
+          },
+        ],
+        assistantName: assistantName,
+      ),
       mcpUrl: choice.provider == BrainProvider.antigravity ? _mcpLoader.url : _mcp.url,
       toolSearch: true,
       workDir: '${store.dir}/brain',
@@ -1307,6 +1399,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'unavailable': [for (final p in unavailableProviders) p.name],
       'fast_unavailable': fastUnavailable,
       'language': languageSetting.value,
+      'assistant_name': assistantName,
+      'wake_aliases': wakeAliases,
+      'wake_mode': wakeMode.name,
+      'recent_heard': _recentHeard,
     });
   }
 
@@ -1338,6 +1434,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final code = m['language'] is String ? m['language'] as String : null;
       if (validLanguage(code) != languageSetting.value) unawaited(setLanguage(code));
     }
+    if (m.containsKey('wake_mode')) {
+      final mode = WakeMode.values.where((v) => v.name == m['wake_mode']).firstOrNull;
+      if (mode != null && mode != wakeMode) setWakeMode(mode);
+    }
+    if (m.containsKey('assistant_name') || m.containsKey('wake_aliases')) {
+      final nextName = m['assistant_name'] is String
+          ? WakeWord.normalizeName(m['assistant_name'] as String)
+          : assistantName;
+      final nextAliases = m['wake_aliases'] is List
+          ? WakeWord.normalizeAliases((m['wake_aliases'] as List).whereType<String>(), excludeName: nextName)
+          : wakeAliases;
+      if (nextName != assistantName || !listEquals(nextAliases, wakeAliases)) {
+        unawaited(setWakeIdentity(name: nextName, aliases: nextAliases));
+      }
+    }
   }
 
   @override
@@ -1364,6 +1475,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   // ---------------------------------------------------------------- input
+
+  static final _trimHeard = RegExp(r'''^[\s,.;:!?…\-–—"'“”‘’«»¿¡()]+|[\s,.;:!?…\-–—"'“”‘’«»¿¡()]+$''');
+  static final _heardSpaces = RegExp(r'\s+');
+
+  void _recordRecentHeard(String raw) {
+    final clean = raw.replaceAll(_trimHeard, '').replaceAll(_heardSpaces, ' ').trim();
+    if (clean.isEmpty || !WakeWord.hasWord(clean) || clean.length > WakeWord.maxEntryLength) return;
+    if (clean.split(' ').length > 4) return;
+    final key = WakeWord.fold(clean);
+    _recentHeard.removeWhere((item) => WakeWord.fold(item) == key);
+    _recentHeard.insert(0, clean);
+    if (_recentHeard.length > 6) _recentHeard.removeRange(6, _recentHeard.length);
+  }
 
   void _onMic(Float32List samples) {
     if (_muted || onPhone) return;
@@ -1397,22 +1521,23 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           return _heardNothing();
         }
         var said = e.text;
-        // "Minerva" was said: the orb flashes and a short beep sounds instead of the tick.
-        final named = WakeWord.strip(said) != null;
+        _recordRecentHeard(said);
+        // The configured wake word was said: the orb flashes and a short beep sounds instead of the tick.
+        final named = _wake.stripText(said) != null;
         if (wakeActive) {
-          // Only what begins with "Minerva" (or follows "Minerva" alone) is for her, also after it
-          // stopped her voice.
+          // Only what begins with the wake word (or follows it alone) is for the assistant, also
+          // after it stopped its voice.
           final speechStart = e.speechEnd.subtract(Duration(microseconds: (e.seconds * 1000000).round()));
           final rest = _wake.take(said, DateTime.now(), speechStart: speechStart);
           if (rest == null) {
             debugPrint('wake word: ignored ${e.seconds.toStringAsFixed(1)}s ("$said")'
-                '${wasBargeIn ? ', her voice stopped' : ''}');
+                '${wasBargeIn ? ', voice stopped' : ''}');
             return _heardNothing();
           }
           if (rest.isNotEmpty && rest != said) debugPrint('wake word: "$said"');
           if (busy && !wasBargeIn) _stopTurn();
           if (rest.isEmpty && said.isNotEmpty) {
-            debugPrint('wake word: "$said", the next utterance is for Minerva');
+            debugPrint('wake word: "$said", the next utterance is for $assistantName');
             _wakeCue();
             return _heardNothing();
           }

@@ -1127,8 +1127,8 @@ abstract class AppLocalizations {
   /// Subtitle of the phone's fingerprint prompt and of the PIN pad.
   ///
   /// In en, this message translates to:
-  /// **'Minerva isn\'t sure it was your voice.'**
-  String get confirmIdentityPrompt;
+  /// **'{name} isn\'t sure it was your voice.'**
+  String confirmIdentityPrompt(String name);
 
   /// Button of the fingerprint prompt that types the PIN instead.
   ///
@@ -1243,6 +1243,114 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The computer refused the pairing.'**
   String get pairDenied;
+
+  /// Settings dialog title and status bar tooltip for assistant name and wake word.
+  ///
+  /// In en, this message translates to:
+  /// **'Name & wake word'**
+  String get wakeSettingsTitle;
+
+  /// Text field label for the assistant's name and primary wake word.
+  ///
+  /// In en, this message translates to:
+  /// **'Assistant name / wake word'**
+  String get assistantNameLabel;
+
+  /// Helper text below the assistant name field.
+  ///
+  /// In en, this message translates to:
+  /// **'Used to wake the assistant, in its prompt and window title.'**
+  String get assistantNameHelp;
+
+  /// Section label for selecting wake word requirement mode.
+  ///
+  /// In en, this message translates to:
+  /// **'When to require the wake word'**
+  String get wakeModeLabel;
+
+  /// Wake mode option: turns on automatically when another voice is heard.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get wakeModeAuto;
+
+  /// Wake mode option: always require wake word.
+  ///
+  /// In en, this message translates to:
+  /// **'Always'**
+  String get wakeModeAlways;
+
+  /// Wake mode option: never require wake word.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get wakeModeOff;
+
+  /// Explanation for Auto wake mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Turns on automatically when another voice is heard.'**
+  String get wakeModeAutoHelp;
+
+  /// Explanation for Always wake mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Always required — ideal when two assistants share a room.'**
+  String get wakeModeAlwaysHelp;
+
+  /// Explanation for Off wake mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Never required; listens directly.'**
+  String get wakeModeOffHelp;
+
+  /// Header for the editable list of wake word aliases and misrecognitions.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed aliases / variants'**
+  String get wakeAliasesLabel;
+
+  /// Explanation under wake aliases header.
+  ///
+  /// In en, this message translates to:
+  /// **'Misrecognitions or synonyms that also trigger the wake word and boost local speech recognition. Separate several with commas.'**
+  String get wakeAliasesHelp;
+
+  /// Hint text inside the alias input field.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Atena, Athena, Tenea'**
+  String get wakeAliasesHint;
+
+  /// Button to add the entered alias or comma-separated aliases.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get wakeAliasesAdd;
+
+  /// Button to restore Minerva's default wake word aliases.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore defaults'**
+  String get wakeAliasesReset;
+
+  /// Empty state shown when no aliases are configured.
+  ///
+  /// In en, this message translates to:
+  /// **'No aliases yet — only the main name (and close spellings) will match.'**
+  String get wakeAliasesEmpty;
+
+  /// Header above recent short STT transcripts that can be tapped to add as aliases.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently heard — tap to add'**
+  String get wakeRecentHeard;
+
+  /// Summary count of configured wake word aliases.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{no aliases} =1{1 alias} other{{count} aliases}}'**
+  String wakeAliasCount(int count);
 }
 
 class _AppLocalizationsDelegate

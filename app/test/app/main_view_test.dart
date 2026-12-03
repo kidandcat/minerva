@@ -27,6 +27,8 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   String? error;
   @override
+  String assistantName = 'Minerva';
+  @override
   bool muted = false;
   @override
   String activity = '';

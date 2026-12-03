@@ -623,7 +623,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'confirm it\'s you before acting on what you said';
 
   @override
-  String get confirmIdentityPrompt => 'Minerva isn\'t sure it was your voice.';
+  String confirmIdentityPrompt(String name) {
+    return '$name isn\'t sure it was your voice.';
+  }
 
   @override
   String get confirmUsePin => 'Use PIN';
@@ -693,4 +695,72 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pairDenied => 'The computer refused the pairing.';
+
+  @override
+  String get wakeSettingsTitle => 'Name & wake word';
+
+  @override
+  String get assistantNameLabel => 'Assistant name / wake word';
+
+  @override
+  String get assistantNameHelp =>
+      'Used to wake the assistant, in its prompt and window title.';
+
+  @override
+  String get wakeModeLabel => 'When to require the wake word';
+
+  @override
+  String get wakeModeAuto => 'Auto';
+
+  @override
+  String get wakeModeAlways => 'Always';
+
+  @override
+  String get wakeModeOff => 'Off';
+
+  @override
+  String get wakeModeAutoHelp =>
+      'Turns on automatically when another voice is heard.';
+
+  @override
+  String get wakeModeAlwaysHelp =>
+      'Always required — ideal when two assistants share a room.';
+
+  @override
+  String get wakeModeOffHelp => 'Never required; listens directly.';
+
+  @override
+  String get wakeAliasesLabel => 'Allowed aliases / variants';
+
+  @override
+  String get wakeAliasesHelp =>
+      'Misrecognitions or synonyms that also trigger the wake word and boost local speech recognition. Separate several with commas.';
+
+  @override
+  String get wakeAliasesHint => 'e.g. Atena, Athena, Tenea';
+
+  @override
+  String get wakeAliasesAdd => 'Add';
+
+  @override
+  String get wakeAliasesReset => 'Restore defaults';
+
+  @override
+  String get wakeAliasesEmpty =>
+      'No aliases yet — only the main name (and close spellings) will match.';
+
+  @override
+  String get wakeRecentHeard => 'Recently heard — tap to add';
+
+  @override
+  String wakeAliasCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count aliases',
+      one: '1 alias',
+      zero: 'no aliases',
+    );
+    return '$_temp0';
+  }
 }

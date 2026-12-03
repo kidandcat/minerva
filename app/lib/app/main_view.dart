@@ -164,7 +164,14 @@ class MainView extends StatelessWidget {
                 if (a.pinPrompt case final prompt?)
                   ColoredBox(
                     color: const Color(0xA6000000),
-                    child: Center(child: PinPad(prompt: prompt, onSubmit: a.submitPin, onCancel: a.cancelPin)),
+                    child: Center(
+                      child: PinPad(
+                        prompt: prompt,
+                        onSubmit: a.submitPin,
+                        onCancel: a.cancelPin,
+                        assistantName: a.assistantName,
+                      ),
+                    ),
                   ),
               ],
             ),
