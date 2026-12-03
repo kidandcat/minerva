@@ -182,4 +182,20 @@ void main() {
     expect([s.cueSeq, calls], [2, 2]);
     s.dispose();
   });
+
+  test('micMuted setter notifies only on change', () {
+    final s = PresenceSignal();
+    var calls = 0;
+    s.addListener(() => calls++);
+    expect(s.micMuted, isFalse);
+    s.micMuted = false;
+    expect(calls, 0);
+    s.micMuted = true;
+    expect([s.micMuted, calls], [true, 1]);
+    s.micMuted = true;
+    expect(calls, 1);
+    s.micMuted = false;
+    expect([s.micMuted, calls], [false, 2]);
+    s.dispose();
+  });
 }

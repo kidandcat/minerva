@@ -182,6 +182,24 @@ abstract class AppLocalizations {
   /// **'Muted · turn the Mac\'s volume up to hear her'**
   String get micMuted;
 
+  /// Compact label on the status bar button while only the microphone is muted (Minerva still speaks).
+  ///
+  /// In en, this message translates to:
+  /// **'Mic muted'**
+  String get micOff;
+
+  /// Tooltip of the status bar microphone mute button when listening.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute microphone (⌘⇧M)'**
+  String get muteMicTooltip;
+
+  /// Tooltip of the status bar microphone mute button when mic is muted.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmute microphone (⌘⇧M)'**
+  String get unmuteMicTooltip;
+
   /// Status bar on the Mac while the phone remote is connected.
   ///
   /// In en, this message translates to:

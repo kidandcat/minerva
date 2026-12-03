@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/main_view.dart';
@@ -31,6 +32,8 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   bool muted = false;
   @override
+  bool micMuted = false;
+  @override
   String activity = '';
   @override
   String lastHeard = '';
@@ -53,6 +56,12 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   int homes = 0;
 
   @override
+  void toggleMicMute() {
+    micMuted = !micMuted;
+    notifyListeners();
+  }
+
+  @override
   void goHome() {
     homes++;
     display.callTool('clear', const {});
@@ -70,6 +79,7 @@ Future<_FakeAssistant> _pump(
   WidgetTester tester, {
   Size size = const Size(1280, 800),
   bool showDisplay = true,
+  bool showMicButton = false,
   Widget? leading = const SizedBox(width: 120, height: 34),
   Widget? board,
   List<Widget>? actions,
@@ -89,6 +99,7 @@ Future<_FakeAssistant> _pump(
           builder: (context, _) => MainView(
             assistant: a,
             showDisplay: showDisplay,
+            showMicButton: showMicButton,
             leading: leading,
             board: board,
             actions: actions ?? [IconButton(onPressed: () {}, icon: const Icon(Icons.tune))],
@@ -112,6 +123,7 @@ Future<void> _tearDown(WidgetTester tester, _FakeAssistant a) async {
 }
 
 final _home = find.byKey(StatusBar.homeKey);
+final _mic = find.byKey(StatusBar.micMuteKey);
 
 void main() {
   setUp(() {
@@ -289,6 +301,106 @@ void main() {
     });
   });
 
+  group('mic mute button & shortcut', () {
+    testWidgets('hidden when showMicButton is false; toggles micMuted and pill when true', (tester) async {
+      final off = await _pump(tester, showMicButton: false);
+      expect(_mic, findsNothing);
+      await _tearDown(tester, off);
+
+      final a = await _pump(tester, showMicButton: true);
+      expect(_mic, findsOneWidget);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+      expect(find.text('Micro silenciado'), findsNothing);
+
+      await tester.tap(_mic);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      expect(a.muted, isFalse);
+      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+      expect(find.text('Micro silenciado'), findsOneWidget);
+
+      await tester.tap(_mic);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+      expect(find.text('Micro silenciado'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('uses compact icon-only button on narrow windows and when output is muted', (tester) async {
+      final narrow = await _pump(tester, size: const Size(480, 700), leading: null, showMicButton: true);
+      narrow.toggleMicMute();
+      await tester.pump();
+      expect(_mic, findsOneWidget);
+      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+      expect(find.text('Micro silenciado'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, narrow);
+
+      final wide = await _pump(tester, showMicButton: true);
+      wide.muted = true;
+      wide.toggleMicMute();
+      await tester.pump();
+      expect(_mic, findsOneWidget);
+      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+      expect(find.text('Micro silenciado'), findsNothing);
+      expect(find.textContaining('Silenciada'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, wide);
+    });
+
+    testWidgets('⌘⇧M toggles micMuted in idle and with a form TextField focused; other combos ignored', (tester) async {
+      final a = await _pump(tester, showMicButton: true);
+
+      // Plain M, Shift+M, and ⌘M must not toggle.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+
+      // ⌘⇧M toggles in idle.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+
+      // Also toggles when a form TextField is focused.
+      expect(a.display.callTool('form', views['form']!), startsWith('ok'));
+      await _settle(tester);
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+  });
+
   test('RemoteAssistant.goHome clears show and full-screen html views', () {
     final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
     addTearDown(a.dispose);
@@ -297,5 +409,15 @@ void main() {
     a.goHome();
     expect(a.display.isEmpty, isTrue);
     expect(a.display.getState(), contains('display empty'));
+  });
+
+  test('RemoteAssistant applies state mic_muted without setting muted', () {
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
+    addTearDown(a.dispose);
+    a.handleMessage({'t': 'state', 'mode': 'idle', 'muted': false, 'mic_muted': true, 'wake': false});
+    expect(a.micMuted, isTrue);
+    expect(a.presence.micMuted, isTrue);
+    expect(a.muted, isFalse);
+    expect(a.presence.muted, isFalse);
   });
 }

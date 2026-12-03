@@ -298,6 +298,8 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                   opacity: const Interval(0.75, 1).transform(t),
                   child: _Orb(
                     presence: a.presence,
+                    micMuted: a.micMuted && !a.muted,
+                    onToggleMic: a.ready ? a.toggleMicMute : null,
                     onTap: _window.reason == 'away' ? () => unawaited(_window.show()) : null,
                     onMove: (d) => setState(() => _orb = _fit(orb.shift(d), screen).topLeft),
                     onDone: () {
@@ -459,6 +461,8 @@ class _GripPainter extends CustomPainter {
 class _Orb extends StatelessWidget {
   const _Orb({
     required this.presence,
+    required this.micMuted,
+    required this.onToggleMic,
     required this.onTap,
     required this.onMove,
     required this.onDone,
@@ -466,6 +470,8 @@ class _Orb extends StatelessWidget {
   });
 
   final PresenceSignal presence;
+  final bool micMuted;
+  final VoidCallback? onToggleMic;
   /// Opens the full view (null: tapping does nothing).
   final VoidCallback? onTap;
   final ValueChanged<Offset> onMove;
@@ -481,8 +487,31 @@ class _Orb extends StatelessWidget {
           onPanUpdate: (d) => onMove(d.delta),
           onPanEnd: (_) => onDone(),
           onSecondaryTap: onMenu,
-          child: ClipOval(
-            child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ClipOval(
+                child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
+              ),
+              if (micMuted)
+                Positioned(
+                  bottom: 4,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onToggleMic,
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xD90E0810),
+                        border: Border.all(color: kPresenceMicMutedAccent, width: 1.2),
+                      ),
+                      child: const Icon(Icons.mic_off_rounded, size: 14, color: Color(0xFFFF8BA7)),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       );

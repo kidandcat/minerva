@@ -17,11 +17,19 @@ const Color kPresenceAccent = Color(0xFFA87CFF);
 /// data being worked on).
 const Color kPresenceAccent2 = Color(0xFF4FD8FF);
 
-/// Accent the presence fades to while the microphone is muted.
+/// Accent the presence fades to while the Mac output is muted.
 const Color kPresenceMutedAccent = Color(0xFFFF2A2A);
 
-/// What the second accent fades to while the microphone is muted.
+/// What the second accent fades to while the Mac output is muted.
 const Color kPresenceMutedAccent2 = Color(0xFFFF6A3C);
+
+/// Accent the presence fades to while only the microphone is muted (Minerva still speaks):
+/// muted rose-magenta, distinct from normal violet, wake blue, worker amber and output-muted red.
+const Color kPresenceMicMutedAccent = Color(0xFFE05E80);
+
+/// What the second (input) accent fades to while only the microphone is muted: dim slate-plum,
+/// quieting the ice-blue input aura while keeping Minerva's voice core alive.
+const Color kPresenceMicMutedAccent2 = Color(0xFF6B5D7A);
 
 /// Accent the presence fades to while wake word mode is on.
 const Color kPresenceWakeAccent = Color(0xFF3D7BFF);
@@ -94,6 +102,9 @@ class PresenceFrame extends ChangeNotifier {
   /// Mute blend, 0 (normal accent) .. 1 (muted red), eased over time.
   double muted = 0;
 
+  /// Mic-only mute blend, 0 (normal accent) .. 1 (rose-magenta), eased over time; under [muted].
+  double micMuted = 0;
+
   /// Wake word blend, 0 (normal accent) .. 1 (blue), eased over time; under [muted].
   double wake = 0;
 
@@ -139,19 +150,20 @@ class PresenceFrame extends ChangeNotifier {
   /// out of the shell, and one that ended widens as it fades.
   final Float64List workerScale = Float64List(workerRings)..fillRange(0, workerRings, 1);
 
-  /// [accent] blended toward [kPresenceWakeAccent] by [wake], then toward
-  /// [kPresenceMutedAccent] by [muted].
+  /// [accent] blended toward [kPresenceWakeAccent] by [wake], [kPresenceCueAccent] by [cue],
+  /// [kPresenceMicMutedAccent] by [micMuted], and [kPresenceMutedAccent] by [muted].
   Color tint(Color accent) {
     var base = wake <= 0 ? accent : Color.lerp(accent, kPresenceWakeAccent, wake)!;
     if (cue > 0) base = Color.lerp(base, kPresenceCueAccent, 0.85 * cue)!;
+    if (micMuted > 0) base = Color.lerp(base, kPresenceMicMutedAccent, micMuted)!;
     return muted <= 0 ? base : Color.lerp(base, kPresenceMutedAccent, muted)!;
   }
 
-  /// [kPresenceAccent2] blended toward its wake word color by [wake], then
-  /// toward its muted color by [muted].
+  /// [kPresenceAccent2] blended toward its wake word, cue, mic-muted and output-muted colors.
   Color get tint2 {
     var base = wake <= 0 ? kPresenceAccent2 : Color.lerp(kPresenceAccent2, kPresenceWakeAccent2, wake)!;
     if (cue > 0) base = Color.lerp(base, kPresenceCueAccent, 0.85 * cue)!;
+    if (micMuted > 0) base = Color.lerp(base, kPresenceMicMutedAccent2, micMuted)!;
     return muted <= 0 ? base : Color.lerp(base, kPresenceMutedAccent2, muted)!;
   }
 
@@ -385,6 +397,7 @@ class _PresenceViewState extends State<PresenceView> {
       ..fillRange(0, 4, 0)
       ..[widget.signal.mode.index] = 1;
     _frame.muted = widget.signal.muted ? 1 : 0;
+    _frame.micMuted = widget.signal.micMuted ? 1 : 0;
     _frame.wake = widget.signal.wake ? 1 : 0;
     for (var i = 0; i < PresenceFrame.workerRings; i++) {
       _frame.work[i] = widget.signal.workerOn(i) ? 1 : 0;
@@ -495,6 +508,10 @@ class _PresenceViewState extends State<PresenceView> {
     _frame.muted +=
         (mutedTarget - _frame.muted) * (1 - math.exp(-dt / _muteTau));
     if ((_frame.muted - mutedTarget).abs() < 1e-3) _frame.muted = mutedTarget;
+    final micMutedTarget = signal.micMuted ? 1.0 : 0.0;
+    _frame.micMuted +=
+        (micMutedTarget - _frame.micMuted) * (1 - math.exp(-dt / _muteTau));
+    if ((_frame.micMuted - micMutedTarget).abs() < 1e-3) _frame.micMuted = micMutedTarget;
     final wakeTarget = signal.wake ? 1.0 : 0.0;
     _frame.wake += (wakeTarget - _frame.wake) * (1 - math.exp(-dt / _muteTau));
     if ((_frame.wake - wakeTarget).abs() < 1e-3) _frame.wake = wakeTarget;
@@ -578,6 +595,7 @@ class _PresenceViewState extends State<PresenceView> {
         target >= PresenceMode.thinking.index ||
         signal.level > 0.02 ||
         _frame.muted != mutedTarget ||
+        _frame.micMuted != micMutedTarget ||
         _frame.wake != wakeTarget ||
         _frame.cue > 0 ||
         settling;

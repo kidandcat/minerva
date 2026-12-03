@@ -77,6 +77,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   bool muted = false;
   @override
+  bool micMuted = false;
+  @override
   String activity = '';
   @override
   String lastHeard = '';
@@ -218,6 +220,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.workers = [for (final id in m['workers'] as List? ?? const []) (id as num).toInt()];
         muted = m['muted'] == true;
         presence.muted = muted;
+        micMuted = m['mic_muted'] == true;
+        presence.micMuted = micMuted;
         wakeActive = m['wake'] == true;
         presence.wake = wakeActive;
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
@@ -432,6 +436,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   @override
   void cancelPin() => _endPinEntry(null);
+
+  @override
+  void toggleMicMute() {}
 
   @override
   void goHome() {

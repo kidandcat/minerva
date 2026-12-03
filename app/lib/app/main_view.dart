@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../display/display.dart';
 import '../l10n/l10n.dart';
@@ -80,6 +81,7 @@ class MainView extends StatelessWidget {
     this.board,
     this.compactOrb = 180,
     this.showDisplay = true,
+    this.showMicButton = false,
     this.background,
   });
 
@@ -101,6 +103,9 @@ class MainView extends StatelessWidget {
   /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
   final bool showDisplay;
 
+  /// Shows the mic-only mute button in the status bar and enables the ⌘⇧M shortcut.
+  final bool showMicButton;
+
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
   final Color? background;
@@ -118,7 +123,10 @@ class MainView extends StatelessWidget {
       );
     }
     final showing = showDisplay && !a.display.isEmpty;
-    return LayoutBuilder(builder: (context, box) {
+    return _MicMuteShortcut(
+      enabled: showMicButton,
+      onToggle: a.toggleMicMute,
+      child: LayoutBuilder(builder: (context, box) {
       final screen = Size(box.maxWidth, box.maxHeight - StatusBar.height);
       final layout = OrbLayout.of(screen);
       final showBoard = !showing && board != null;
@@ -184,10 +192,12 @@ class MainView extends StatelessWidget {
             leading: leading,
             jobs: board == null || !showBoard || !layout.showSides,
             onHome: showing ? a.goHome : null,
+            onToggleMic: showMicButton ? a.toggleMicMute : null,
           ),
         ],
       );
-    });
+    }),
+    );
   }
 }
 
@@ -199,11 +209,13 @@ class StatusBar extends StatelessWidget {
     this.leading,
     this.jobs = true,
     this.onHome,
+    this.onToggleMic,
   });
 
   static const height = 52.0;
 
   static const homeKey = ValueKey('home-button');
+  static const micMuteKey = ValueKey('mic-mute-button');
 
   final AssistantUi assistant;
   final List<Widget> actions;
@@ -216,6 +228,9 @@ class StatusBar extends StatelessWidget {
   /// on screen). It lives in the bar, under the view, so it never covers the view nor changes
   /// its size.
   final VoidCallback? onHome;
+
+  /// Mutes or unmutes only the microphone without muting Minerva's voice (null: no mic button).
+  final VoidCallback? onToggleMic;
 
   @override
   Widget build(BuildContext context) {
@@ -265,16 +280,125 @@ class StatusBar extends StatelessWidget {
             ),
             const SizedBox(width: 16),
           ],
-          if (a.muted && !narrow)
+          if (a.muted && !narrow) ...[
             Text(l.micMuted,
                 style: t.bodySmall?.copyWith(color: Colors.redAccent.withValues(alpha: 0.8))),
+            const SizedBox(width: 8),
+          ],
           if (a.ready && a.linkNote.isNotEmpty && !narrow) ...[
             const SizedBox(width: 16),
             Text(a.linkNote, style: t.bodySmall?.copyWith(color: kAccent)),
+            const SizedBox(width: 8),
           ],
+          if (onToggleMic != null)
+            _MicMuteButton(
+              micMuted: a.micMuted,
+              outputMuted: a.muted,
+              narrow: narrow,
+              onPressed: onToggleMic!,
+            ),
           ...actions,
         ],
       ),
     );
   }
+}
+
+class _MicMuteButton extends StatelessWidget {
+  const _MicMuteButton({
+    required this.micMuted,
+    required this.outputMuted,
+    required this.narrow,
+    required this.onPressed,
+  });
+
+  final bool micMuted;
+  final bool outputMuted;
+  final bool narrow;
+  final VoidCallback onPressed;
+
+  static const _activeFg = Color(0xFFFF8BA7);
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    if (!micMuted) {
+      return IconButton(
+        key: StatusBar.micMuteKey,
+        tooltip: l.muteMicTooltip,
+        onPressed: onPressed,
+        icon: const Icon(Icons.mic_none_rounded, color: Colors.white54),
+      );
+    }
+    if (!narrow && !outputMuted) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Tooltip(
+          message: l.unmuteMicTooltip,
+          child: TextButton.icon(
+            key: StatusBar.micMuteKey,
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              foregroundColor: _activeFg,
+              backgroundColor: kPresenceMicMutedAccent.withValues(alpha: 0.18),
+              side: BorderSide(color: kPresenceMicMutedAccent.withValues(alpha: 0.55)),
+              shape: const StadiumBorder(),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: const Icon(Icons.mic_off_rounded, size: 18),
+            label: Text(l.micOff),
+          ),
+        ),
+      );
+    }
+    return IconButton(
+      key: StatusBar.micMuteKey,
+      tooltip: l.unmuteMicTooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        backgroundColor: kPresenceMicMutedAccent.withValues(alpha: 0.18),
+        side: BorderSide(color: kPresenceMicMutedAccent.withValues(alpha: 0.55)),
+      ),
+      icon: const Icon(Icons.mic_off_rounded, color: _activeFg),
+    );
+  }
+}
+
+/// Listens to ⌘⇧M without claiming widget focus (so [PinPad] and text fields keep theirs).
+class _MicMuteShortcut extends StatefulWidget {
+  const _MicMuteShortcut({required this.enabled, required this.onToggle, required this.child});
+
+  final bool enabled;
+  final VoidCallback onToggle;
+  final Widget child;
+
+  @override
+  State<_MicMuteShortcut> createState() => _MicMuteShortcutState();
+}
+
+class _MicMuteShortcutState extends State<_MicMuteShortcut> {
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  bool _onKey(KeyEvent e) {
+    if (!widget.enabled || e is! KeyDownEvent) return false;
+    if (e.logicalKey != LogicalKeyboardKey.keyM) return false;
+    final kb = HardwareKeyboard.instance;
+    if (!kb.isMetaPressed || !kb.isShiftPressed || kb.isControlPressed || kb.isAltPressed) return false;
+    widget.onToggle();
+    return true;
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

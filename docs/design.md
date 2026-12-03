@@ -815,7 +815,7 @@ works on the desktop; it uses the phone when the user asks for something there.
     injected messages).
 - **Protocol** (`app/lib/remote/protocol.dart`), inside the encrypted channel: audio frames are byte 0 =
   kind (1 mic, phone→desktop; 2 voice, desktop→phone) then PCM16LE. JSON messages:
-  - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,wake}`, `stop`, `reset`,
+  - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,mic_muted?,wake}`, `stop`, `reset`,
     `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo; `phone_*` act on the phone), `partial{name,json}`, `cancel_partial`,
     `settings{brain,workers,computer,brain_fallbacks,worker_fallbacks,computer_fallbacks,active_brain,limits,catalogs,catalog,unavailable,fast_unavailable,language,assistant_name,wake_aliases,wake_mode,recent_heard}` (whenever they change);
   - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
@@ -1096,7 +1096,14 @@ barge-in.
   or within 2 s after it started, the barge-in is treated as a continuation: the previous transcript
   and the new one are merged and sent as one turn. Latency stays low and split sentences are fixed;
   tested live.
-- **Activation**: Minerva always listens while the app runs. There is no mute button or key.
+- **Activation & mic-only mute**: Minerva listens while the window is open, unless the user
+  mutes the microphone via the status bar mic button (`StatusBar.micMuteKey`), `⌘⇧M`, or the
+  menu bar / orb context menu (`Mute microphone`). Unlike output muting, mic mute (`micMuted`)
+  only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`
+  and drops tap frames, and `Assistant` resets VAD/wake-word and ignores mic audio): Minerva
+  **keeps speaking normally** via TTS — worker reports, routines, webhooks and display turns
+  still play aloud (useful when running two Minervas side by side so one does not hear the
+  other). Clicking again or pressing `⌘⇧M` resumes listening immediately.
 - **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
   Minerva, so she is muted:
   - She doesn't listen and doesn't speak.
@@ -1279,7 +1286,10 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   - *Speaking*: the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
     voice contour blooms around the shell; the bars turn violet.
   - *Muted* (the Mac's sound off or at 0): both colors fade to red.
-  - *Wake word mode active*: both colors fade to blue (muted wins over it).
+  - *Mic muted* (mic-only mute button / `⌘⇧M`; Minerva still speaks): accents fade to muted
+    rose-magenta / slate-plum (`kPresenceMicMutedAccent`, `kPresenceMicMutedAccent2`); the orb
+    rests in *Idle* unless thinking or speaking, and output *Muted* wins over it.
+  - *Wake word mode active*: both colors fade to blue (mic mute and output muted win over it).
   - *Background workers*: each running worker gets an amber ring of its own around the shell,
     with a satellite travelling along it (up to eight; past that newer workers
     wait for a ring). A new ring grows out of the shell; when its worker ends it flares, widens and
@@ -1339,6 +1349,10 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   home button appears at the bottom-left of the status bar (after the usage rings, so it never
   covers the view or changes its size or overflow). Tapping it clears the view and returns to the
   idle screen, syncing with the phone/desktop (`home` / `clear`) without telling the brain.
+- **Mic mute button**: in the status bar on the Mac (`StatusBar.micMuteKey`, shortcut `⌘⇧M`, also
+  in the menu bar and orb context menu). Shows a rose-magenta `Mic muted` pill while active (compact
+  icon on narrow windows or when output is also muted) and a small `mic_off` badge on the floating
+  overlay orb that unmutes on tap.
 - **No scrolling**: one view = one screen; views are kept short.
 - **Board around the orb**: while nothing is shown on the display, `ProjectsPanel` floats around
   the orb (`OrbLayout` in `main_view.dart`, keeping the visible `0.6 * shortestSide` orb clear) and

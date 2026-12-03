@@ -1,7 +1,10 @@
-/* Menu bar item and window context menu (AppDelegate.swift). */
 "Open Minerva" = "Abrir Minerva";
 "Quit Minerva" = "Salir de Minerva";
+"Mute microphone" = "Silenciar micrófono";
+"Unmute microphone" = "Activar micrófono";
 "Using the Mac · Open Minerva to come back" = "Usando el Mac · Abrir Minerva para volver";
+"Using the Mac · mic muted · Open Minerva to come back" = "Usando el Mac · micro silenciado · Abrir Minerva para volver";
 "Phone connected" = "Móvil conectado";
 "Listening on this Mac" = "Escuchando en este Mac";
+"Microphone muted · still speaking" = "Micrófono silenciado · sigue hablando";
 "In the background · the Mac is not listening" = "En segundo plano · el Mac no escucha";

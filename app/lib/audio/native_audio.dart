@@ -16,6 +16,7 @@ class NativeAudio {
   StreamSubscription<dynamic>? _sub;
   bool _playing = false;
   bool _running = false;
+  bool _micMuted = false;
 
   /// Echo-cancelled mic audio, 16 kHz mono.
   Stream<Float32List> get mic => _mic.stream;
@@ -31,12 +32,15 @@ class NativeAudio {
   /// The engine is on: the Mac's mic is open and its speaker plays.
   bool get running => _running;
 
+  /// Only the microphone input is muted (speaker playback keeps running).
+  bool get micMuted => _micMuted;
+
   Future<String> start({required int playRate}) async {
     _sub ??= _events.receiveBroadcastStream().listen((e) {
       final m = e as Map;
       switch (m['t']) {
         case 'mic':
-          _mic.add(m['d'] as Float32List);
+          if (!_micMuted) _mic.add(m['d'] as Float32List);
         case 'out':
           _out.add((m['d'] as Float32List, m['sr'] as int));
         case 'idle':
@@ -47,6 +51,16 @@ class NativeAudio {
     final format = (await _methods.invokeMethod<String>('start', {'playRate': playRate}))!;
     _running = true;
     return format;
+  }
+
+  /// Mutes or unmutes only the microphone input while keeping speaker playback running.
+  Future<void> setMicMuted(bool muted) async {
+    _micMuted = muted;
+    try {
+      await _methods.invokeMethod('setMicMuted', muted);
+    } on MissingPluginException {
+      // Tests or platforms without a native mic-mute handler.
+    }
   }
 
   /// Stops the engine and releases the mic (the menu bar mic indicator goes away).

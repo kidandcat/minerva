@@ -53,6 +53,9 @@ class DesktopWindow extends ChangeNotifier {
   /// Minerva works in other apps.
   VoidCallback? onOpenRequested;
 
+  /// The user toggled mic mute from the macOS menu bar or orb context menu.
+  VoidCallback? onToggleMicMute;
+
   bool _outputSilent = false;
 
   /// Nobody can hear the Mac: its output is muted or at volume 0 (the native side watches it).
@@ -74,6 +77,8 @@ class DesktopWindow extends ChangeNotifier {
           _apply(call.arguments as Map);
         case 'openRequested':
           onOpenRequested?.call();
+        case 'toggleMicMute':
+          onToggleMicMute?.call();
         case 'outputSilent':
           _applyOutputSilent(call.arguments);
       }
@@ -146,6 +151,9 @@ class DesktopWindow extends ChangeNotifier {
 
   /// Minerva's menu (open, quit), at the mouse.
   Future<void> contextMenu() => _invoke('contextMenu');
+
+  /// Updates the native menu bar / orb context menu mic-mute state.
+  Future<void> setMicMuted(bool muted) => _invoke('setMicMuted', muted);
 
   static List<double> _list(Rect r) => [r.left, r.top, r.width, r.height];
 

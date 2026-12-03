@@ -68,6 +68,15 @@ class AppLocalizationsEs extends AppLocalizations {
   String get micMuted => 'Silenciada · sube el volumen del Mac para oírla';
 
   @override
+  String get micOff => 'Micro silenciado';
+
+  @override
+  String get muteMicTooltip => 'Silenciar micrófono (⌘⇧M)';
+
+  @override
+  String get unmuteMicTooltip => 'Activar micrófono (⌘⇧M)';
+
+  @override
   String get linkNoteOnPhone => 'Móvil conectado · el Mac está en silencio';
 
   @override

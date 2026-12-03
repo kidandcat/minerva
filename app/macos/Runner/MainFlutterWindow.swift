@@ -22,16 +22,17 @@ import webview_flutter_wkwebview
 ///            other apps of the Mac (reason "computer") or while the user is in another app (reason
 ///            "away"). It never keeps the keyboard: the app the user (or Minerva) works in stays
 ///            in front. It goes back to open or hidden afterwards.
-/// Minerva is muted while the Mac's output is muted or at volume 0 ([OutputVolume]): there is no
-/// mute key or button.
+/// Minerva is muted while the Mac's output is muted or at volume 0 ([OutputVolume]); separately,
+/// [micMuted] lets the user mute only the microphone while Minerva keeps speaking.
 ///
 /// Method channel `minerva/window`:
 ///   Dart → native  state() -> State   setOverlay({on, reason})   show()   hide()
 ///                  setHitRects([[x, y, w, h]])   setPanel([x, y, w, h])   setOrb([x, y])
 ///                  contextMenu()   setLanguage({code, save})   systemLanguages() -> [String]
-///                  outputSilent() -> bool
+///                  outputSilent() -> bool   setMicMuted(bool)
 ///   native → Dart  state(State)   openRequested()   (the user asked for the window while it is
 ///                  the orb)   outputSilent(bool)   (the Mac's output was muted or set to volume 0, or back)
+///                  toggleMicMute()   (from the menu bar / orb context menu)
 /// State: {open, overlay, reason, insets: [left, top, right, bottom] (the menu bar and the Dock),
 /// panel: [x, y, w, h], orb: [x, y] or nil}. Rects are in points from the window's top-left.
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
@@ -46,6 +47,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   /// The user has the window open (not closed).
   private(set) var userOpen = false
+  /// Only the microphone is muted (Minerva still speaks).
+  private(set) var micMuted = false
   private(set) var overlay = false
   /// Why the window is the orb: "phone" or "computer".
   private(set) var overlayReason = "phone"
@@ -200,6 +203,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       result(AppDelegate.systemLanguages)
     case "outputSilent":
       result(output.silent)
+    case "setMicMuted":
+      micMuted = call.arguments as? Bool ?? false
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -273,6 +279,10 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     hideWindow()
     return false
+  }
+
+  func toggleMicMute() {
+    channel?.invokeMethod("toggleMicMute", arguments: nil)
   }
 
   /// The user closes the full view: the window goes away (the orb stays while it is one).
@@ -596,6 +606,7 @@ final class OutputVolume {
 ///   start({playRate})   -> String (formats)  starts the engine
 ///   play(Float32List)   schedules mono samples at playRate
 ///   stop()              drops everything queued/playing
+///   setMicMuted(bool)   mutes/unmutes mic capture while keeping playback running
 ///   shutdown()          stops the engine and releases the mic (start again to resume)
 /// Event channel `minerva/audio_events` (maps):
 ///   {t: "mic", d: Float32List}           echo-cancelled mic audio, 16 kHz mono
@@ -612,6 +623,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
   private let lock = NSLock()
   private var pending = 0
   private var generation = 0
+  private var micMuted = false
 
   init(messenger: FlutterBinaryMessenger) {
     methods = FlutterMethodChannel(name: "minerva/audio", binaryMessenger: messenger)
@@ -657,6 +669,9 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     case "stop":
       stopPlayback()
       result(nil)
+    case "setMicMuted":
+      setMicMuted(call.arguments as? Bool ?? false)
+      result(nil)
     case "shutdown":
       shutdown()
       result(nil)
@@ -678,6 +693,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
       input.voiceProcessingOtherAudioDuckingConfiguration =
         AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
     }
+    input.isVoiceProcessingInputMuted = isMicMuted
 
     let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: playRate, channels: 1,
                                    interleaved: false)!
@@ -695,6 +711,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
       throw NSError(domain: "minerva", code: 1, userInfo: [NSLocalizedDescriptionKey: "no converter for \(inFormat)"])
     }
     input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buf, _ in
+      guard let self = self, !self.isMicMuted else { return }
       let n = buf.frameLength
       guard n > 0, let src = buf.floatChannelData else { return }
       let mono = AVAudioPCMBuffer(pcmFormat: monoIn, frameCapacity: n)!
@@ -715,7 +732,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
       }
       if out.frameLength == 0 { return }
       let data = Data(bytes: out.floatChannelData![0], count: Int(out.frameLength) * 4)
-      self?.send(["t": "mic", "d": FlutterStandardTypedData(float32: data)])
+      self.send(["t": "mic", "d": FlutterStandardTypedData(float32: data)])
     }
 
     // What is actually being played, for the presence animation.
@@ -736,6 +753,21 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     lock.lock()
     defer { lock.unlock() }
     return pending > 0
+  }
+
+  private var isMicMuted: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return micMuted
+  }
+
+  private func setMicMuted(_ muted: Bool) {
+    lock.lock()
+    micMuted = muted
+    lock.unlock()
+    if let engine = engine, engine.inputNode.isVoiceProcessingEnabled {
+      engine.inputNode.isVoiceProcessingInputMuted = muted
+    }
   }
 
   private func play(_ data: Data) {

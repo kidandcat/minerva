@@ -83,11 +83,21 @@ class PresenceSignal extends ChangeNotifier {
 
   bool _muted = false;
 
-  /// Whether the microphone is muted; the view fades the accent to red.
+  /// Whether Minerva is output-muted (Mac sound off or at 0); the view fades the accent to red.
   bool get muted => _muted;
   set muted(bool value) {
     if (value == _muted) return;
     _muted = value;
+    notifyListeners();
+  }
+
+  bool _micMuted = false;
+
+  /// Whether only the microphone is muted (Minerva still speaks); the view fades to rose-magenta.
+  bool get micMuted => _micMuted;
+  set micMuted(bool value) {
+    if (value == _micMuted) return;
+    _micMuted = value;
     notifyListeners();
   }
 

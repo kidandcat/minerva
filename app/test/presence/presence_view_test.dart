@@ -164,6 +164,35 @@ void main() {
       signal.dispose();
     });
 
+    testWidgets('micMuted smoothly eases frame.micMuted 0 -> 1 -> 0', (tester) async {
+      final signal = PresenceSignal();
+      await tester.pumpWidget(_host(signal, compact: false));
+      await tester.pump();
+      final frame = (tester
+              .widget<CustomPaint>(find.descendant(of: find.byType(PresenceView), matching: find.byType(CustomPaint)))
+              .painter! as PresenceFallbackPainter)
+          .frame;
+      expect(frame.micMuted, 0);
+
+      signal.micMuted = true;
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(frame.micMuted, inExclusiveRange(0.0, 1.0));
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(frame.micMuted, 1.0);
+
+      signal.micMuted = false;
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(frame.micMuted, inExclusiveRange(0.0, 1.0));
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(frame.micMuted, 0.0);
+      await tester.pumpWidget(const SizedBox());
+      signal.dispose();
+    });
+
     testWidgets('stops while tickers are muted and resumes after', (
       tester,
     ) async {
@@ -294,6 +323,23 @@ void main() {
         PresenceView.orbRect(const Size(122, 122), compact: true),
         const Rect.fromLTWH(0, 0, 122, 122),
       );
+    });
+
+    test('tint and tint2 apply micMuted palette over wake and yield to output muted', () {
+      final frame = PresenceFrame();
+      expect(frame.tint(kPresenceAccent), kPresenceAccent);
+      expect(frame.tint2, kPresenceAccent2);
+
+      frame
+        ..wake = 1
+        ..micMuted = 1;
+      expect(frame.tint(kPresenceAccent), kPresenceMicMutedAccent);
+      expect(frame.tint2, kPresenceMicMutedAccent2);
+
+      frame.muted = 1;
+      expect(frame.tint(kPresenceAccent), kPresenceMutedAccent);
+      expect(frame.tint2, kPresenceMutedAccent2);
+      frame.dispose();
     });
   });
 

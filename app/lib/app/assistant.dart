@@ -460,6 +460,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   bool get muted => _muted;
 
+  bool _micMuted = false;
+  @override
+  bool get micMuted => _micMuted;
+
 
 
   /// Last thing the user said (shown in the status bar).
@@ -692,6 +696,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         ..addListener(_pushUsage)
         ..start();
       window.onOpenRequested = () => unawaited(_useMac(false));
+      window.onToggleMicMute = toggleMicMute;
       await window.init();
 
       window.addListener(_syncAudio);
@@ -1349,7 +1354,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onPhoneMic(Float32List samples) {
-    if (_muted) return;
+    if (_muted || _micMuted) return;
     _listener.add(samples);
   }
 
@@ -1371,6 +1376,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       // Ids of the running workers, for the orb's satellites.
       'workers': ready ? workers.runningIds.toList() : const <int>[],
       'muted': _muted,
+      'mic_muted': _micMuted,
       'wake': wakeActive,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
@@ -1460,8 +1466,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   /// Minerva is muted while nobody can hear the Mac: its output muted or at volume 0 (not while a
-  /// phone is connected: it speaks there). There is no mute button: the volume is the mute. Muted,
-  /// the mic is off and what she would say is held, or written on Telegram ([_ask]).
+  /// phone is connected: it speaks there). Muted, the mic is off and what she would say is held,
+  /// or written on Telegram ([_ask]).
   void _syncOutput() {
     final m = window.outputSilent && !onPhone;
     if (m == _muted) return;
@@ -1473,6 +1479,33 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (!m) _drainNotices();
     notifyListeners();
   }
+
+  /// Mutes or unmutes only the microphone (does not enter output-muted [muted] mode: TTS,
+  /// workers, routines, webhooks and display keep speaking normally).
+  void setMicMuted(bool m) {
+    if (m == _micMuted) return;
+    debugPrint('mic mute: ${m ? 'on' : 'off'}');
+    _micMuted = m;
+    presence.micMuted = m;
+    unawaited(audio.setMicMuted(m));
+    unawaited(window.setMicMuted(m));
+    if (m) {
+      _wake.reset();
+      if (_listenerReady) _listener.reset();
+      if (_userSpeaking) {
+        _userSpeaking = false;
+        _barged = false;
+        _carry = '';
+      }
+      if (!_playing) presence.reset();
+      _drainNotices();
+    }
+    _updatePresence();
+    notifyListeners();
+  }
+
+  @override
+  void toggleMicMute() => setMicMuted(!_micMuted);
 
   // ---------------------------------------------------------------- input
 
@@ -1490,12 +1523,16 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onMic(Float32List samples) {
-    if (_muted || onPhone) return;
+    if (_muted || _micMuted || onPhone) return;
     _listener.add(samples);
     if (!audio.isPlaying) presence.addAudio(samples, 16000);
   }
 
   void _onHeard(HeardEvent e) {
+    if (_micMuted) {
+      if (_userSpeaking) _heardNothing();
+      return;
+    }
     switch (e) {
       case SpeechStarted():
         _userSpeaking = true;
@@ -2250,15 +2287,33 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return s.isEmpty ? '' : Speaker.cleanForSpeech('$s.');
   }
 
+  @visibleForTesting
+  static PresenceMode presenceModeFor({
+    required bool playing,
+    required bool pendingTts,
+    required bool firstAudioReady,
+    required bool brainBusy,
+    required bool muted,
+    required bool micMuted,
+  }) =>
+      playing || (pendingTts && firstAudioReady)
+          ? PresenceMode.speaking
+          : brainBusy || pendingTts
+              ? PresenceMode.thinking
+              : muted || micMuted
+                  ? PresenceMode.idle
+                  : PresenceMode.listening;
+
   void _updatePresence() {
     if (!ready) return;
-    final mode = _playing || _pendingTts > 0 && _firstAudioAt != null
-        ? PresenceMode.speaking
-        : _brain.busy || _pendingTts > 0
-            ? PresenceMode.thinking
-            : _muted
-                ? PresenceMode.idle
-                : PresenceMode.listening;
+    final mode = presenceModeFor(
+      playing: _playing,
+      pendingTts: _pendingTts > 0,
+      firstAudioReady: _firstAudioAt != null,
+      brainBusy: _brain.busy,
+      muted: _muted,
+      micMuted: _micMuted,
+    );
     if (presence.mode != mode) presence.mode = mode;
   }
 

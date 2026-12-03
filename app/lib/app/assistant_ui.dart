@@ -19,9 +19,14 @@ abstract interface class AssistantUi implements Listenable {
   bool get ready;
   String? get error;
 
-  /// Minerva is muted: nobody can hear the Mac (its output muted or at volume 0). There is no
-  /// mute button; the volume is the mute.
+  /// Minerva is muted: nobody can hear the Mac (its output muted or at volume 0).
   bool get muted;
+
+  /// Only the microphone is muted by the user: Minerva does not listen, but still speaks normally.
+  bool get micMuted;
+
+  /// Toggles [micMuted] (mic-only mute without silencing TTS output).
+  void toggleMicMute();
 
   /// What the brain is doing right now ("Buscando en la web…"), or empty.
   String get activity;

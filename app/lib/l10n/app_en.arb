@@ -76,6 +76,18 @@
   "@micMuted": {
     "description": "Status bar note while nobody can hear the Mac (output muted or at volume 0)."
   },
+  "micOff": "Mic muted",
+  "@micOff": {
+    "description": "Compact label on the status bar button while only the microphone is muted (Minerva still speaks)."
+  },
+  "muteMicTooltip": "Mute microphone (⌘⇧M)",
+  "@muteMicTooltip": {
+    "description": "Tooltip of the status bar microphone mute button when listening."
+  },
+  "unmuteMicTooltip": "Unmute microphone (⌘⇧M)",
+  "@unmuteMicTooltip": {
+    "description": "Tooltip of the status bar microphone mute button when mic is muted."
+  },
   "linkNoteOnPhone": "Phone connected · the Mac is silent",
   "@linkNoteOnPhone": {
     "description": "Status bar on the Mac while the phone remote is connected."

@@ -117,6 +117,11 @@ class AppDelegate: FlutterAppDelegate, NSMenuDelegate {
       title: Self.localized("Open Minerva"), action: #selector(openWindow), keyEquivalent: "")
     open.target = self
     menu.addItem(open)
+    let mic = NSMenuItem(
+      title: Self.localized("Mute microphone"), action: #selector(toggleMicMute), keyEquivalent: "")
+    mic.tag = 2
+    mic.target = self
+    menu.addItem(mic)
     menu.addItem(.separator())
     menu.addItem(NSMenuItem(
       title: Self.localized("Quit Minerva"),
@@ -129,12 +134,26 @@ class AppDelegate: FlutterAppDelegate, NSMenuDelegate {
     guard let w = window else { return }
     let state =
       w.overlay && w.overlayReason != "away"
-      ? (w.overlayReason == "computer" ? "Using the Mac · Open Minerva to come back" : "Phone connected")
-      : w.userOpen ? "Listening on this Mac" : "In the background · the Mac is not listening"
+      ? (w.overlayReason == "computer"
+          ? (w.micMuted
+              ? "Using the Mac · mic muted · Open Minerva to come back"
+              : "Using the Mac · Open Minerva to come back")
+          : "Phone connected")
+      : w.userOpen
+          ? (w.micMuted ? "Microphone muted · still speaking" : "Listening on this Mac")
+          : "In the background · the Mac is not listening"
     menu.item(withTag: 1)?.title = Self.localized(state)
+    if let mic = menu.item(withTag: 2) {
+      mic.title = Self.localized(w.micMuted ? "Unmute microphone" : "Mute microphone")
+      mic.isEnabled = w.userOpen && !(w.overlay && w.overlayReason == "phone")
+    }
   }
 
   @objc private func openWindow() {
     window?.showNormal()
+  }
+
+  @objc private func toggleMicMute() {
+    window?.toggleMicMute()
   }
 }
