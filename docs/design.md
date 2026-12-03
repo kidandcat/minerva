@@ -1438,9 +1438,10 @@ inside (`hasRing`); a model's own week and windows of other lengths are only in 
 - **Fill** = what is left (full with the whole limit, emptying as it is spent).
 - **Color** = the **projection**, never what is left (a deliberate rule): the
   percent the limit would reach by its reset at the pace so far (`UsageWindow.projectAt`,
-  `UsageProjection.percent`). **≥ 100 % → full red** (it runs out before the reset, or already
-  has). Below it a gradient (`paceColor`): green up to 70 %, to amber at 85 %, to red as it nears
-  100 %. Spending less than the limit is never a problem: it stays green. In the first tenth of a
+  `UsageProjection.percent`). Clear steps (`paceColor`): **green** up to 70 %, turning **yellow**
+  by 85 % and yellow up to 100 % (it lasts, if only just); **orange** from 100 % to 105 % (it runs
+  out right at the reset); **plain red past 105 %** (it runs out before the reset) and when it
+  already ran out. Spending less than the limit is never orange or red. In the first tenth of a
   window, or without a reset time, the pace means little and what is spent stands in for it.
 - **Several limits**: each dial ring takes the worst projection of its own limit and of the
   provider's limits without a ring, each counted on the ring closest in length (`dialRings`), so the

@@ -12,7 +12,7 @@ import 'usage.dart';
 /// per provider, its logo in the middle and two rings around it, the plan's five hours outside
 /// and its week inside (see [hasRing]), each full with the whole limit left and emptying as it is
 /// spent. Their color is where the spending is heading by the reset, not what is left: green,
-/// through amber to red as the projection nears 100 %, red from there (see [paceColor] and
+/// yellow as the projection nears 100 %, orange up to 105 % and red past it (see [paceColor] and
 /// [dialRings]). Hovering a dial (tapping it on a touch screen) enlarges it and opens a card with
 /// each limit's percent left, reset and projection, a model's own limits too. Nothing when no
 /// provider could be read.
@@ -43,16 +43,21 @@ class UsageRings extends StatelessWidget {
 }
 
 /// A limit's color (its ring, its percent left, its outlook line) for the percent it is projected
-/// to reach by the reset ([UsageProjection.percent]): green up to 70 %, amber at 85 %, nearing red
-/// as it approaches 100 %, and full red from 100 % on (it runs out before the reset, or already
-/// has). Spending less than the limit is never a problem: it stays green.
+/// to reach by the reset ([UsageProjection.percent]), in clear steps: green up to 70 %, turning
+/// yellow by 85 % and yellow up to 100 % (it lasts, if only just), orange from 100 % to 105 % (it
+/// runs out right at the reset), and plain red past 105 % (it runs out before the reset, or already
+/// has). Spending less than the limit is never a problem: it is never orange or red.
 Color paceColor(double projected) {
-  const green = Color(0xFF4ADE80), amber = Color(0xFFFFB020), red = Color(0xFFFF5C5C);
-  if (projected >= 100) return red;
-  if (projected >= 85) return Color.lerp(amber, red, (projected - 85) / 15)!;
-  if (projected >= 70) return Color.lerp(green, amber, (projected - 70) / 15)!;
-  return green;
+  if (projected > 105) return paceRed;
+  if (projected >= 100) return paceOrange;
+  if (projected >= 85) return paceYellow;
+  if (projected > 70) return Color.lerp(paceGreen, paceYellow, (projected - 70) / 15)!;
+  return paceGreen;
 }
+
+/// [paceColor]'s steps.
+const paceGreen = Color(0xFF4ADE80), paceYellow = Color(0xFFFACC15), paceOrange = Color(0xFFFF8A00);
+const paceRed = Color(0xFFFF2E2E);
 
 /// The rings from the outside in: the plan's own limits first (shortest window outermost), then
 /// the ones of a model or model group.

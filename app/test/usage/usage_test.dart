@@ -135,35 +135,47 @@ void main() {
       expect(p.runsOutAt, isNull);
     });
 
-    test('the color goes by the projection: green to 70 %, amber at 85 %, red from 100 %', () {
+    test('the color goes by the projection: green to 70 %, yellow to 100 %, orange to 105 %, then red', () {
       final half = DateTime(2026, 11, 26, 12, 30);
       expect([for (final used in <double>[10, 35, 45, 50, 55]) session(used).projectAt(half).percent.round()],
           [20, 70, 90, 100, 110]);
-      expect(paceColor(70), paceColor(0));
-      expect(paceColor(85), const Color(0xFFFFB020));
-      expect(paceColor(100), const Color(0xFFFF5C5C));
-      expect(paceColor(273), paceColor(100));
-      // Redder (less green) the closer it gets to 100 %.
-      final greens = [for (final p in <double>[70, 78, 85, 92, 99, 100]) paceColor(p).g];
-      for (var i = 1; i < greens.length; i++) {
-        expect(greens[i], lessThan(greens[i - 1]));
-      }
+      expect([for (final p in <double>[0, 50, 70]) paceColor(p)], everyElement(paceGreen));
+      expect([for (final p in <double>[85, 90, 96, 99.9]) paceColor(p)], everyElement(paceYellow));
+      expect([for (final p in <double>[100, 102, 105]) paceColor(p)], everyElement(paceOrange));
+      expect([for (final p in <double>[105.1, 110, 154, 273, double.infinity]) paceColor(p)], everyElement(paceRed));
+      // Green turns yellow between 70 % and 85 %, never orange or red.
+      final between = paceColor(78);
+      expect(between, isNot(anyOf(paceGreen, paceYellow)));
+      expect(between.r, greaterThan(paceGreen.r));
+      expect(between.r, lessThan(paceYellow.r));
+      // The steps are unmistakable: no two alike, and red has (almost) no green or blue in it.
+      expect({paceGreen, paceYellow, paceOrange, paceRed}, hasLength(4));
+      expect((paceRed.r, paceRed.g < 0.2, paceRed.b < 0.2), (1.0, true, true));
+    });
+
+    test('the two cases that showed the same dark orange: 96 % is yellow, 154 % red', () {
+      final half = DateTime(2026, 11, 26, 12, 30);
+      expect(paceColor(session(48).projectAt(half).percent), paceYellow);
+      expect(paceColor(session(77).projectAt(half).percent), paceRed);
     });
 
     test('when it would run out, if before the reset', () {
       // An hour in (a fifth of the window), 40 % spent: 200 % by the reset, out at 12:30.
       final p = session(40).projectAt(DateTime(2026, 11, 26, 11));
       expect(p.projected, closeTo(200, 0.01));
-      expect(paceColor(p.percent), paceColor(100));
+      expect(paceColor(p.percent), paceRed);
       expect(p.runsOutAt, DateTime(2026, 11, 26, 12, 30));
-      // Exactly 100 % at the reset: it does not run out before it, but it is red.
+      // Exactly 100 % at the reset: it does not run out before it, but it is orange.
       final exact = session(50).projectAt(DateTime(2026, 11, 26, 12, 30));
-      expect((exact.runsOutAt, paceColor(exact.percent)), (null, paceColor(100)));
+      expect((exact.runsOutAt, paceColor(exact.percent)), (null, paceOrange));
     });
 
     test('a spent limit is red; early in a window or with no reset, what is spent decides', () {
       final spent = session(100).projectAt(DateTime(2026, 11, 26, 14));
-      expect((spent.percent, spent.spent, spent.projected), (100, true, null));
+      expect((spent.percent, spent.spent, spent.projected), (double.infinity, true, null));
+      expect(paceColor(spent.percent), paceRed);
+      // Even in the last minutes of its window, when its pace would only reach about 100 %.
+      expect(paceColor(session(100).projectAt(DateTime(2026, 11, 26, 14, 59)).percent), paceRed);
       // Twenty minutes in (under a tenth of the window): 15 % spent is no projection yet.
       final early = session(15).projectAt(DateTime(2026, 11, 26, 10, 20));
       expect((early.percent, early.projected), (15, null));
@@ -191,7 +203,7 @@ void main() {
       expect([for (final (w, pace) in rings) (w.kind, pace.round())], [(UsageKind.session, 16), (UsageKind.week, 273)]);
       expect([for (final (w, pace) in rings) (w.leftAt(now).round(), paceColor(pace))], [
         (97, paceColor(0)),
-        (45, paceColor(100)),
+        (45, paceRed),
       ]);
     });
 
@@ -237,7 +249,7 @@ void main() {
       final p = tueReset.projectAt(wed);
       expect(tueReset.leftAt(wed).round(), 83);
       expect(p.projected!.round(), 126);
-      expect(paceColor(p.percent), paceColor(100));
+      expect(paceColor(p.percent), paceRed);
       expect(p.runsOutAt, isNotNull);
       expect(
         (p.runsOutAt!.year, p.runsOutAt!.month, p.runsOutAt!.day, p.runsOutAt!.weekday, p.runsOutAt!.hour),
@@ -261,7 +273,7 @@ void main() {
       final start = resetWeek.subtract(const Duration(days: 7));
       final atEarliest = week(17).projectAt(start.add(const Duration(minutes: 1008)));
       expect(atEarliest.projected, closeTo(170, 0.01));
-      expect(paceColor(atEarliest.percent), paceColor(100));
+      expect(paceColor(atEarliest.percent), paceRed);
       expect(atEarliest.runsOutAt, isNotNull);
       expect(atEarliest.runsOutAt!.isBefore(resetWeek), isTrue);
 
@@ -406,7 +418,7 @@ void main() {
       expect(find.textContaining('projected 200% by the reset · runs out around'), findsOneWidget);
       // Colored by the projection, not by what is left: 60 % left is red at 200 %, 70 % left of a
       // week four days in (about 52 %) is green.
-      expect(tester.widget<Text>(find.text('60% left')).style?.color, paceColor(100));
+      expect(tester.widget<Text>(find.text('60% left')).style?.color, paceRed);
       expect(tester.widget<Text>(find.text('70% left')).style?.color, paceColor(0));
 
       await mouse.moveTo(const Offset(600, 10));

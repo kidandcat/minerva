@@ -56,7 +56,8 @@ class UsageWindow {
     final spent = usedAt(now);
     final reset = resetsAt;
     final len = length;
-    if (spent >= 100) return UsageProjection(spent, spent: true);
+    // Already out: as bad as it gets, whatever the time left.
+    if (spent >= 100) return const UsageProjection(double.infinity, spent: true);
     // No reset time (a window that has not started) or no length: judged by what is spent.
     if (reset == null || len == null || !reset.isAfter(now)) return UsageProjection(spent);
     final start = reset.subtract(len);
@@ -102,7 +103,7 @@ class UsageWindow {
 /// the percent it would reach by the reset (null when it can't tell: no reset time, or the window
 /// has barely started), [runsOutAt] when it would reach 100 % if that is before the reset.
 /// [spent]: it already ran out. [percent] is what the limit's color goes by (see
-/// usage_rings.dart's `paceColor`): the projection, else what is spent.
+/// usage_rings.dart's `paceColor`): the projection, else what is spent, infinite once spent.
 class UsageProjection {
   const UsageProjection(this.percent, {this.projected, this.runsOutAt, this.spent = false});
 
