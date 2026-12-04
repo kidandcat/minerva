@@ -24,8 +24,11 @@ const String htmlBaseUrl = 'https://display.minerva.invalid/';
 /// What a page may load. Scripts run inline or from a few well-known CDNs (whatever runs in the
 /// page can call minerva.send), no frames (a frame from elsewhere would reach the bridge too), no
 /// plugins, forms that post away or base URL tricks. A page's own policy can only narrow it.
+/// Styles must be allowed inline explicitly: without style-src they fall back to default-src,
+/// which blocks every <style> and style="" (the theme's too).
 const String htmlContentPolicy =
     "default-src 'self' https: data: blob:; "
+    "style-src 'self' 'unsafe-inline' https: data: blob:; "
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://unpkg.com "
     'https://cdnjs.cloudflare.com https://esm.sh; '
     "worker-src 'self' blob:; frame-src 'none'; child-src 'none'; object-src 'none'; "
@@ -80,9 +83,17 @@ const String _bridge =
     '_data:function(d){this.data=d;'
     'if(typeof this.onData==="function"){try{this.onData(d)}catch(e){post({t:"error",v:"onData: "+e})}}'
     'window.dispatchEvent(new CustomEvent("minerva-data",{detail:d}))}};'
+    // An element that failed (a script, image or stylesheet) fires a bare Event: name it.
     'window.addEventListener("error",function(e){var t=e.target;'
-    'if(t&&t!==window&&(t.src||t.href)){post({t:"error",v:"failed to load "+(t.src||t.href)});return}'
-    'post({t:"error",v:(e.message||"error")+(e.lineno?" (line "+e.lineno+")":"")})},true);'
+    'if(t&&t!==window&&t.nodeType===1){var u=t.src||t.href;if(u&&u.baseVal!==undefined)u=u.baseVal;'
+    'post({t:"error",v:u?"failed to load "+u:"<"+t.tagName.toLowerCase()+"> failed"});return}'
+    'var m=e.message||(e.error&&e.error.message)||String(e.error||"error");'
+    'if(/^Script error\\.?\$/.test(m))m+=" (a script from another origin failed: load it with crossorigin=\'anonymous\' to see why)";'
+    'var f=e.filename&&e.filename!==location.href?" in "+e.filename:"";'
+    'post({t:"error",v:m+(e.lineno?" (line "+e.lineno+(e.colno?":"+e.colno:"")+f+")":f)})},true);'
+    'document.addEventListener("securitypolicyviolation",function(e){'
+    'post({t:"error",v:"blocked by the page policy: "+(e.effectiveDirective||e.violatedDirective)+" "+(e.blockedURI||"inline")'
+    '+(e.lineNumber?" (line "+e.lineNumber+")":"")})});'
     'window.addEventListener("unhandledrejection",function(e){var r=e.reason;'
     'post({t:"error",v:"unhandled rejection: "+(r&&r.message||r)})});'
     'var ce=console.error;console.error=function(){'
@@ -294,7 +305,10 @@ class _DisplayHtmlState extends State<DisplayHtml> {
 
   void _addError(String text) {
     final String one = text.replaceAll('\n', ' ');
-    _status.errors.add(one.length > 300 ? '${one.substring(0, 299)}…' : one);
+    final String clipped = one.length > 300 ? '${one.substring(0, 299)}…' : one;
+    // The same error from every frame of an animation would push out the first, useful one.
+    if (_status.errors.contains(clipped)) return;
+    _status.errors.add(clipped);
     if (_status.errors.length > 5) _status.errors.removeAt(0);
     if (kDebugMode) debugPrint('[html ${widget.componentId}] $one');
     _report();

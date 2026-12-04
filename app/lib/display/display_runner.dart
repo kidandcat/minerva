@@ -13,14 +13,14 @@ import 'html_widgets.dart' show capturePages;
 /// the desktop and on the phone remote.
 class DisplayRunner {
   /// The display tools whose call changes what is shown (replayed when the display moves).
-  static const mutating = {'show', 'update', 'form', 'video', 'html', 'clear'};
+  static const mutating = {'show', 'update', 'form', 'video', 'html', 'graph', 'clear'};
 
   /// Runs [name] and, for calls that change the view, waits for it to lay out and adds a
   /// warning when it does not fit. Returns the result text (starting with "error:" on failure).
   static Future<String> run(DisplayController display, String name, Map<String, dynamic> args) async {
     final text = display.callTool(name, args);
     if (text.startsWith('error:')) return text;
-    if (const {'show', 'update', 'form', 'html'}.contains(name)) {
+    if (const {'show', 'update', 'form', 'html', 'graph'}.contains(name)) {
       // Bounded: a hidden or minimised window produces no frames.
       await frame();
       await frame();
@@ -30,7 +30,7 @@ class DisplayRunner {
         out = '$out\nwarning: the view does not fit the screen; about ${cut.round()} px '
             'at the bottom are cut off (the display never scrolls). Update it to show less.';
       }
-      // Custom pages: wait for them to load and report their JS errors.
+      // Custom pages and graphs: wait for them to load and report their JS errors.
       final pages = await display.settleHtml();
       if (pages.isNotEmpty) out = '$out\n$pages';
       return out;
@@ -112,7 +112,7 @@ class DisplayLog {
 
   /// A video call without a url controls the video on screen instead.
   static bool _opensView(String name, Map<String, dynamic> args) =>
-      const {'show', 'form', 'html'}.contains(name) ||
+      const {'show', 'form', 'html', 'graph'}.contains(name) ||
       (name == 'video' && '${args['url'] ?? ''}'.trim().isNotEmpty);
 
   /// Replays the logged calls through [run] (after a reset of that display).

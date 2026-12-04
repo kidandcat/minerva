@@ -7,6 +7,8 @@ library;
 
 import 'dart:convert';
 
+import 'graph_model.dart';
+
 /// Catalog component names (A2UI `component` values) per node type.
 const Map<String, String> catalogNames = {
   'heading': 'DHeading',
@@ -26,6 +28,7 @@ const Map<String, String> catalogNames = {
   'grid': 'DGrid',
   'form': 'DForm',
   'html': 'DHtml',
+  'graph': 'DGraph',
 };
 
 const Set<String> layoutTypes = {'row', 'column', 'grid'};
@@ -59,6 +62,11 @@ const Map<String, String> _typeAliases = {
   'webview': 'html',
   'page': 'html',
   'custom': 'html',
+  'diagram': 'graph',
+  'network': 'graph',
+  'dag': 'graph',
+  'flowchart': 'graph',
+  'tree': 'graph',
 };
 
 const Map<String, String> _idPrefixes = {
@@ -272,6 +280,7 @@ class NodeParser {
     if (layoutTypes.contains(type)) {
       node.children.addAll(parseList(raw['children'] ?? raw['items']));
     }
+    if (type == 'graph') warnings.addAll(graphWarnings(id, node.props));
     return node;
   }
 
@@ -361,6 +370,8 @@ class NodeParser {
         final num? h = numOf(raw['height']);
         if (h != null) p['height'] = h.toDouble();
         if (raw['fill'] == true) p['fill'] = true;
+      case 'graph':
+        p.addAll(normalizeGraph(raw));
       case 'form':
         copyStr('title', []);
         copyStr('intro', ['text']);
@@ -582,6 +593,33 @@ Map<String, Map<String, dynamic>> flattenToComponents(DisplayNode root) {
     };
   }
   return out;
+}
+
+/// Marks what takes the height a view leaves (`grow`): graphs without a height of their own
+/// at the top of the view, and rows holding one. True when there is any (the view then gets
+/// the page's height instead of its content's).
+bool markGrow(DisplayNode root) {
+  bool grows(DisplayNode n) => n.type == 'graph' && n.props['height'] == null;
+  final top = <String>[];
+  for (final DisplayNode c in root.children) {
+    if (c.type == 'row') {
+      final List<String> inside = [for (final g in c.children) if (grows(g)) g.id];
+      if (inside.isEmpty) {
+        c.props.remove('grow');
+      } else {
+        c.props['grow'] = inside;
+        top.add(c.id);
+      }
+    } else if (grows(c)) {
+      top.add(c.id);
+    }
+  }
+  if (top.isEmpty) {
+    root.props.remove('grow');
+  } else {
+    root.props['grow'] = top;
+  }
+  return top.isNotEmpty;
 }
 
 /// Finds the node with [id] and its parent in [root].

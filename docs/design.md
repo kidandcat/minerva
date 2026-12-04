@@ -291,7 +291,7 @@ rest when a task needs it (`lib/mcp/tool_catalog.dart`).
   `read_skill`), workers (`start_worker`, `computer_use`, `message_worker`) and `telegram_send_file`.
   The Mac's and the phone's screen tools are no longer the brain's (2026-12-01): they belong to the
   computer-use worker (3.5).
-- **Deferred**: everything else (`form`, `video`, `set_language`, `camera`, the vault, external MCP
+- **Deferred**: everything else (`form`, `video`, `graph`, `set_language`, `camera`, the vault, external MCP
   servers, `forget_memory`, skill and worker admin, `project_status`, routines, webhooks, voices).
   The prompt gets a "More tools" section (`ToolCatalog.promptSection`): one line per tool or family
   with what it is for, how this brain loads one, and that a tool is never "missing" before checking
@@ -409,9 +409,48 @@ CSRF). Tools (v0):
 | `form` | Show a form and **wait** for submit (by click or voice), return the values. Fields of type `secret` are never returned (see 3.9). |
 | `video` | Play a video URL, with controls the agent can also drive (pause, seek). |
 | `html` | A page the brain programs itself (HTML/CSS/JS in a WebView) when no catalog item fits: games, simulations, custom charts. Theme CSS variables and a `minerva` bridge (`data`, `onData`, `send`, `state`) are injected; the call returns once loaded, with JS errors. Also an inline `html` node inside `show`. |
+| `graph` | Deferred. A diagram laid out for the brain (also a `graph` node inside `show`): see "Graphs" below. |
 | `clear` | Clear the surface. |
 | `get_state` | Compact widget tree of what is on screen, ordinals, form values, last user actions. |
 | `snapshot` | Capture of Minerva's own window (display and orb), longest side ≤ 1024 px, so the brain can check how a view looks. PNG (it has transparent corners, so it is not made a JPEG). |
+
+**Graphs** (`graph` tool / show node; `lib/display/graph_model.dart`, `graph_widgets.dart`,
+`assets/graph/`, 2026-12-04). The brain used to draw diagrams in `html` by hand: huge SVGs, hand-placed
+coordinates, overflow. Now it gives only structure and the page lays it out:
+
+- `nodes`: strings or `{id, label?, sub?, kind?, color?, shape? (box|pill|circle|diamond|tri), ports?, hl?}`;
+  `ports` are strings or `{id, label?, side? (top|bottom|left|right)}`; without a side, a port faces the
+  node it connects to. `kind` picks a theme colour (same kind, same colour).
+- `edges`: `{from, to, fromPort?, toPort?, label?, arrow? (to|from|both|none), hl?, dash?}` or
+  `[from, to, label?]`; `"node:port"` names a port when no node is called that.
+- `layout`: `layered` (dagre, default) | `tree` (d3-hierarchy) | `force` (d3-force); `dir` TB|LR|BT|RL;
+  `directed`. Many aliases are accepted (`dag`, `network`, `source`/`target`, `group`...).
+- `steps`: strings or `{caption, nodes?, edges?, hl?}`; a step without nodes/edges keeps the previous
+  step's. The page shows the caption and ◀ ▶ buttons (also arrow keys) and animates nodes that stay
+  from their old position to the new one (650 ms; a timer finishes it when the window is hidden,
+  where WebKit stops requestAnimationFrame). In `force`, a step starts from the previous step's
+  positions (new nodes next to a known neighbour) so the picture does not jump. `update {id, set:{step:n}}` moves to a step; `set:{nodes|edges|steps}`
+  replaces them, the rest is kept.
+- Highlighted nodes/edges use the accent; everything else dims while something is highlighted.
+- Fit: the SVG `viewBox` scales the whole layout into the available box (never overflows). A graph
+  without `height` fills what the view leaves (`markGrow` marks it and the rows holding it, `_column`
+  / `_row` wrap them in `Expanded`, and the view is laid out bounded like html/form).
+- A tap on a node sends `[display] tapped node "label" (id) in graph g, step s/N in "title"`.
+- The result and `get_state` say `graph g: N nodes, M edges, layered TB; step s/N; "caption"` plus
+  page errors, and warn about edges to missing nodes or undeclared ports.
+- The libraries are bundled assets (dagre 3.1.4, d3-dispatch/quadtree/timer/force/hierarchy; licences
+  in `assets/graph/vendor/LICENSES.md`), inlined into the page: no CDN.
+- The full schema lives in the deferred `graph` tool because `show` is capped at 1,700 bytes; `show`
+  lists the node type with a pointer to it.
+
+**html pages: CSP and error detail** (fixed 2026-12-04). The page CSP had no `style-src`, so it fell
+back to `default-src`, which has no `'unsafe-inline'`: every `<style>` block and `style=""` attribute
+was blocked (including Minerva's own theme block), so layouts looked "ignored", and each blocked
+`<style>` fired a bare `error` event the bridge reported as `JS ERRORS: error`. Since 199c3be
+(2026-11-28). Now `style-src 'self' 'unsafe-inline' https: data: blob:`; the bridge reports element
+errors as `failed to load <url>` / `<tag> failed`, script errors with message, line:col and file (a
+`Script error.` gets a `crossorigin` hint), and CSP violations as `blocked by the page policy:
+<directive> <uri|inline> (line N)`.
 
 **The display never scrolls.** A view that does not fit is cut at the bottom (with a fade). The view
 measures how much is hidden after layout; `show` / `update` / `form` / `html` then return a warning
@@ -1382,7 +1421,7 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 ## 7. UX
 
 - Full-window display, no chat. Bottom: mic state, thinking strip, last transcript (fades).
-- **One view at a time**: every `show`, `form`, `video` or `html` replaces what is on screen; there
+- **One view at a time**: every `show`, `form`, `video`, `html` or `graph` replaces what is on screen; there
   is no history of previous views.
 - **Home button**: while a view is on screen (`show`, `form`, `video`, `html`), a small, discreet
   home button appears at the bottom-left of the status bar (after the usage rings, so it never

@@ -13,6 +13,7 @@ import '../brain/untrusted.dart';
 import 'catalog.dart' show DisplayActions, formPath;
 import 'form_widgets.dart' show formatFieldValue;
 import 'genui_adapter.dart';
+import 'graph_model.dart';
 import 'partial_json.dart';
 import 'theme.dart';
 import 'tool_specs.dart';
@@ -31,6 +32,9 @@ class DisplayViewEntry {
 
   /// Drawn edge to edge, without the title (videos and full custom pages).
   bool edgeToEdge = false;
+
+  /// Gets the page's height, like a form, because something in it takes what is left (a graph).
+  bool fills = false;
 
   /// The A2UI surface rendering this view.
   final String surfaceId;
@@ -169,11 +173,15 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     Duration timeout = const Duration(seconds: 4),
   }) async {
     List<DisplayNode> pages() => [
-      ...?current?.root.walk().where((n) => n.type == 'html'),
+      ...?current?.root.walk().where((n) => n.type == 'html' || n.type == 'graph'),
     ];
     if (pages().isEmpty) return '';
     bool ready(DisplayNode n) {
       final HtmlStatus? st = _htmlStatus[n.id];
+      if (n.type == 'graph') {
+        // Laid out (it reports its step), or failed.
+        return st != null && st.loaded && (st.state != null || st.errors.isNotEmpty);
+      }
       return st != null && st.html == n.props['html'] && st.loaded;
     }
 
@@ -183,7 +191,36 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     }
     // Scripts that run after load (timers, module imports) fail a little later.
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    return [for (final n in pages()) _htmlLine(n)].join('\n');
+    return [for (final n in pages()) n.type == 'graph' ? _graphLine(n) : _htmlLine(n)].join('\n');
+  }
+
+  /// A graph: its size, layout and step, and how its page is doing.
+  String _graphLine(DisplayNode n) {
+    final Map<String, dynamic> g = graphOf(n.props);
+    final List<Map<String, dynamic>> frames = graphFrames(g);
+    final HtmlStatus? st = _htmlStatus[n.id];
+    Map? state;
+    try {
+      final Object? d = st?.state == null ? null : jsonDecode(st!.state!);
+      if (d is Map) state = d;
+    } catch (_) {}
+    final int step = ((numOf(state?['step']) ?? numOf(g['step']) ?? 1).toInt()).clamp(1, frames.length);
+    final Map<String, dynamic> f = frames[step - 1];
+    final String layout = '${g['layout'] ?? 'layered'}';
+    final parts = <String>[
+      '${listOf(f['nodes']).length} nodes, ${listOf(f['edges']).length} edges, '
+          '$layout${layout == 'force' ? '' : ' ${g['dir'] ?? 'TB'}'}',
+      if (frames.length > 1) 'step $step/${frames.length}',
+      if (str(f['caption'])?.isNotEmpty == true) quote(str(f['caption'])!, 120),
+    ];
+    if (st == null) {
+      parts.add('not rendered yet');
+    } else if (st.errors.isNotEmpty) {
+      parts.add('ERRORS: ${st.errors.join(' | ')}');
+    } else if (!st.loaded || st.state == null) {
+      parts.add('still loading');
+    }
+    return 'graph ${n.id}: ${parts.join('; ')}';
   }
 
   String _htmlLine(DisplayNode n) {
@@ -230,6 +267,8 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
           return _video(args);
         case 'html':
           return _html(args);
+        case 'graph':
+          return _graph(args);
         case 'clear':
           return _clear();
         case 'get_state':
@@ -263,6 +302,8 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
 
   /// A new view, on screen in place of the current one.
   DisplayViewEntry _newEntry(String kind) {
+    // Its pages report afresh: a page of the last view with the same id is not this one's.
+    _htmlStatus.clear();
     final entry = DisplayViewEntry._(++_seq, kind);
     _adapter.createSurface(entry.surfaceId);
     _replace(entry);
@@ -432,6 +473,23 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     return 'ok: page "${page.id}" shown${full ? ' (edge to edge)' : ''}.';
   }
 
+  /// A view with one graph: show's body is that graph.
+  String _graph(Map<String, dynamic> args) {
+    final Map<String, dynamic> node = {...args, 'type': 'graph'}
+      ..remove('title')
+      ..remove('subtitle')
+      ..remove('at');
+    if (!node.containsKey('nodes') && !node.containsKey('steps') && !node.containsKey('frames')) {
+      _dropPartial();
+      return 'error: graph needs nodes (and edges), or steps with nodes';
+    }
+    return _show({
+      'title': str(args['title']) ?? '',
+      'subtitle': ?args['subtitle'],
+      'body': [node],
+    });
+  }
+
   /// Wipes the display (before a replay of the display calls, when the display moves between
   /// the desktop and the phone remote).
   void reset() {
@@ -552,12 +610,18 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     final String ords = node.selectableCount > 0 && node.ord > 0
         ? ' (ordinals ${node.ord}-${node.ord + node.selectableCount - 1})'
         : '';
-    return 'ok: updated $id: ${changes.join('; ')}$ords';
+    final List<String> warnings = [
+      for (final DisplayNode n in node.walk())
+        if (n.type == 'graph') ...graphWarnings(n.id, n.props),
+    ];
+    final String warn = warnings.isEmpty ? '' : ' warnings: ${warnings.join('; ')}.';
+    return 'ok: updated $id: ${changes.join('; ')}$ords$warn';
   }
 
   /// Applies the entry's model to its genui surface.
   void _render(DisplayViewEntry e) {
     e.ordinals = assignOrdinals(e.root);
+    if (e.kind == 'view') e.fills = markGrow(e.root);
     _adapter.render(e.surfaceId, flattenToComponents(e.root));
     // Form defaults go into the data model once per field.
     for (final DisplayNode n in e.root.walk()) {
@@ -732,6 +796,20 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
           );
         }
         return;
+      case DisplayActions.node:
+        final String id = cellText(context['node']);
+        final List<Map<String, dynamic>> frames = graphFrames(graphOf(node.props));
+        final int step = (numOf(context['step'])?.toInt() ?? 1).clamp(1, frames.length);
+        final Map? tapped = listOf(frames[step - 1]['nodes'])
+            .whereType<Map>()
+            .where((m) => '${m['id']}' == id)
+            .firstOrNull;
+        if (tapped == null) return;
+        final String label = cellText(tapped['label']);
+        text =
+            'tapped node ${quote(label.isEmpty ? id : label, 120)} ($id) in graph ${node.id}'
+            '${frames.length > 1 ? ', step $step/${frames.length}' : ''}'
+            '${e.title.isEmpty ? '' : ' in ${quote(e.title)}'}';
       case DisplayActions.submit when str(node.props['vault']) != null:
         _submitVault(e, node);
         return;
@@ -912,6 +990,8 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
         break;
       case 'html':
         buf.writeln('$pad${_htmlLine(n)}');
+      case 'graph':
+        buf.writeln('$pad${_graphLine(n)}');
       case 'row':
       case 'column':
       case 'grid':

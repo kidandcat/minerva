@@ -13,6 +13,7 @@ import 'package:genui/genui.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
 
 import 'form_widgets.dart';
+import 'graph_widgets.dart';
 import 'html_widgets.dart';
 import 'theme.dart';
 import 'video_widgets.dart';
@@ -31,6 +32,9 @@ abstract final class DisplayActions {
 
   /// `minerva.send(...)` from a custom HTML page; context {text}.
   static const String message = 'message';
+
+  /// A graph node tapped; context {node, step}.
+  static const String node = 'node';
 }
 
 void _dispatch(CatalogItemContext ctx, String name, [int index = 0]) {
@@ -84,9 +88,10 @@ final Catalog displayCatalog = Catalog([
     'height',
     'fill',
   ], _html),
+  _item('graph', 'Graph diagram.', ['graph', 'height'], _graph),
   _item('divider', 'Divider.', [], _divider),
-  _item('row', 'Horizontal layout.', ['children', 'cols'], _row),
-  _item('column', 'Vertical layout.', ['children', 'fill'], _column),
+  _item('row', 'Horizontal layout.', ['children', 'cols', 'grow'], _row),
+  _item('column', 'Vertical layout.', ['children', 'fill', 'grow'], _column),
   _item('grid', 'Grid layout.', ['children', 'cols'], _grid),
   _item('form', 'Form.', [
     'title',
@@ -1072,6 +1077,18 @@ Widget _html(CatalogItemContext ctx, _Json data) {
   );
 }
 
+Widget _graph(CatalogItemContext ctx, _Json data) => DisplayGraph(
+  componentId: ctx.id,
+  props: data,
+  onNode: (node, step) => ctx.dispatchEvent(
+    UserActionEvent(
+      name: DisplayActions.node,
+      sourceComponentId: ctx.id,
+      context: {'node': node, 'step': step},
+    ),
+  ),
+);
+
 Widget _divider(CatalogItemContext ctx, _Json data) => Builder(
   builder: (context) => Container(
     height: 1,
@@ -1093,9 +1110,28 @@ Widget _column(CatalogItemContext ctx, _Json data) {
   if (data['fill'] == true && ids.isNotEmpty) {
     return SizedBox.expand(child: ctx.buildChild(ids.first));
   }
-  return Builder(
-    builder: (context) {
+  // Children that take the height left (graphs), when the column has a bounded one.
+  final Set<String> grow = {
+    for (final c in _list(data['grow']))
+      if (c is String) c,
+  };
+  return LayoutBuilder(
+    builder: (context, constraints) {
       final double gap = 30 * DisplayScale.of(context);
+      if (grow.isNotEmpty && constraints.hasBoundedHeight) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < ids.length; i++) ...[
+              if (i > 0) SizedBox(height: gap),
+              if (grow.contains(ids[i]))
+                Expanded(child: ctx.buildChild(ids[i]))
+              else
+                ctx.buildChild(ids[i]),
+            ],
+          ],
+        );
+      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -1112,6 +1148,10 @@ Widget _column(CatalogItemContext ctx, _Json data) {
 
 Widget _row(CatalogItemContext ctx, _Json data) {
   final List<String> ids = _children(data);
+  final Set<String> grow = {
+    for (final c in _list(data['grow']))
+      if (c is String) c,
+  };
   return LayoutBuilder(
     builder: (context, constraints) {
       final double s = DisplayScale.of(context);
@@ -1120,13 +1160,18 @@ Widget _row(CatalogItemContext ctx, _Json data) {
       if (ids.length > 1 &&
           (constraints.maxWidth - gap * (ids.length - 1)) / ids.length <
               260 * s) {
+        // In a bounded height the graphs share what the others leave.
+        final bool bounded = grow.isNotEmpty && constraints.hasBoundedHeight;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: bounded ? MainAxisSize.max : MainAxisSize.min,
           children: [
             for (var i = 0; i < ids.length; i++) ...[
               if (i > 0) SizedBox(height: gap),
-              ctx.buildChild(ids[i]),
+              if (bounded && grow.contains(ids[i]))
+                Expanded(child: ctx.buildChild(ids[i]))
+              else
+                ctx.buildChild(ids[i]),
             ],
           ],
         );

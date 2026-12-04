@@ -33,6 +33,7 @@ abstract final class ToolCatalog {
   static const deferred = <(List<String>, String)>[
     (['form'], 'show a form to get several values from the user; then wait for its submission'),
     (['video'], 'play a video file or stream on the display'),
+    (['graph'], 'draw a diagram (nodes, edges, ports) laid out for you, with highlights and animated steps; also a show node'),
     (['set_language'], 'switch Minerva\'s language for good'),
     (['camera'], 'take a photo with the Mac\'s or the phone\'s camera and look at it'),
     (['vault_list'], 'the saved credentials: names and fields, never values'),

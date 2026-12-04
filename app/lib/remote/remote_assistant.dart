@@ -529,7 +529,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     // (not when the user left the app on their own).
     if (id != null &&
         _actedOnPhone &&
-        const {'show', 'html', 'form', 'video'}.contains(name) &&
+        const {'show', 'html', 'graph', 'form', 'video'}.contains(name) &&
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       _actedOnPhone = false;
       await phoneControl.front();

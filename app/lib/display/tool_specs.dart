@@ -29,7 +29,8 @@ const String _nodeTypesDoc =
     'table{columns, rows:[[..]]} | stats{items:[{label,value,delta?}]} | '
     'kv{items:[[key,value]]} | chips{items:[str]} | buttons{items:[label]} | '
     'progress{value 0-1, label?} | image{url, caption?} | video{url, loop?} | '
-    'divider | row|column|grid{children, cols?} | html{html, data?, height?} (see html).';
+    'divider | row|column|grid{children, cols?} | html{html, data?, height?} (see html) | '
+    'graph{nodes, edges, steps?, height?}: diagrams (see graph).';
 
 final Map<String, dynamic> _nodeSchema = {
   'type': 'object',
@@ -52,10 +53,7 @@ final Map<String, dynamic> _nodeSchema = {
     'caption': {'type': 'string'},
     'label': {'type': 'string'},
     'value': {'type': 'number'},
-    'layout': {
-      'type': 'string',
-      'enum': ['list', 'grid'],
-    },
+    'layout': {'type': 'string'},
     'cols': {'type': 'integer'},
     'loop': {'type': 'boolean'},
     'html': {'type': 'string'},
@@ -210,6 +208,42 @@ final List<DisplayToolSpec> displayToolSpecs = [
         'id': {'type': 'string', 'description': 'Default page1.'},
       },
       'required': ['html'],
+    },
+  ),
+  DisplayToolSpec(
+    name: 'graph',
+    description:
+        'Show a diagram as a new view: nodes and edges laid out for you, fitted to the view (or '
+        'a show node {type:"graph",...}). layout: layered (DAG, default; dir TB|LR|BT|RL), tree, '
+        'force. Node: "id" or {id, label?, sub?, kind? (a color each, legend), color?, shape? '
+        'box|pill|circle|diamond|tri, ports?:[id|{id,label?,side?}], hl?}. Edge: [from,to,label?] '
+        'or {from, to ("node:port" ends at a port), label?, arrow? to|from|both|none, dash?, hl?}; '
+        'directed:false: no arrows. hl dims the rest. steps: [{caption, nodes?, edges? (omitted: '
+        'as before), hl?:[ids]}], animated, with prev/next; step: the one shown. Taps come as '
+        '"[display] tapped node ...". update set:{steps|step|nodes|edges} changes it in place. '
+        'Use it, not html, for graphs, trees, flows, state machines, algorithm steps.',
+    inputSchema: {
+      'type': 'object',
+      'properties': {
+        'at': _atSchema,
+        'title': {'type': 'string'},
+        'id': {'type': 'string'},
+        'layout': {
+          'type': 'string',
+          'enum': ['layered', 'tree', 'force'],
+        },
+        'dir': {
+          'type': 'string',
+          'enum': ['TB', 'LR', 'BT', 'RL'],
+        },
+        'directed': {'type': 'boolean'},
+        'nodes': {'type': 'array', 'items': {}},
+        'edges': {'type': 'array', 'items': {}},
+        'steps': {'type': 'array', 'items': {}},
+        'step': {'type': 'integer'},
+        'caption': {'type': 'string'},
+      },
+      'required': ['title'],
     },
   ),
   const DisplayToolSpec(

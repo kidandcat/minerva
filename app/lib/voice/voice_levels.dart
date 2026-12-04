@@ -22,7 +22,7 @@ class VoiceLevels {
 
   static const key = 'voice_level_tools';
 
-  static const displayTools = {'show', 'update', 'video', 'html', 'clear', 'get_state', 'snapshot', 'minerva_window'};
+  static const displayTools = {'show', 'update', 'video', 'html', 'graph', 'clear', 'get_state', 'snapshot', 'minerva_window'};
 
   static const defaults = <int, Set<String>>{
     1: {},

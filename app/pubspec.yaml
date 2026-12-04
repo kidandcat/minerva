@@ -47,3 +47,8 @@ flutter:
   shaders:
     - shaders/presence.frag
 
+  # The graph node's page (lib/display/graph_widgets.dart) and its layout libraries.
+  assets:
+    - assets/graph/
+    - assets/graph/vendor/
+

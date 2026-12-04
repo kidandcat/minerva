@@ -371,10 +371,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Display tools that put something in front of the user: the window comes back for them,
   /// but for [_widgetTools] while Minerva works in other apps.
-  static const _showingTools = {'show', 'html', 'form', 'video'};
+  static const _showingTools = {'show', 'html', 'graph', 'form', 'video'};
 
   /// Views that pop up as a widget over the other apps while the window is the orb.
-  static const _widgetTools = {'show', 'html'};
+  static const _widgetTools = {'show', 'html', 'graph'};
 
   /// Minerva's own secrets, which the file and command tools don't touch.
   List<String> get _protectedFiles => [

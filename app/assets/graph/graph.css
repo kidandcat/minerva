@@ -1,0 +1,38 @@
+/* The graph node's page (show graph / the graph tool): the display theme comes as CSS variables
+   from htmlDocument (--bg --surface --accent ... --s). */
+html, body { height: 100%; overflow: hidden; user-select: none; -webkit-user-select: none; }
+#graph { position: absolute; inset: 0; display: flex; flex-direction: column; }
+#stage { position: relative; flex: 1; min-height: 0; }
+#stage svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+#legend { position: absolute; left: 0; top: 0; display: flex; flex-wrap: wrap; gap: calc(6px*var(--s)) calc(14px*var(--s));
+  font-size: calc(13px*var(--s)); color: var(--muted); pointer-events: none; }
+#legend span { display: inline-flex; align-items: center; gap: calc(6px*var(--s)); }
+#legend i { width: calc(10px*var(--s)); height: calc(10px*var(--s)); border-radius: 50%; display: inline-block; }
+#bar { display: none; align-items: center; gap: calc(14px*var(--s)); padding-top: calc(12px*var(--s)); }
+#bar.on { display: flex; }
+#caption { flex: 1; min-width: 0; font-size: calc(18px*var(--s)); line-height: 1.35; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#count { font-size: calc(15px*var(--s)); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#bar button { flex: none; width: calc(46px*var(--s)); height: calc(46px*var(--s)); border-radius: 50%;
+  border: 1px solid var(--border2); background: var(--surface2); color: var(--text); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; padding: 0; transition: opacity .2s, background .2s; }
+#bar button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, var(--surface2)); }
+#bar button:disabled { opacity: .3; cursor: default; }
+#bar button svg { width: 50%; height: 50%; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.node { cursor: pointer; }
+.node .shape { stroke-width: calc(1.6px*var(--s)); }
+.node.hl .shape { stroke-width: calc(3px*var(--s)); filter: url(#glow); }
+.node:hover .shape { stroke-width: calc(2.4px*var(--s)); }
+.node text, .elabel text, .port text { font-family: inherit; text-anchor: middle; dominant-baseline: central; }
+.node .label { fill: var(--text); font-weight: 600; }
+.node .sub { fill: var(--muted); }
+.port circle { fill: var(--bg); stroke-width: calc(1.6px*var(--s)); }
+.port text { fill: var(--muted); }
+.edge { fill: none; stroke: color-mix(in srgb, var(--muted) 75%, transparent); stroke-width: calc(1.8px*var(--s));
+  stroke-linecap: round; stroke-linejoin: round; }
+.edge.hl { stroke: var(--accent2); stroke-width: calc(3.2px*var(--s)); }
+.edge.dash { stroke-dasharray: calc(7px*var(--s)) calc(6px*var(--s)); }
+.elabel rect { fill: var(--bg); }
+.elabel text { fill: var(--muted); }
+.elabel.hl text { fill: var(--accent2); font-weight: 600; }
+#empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }

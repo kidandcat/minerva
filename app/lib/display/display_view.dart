@@ -160,9 +160,14 @@ class _ViewPageState extends State<_ViewPage> {
   DisplayController get controller => widget.controller;
 
   void _measure() {
-    if (!mounted || !_clip.hasClients || !_clip.position.hasContentDimensions) {
+    if (!mounted) return;
+    // A page of the screen's height (a form, a custom page, a graph) never overflows.
+    if (!_clip.hasClients) {
+      if (controller.current?.seq == entry.seq) controller.reportOverflow(0);
+      if (_overflowing) setState(() => _overflowing = false);
       return;
     }
+    if (!_clip.position.hasContentDimensions) return;
     final double px = _clip.position.maxScrollExtent;
     // The outgoing page of a transition is still laid out; only the current one reports.
     if (controller.current?.seq == entry.seq) controller.reportOverflow(px);
@@ -210,8 +215,8 @@ class _ViewPageState extends State<_ViewPage> {
           ),
         );
         // A form gets the page's height and scrolls its own fields, so its submit button is
-        // always visible; nothing is cut. A custom page fills it too.
-        if (entry.kind == 'form' || entry.kind == 'html') {
+        // always visible; nothing is cut. A custom page fills it too, and so does a graph.
+        if (entry.kind == 'form' || entry.kind == 'html' || entry.fills) {
           return Padding(
             padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 32 * s),
             child: Align(
