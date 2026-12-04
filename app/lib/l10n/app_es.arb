@@ -163,6 +163,7 @@
   "workerFailed": "Falló",
   "workerStopped": "Detenido",
   "workerInterrupted": "Interrumpido",
+  "workerAsks": "Esperando tu respuesta: {question}",
   "workerStarting": "Empezando…",
   "workersMore": "+{count} más",
   "projectsPage": "Proyectos y workers",

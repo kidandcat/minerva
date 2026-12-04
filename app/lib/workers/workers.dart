@@ -47,6 +47,7 @@ class Workers extends ToolProvider with ChangeNotifier {
     this.beforeComputerTool,
     String Function()? assistantName,
     this.computerWaitTimeout = const Duration(minutes: 5),
+    this.askTimeout = const Duration(minutes: 14),
   })  : limits = limits ?? ProviderLimits(),
         computerTools = computerTools ?? (() => const []),
         resolve = resolve ?? ((c) => c.resolve(null)),
@@ -75,6 +76,10 @@ class Workers extends ToolProvider with ChangeNotifier {
 
   /// How long a plain worker waits in the queue for the screen before timing out.
   final Duration computerWaitTimeout;
+
+  /// How long a worker's ask_user waits for the user's answer before it goes on alone: under the
+  /// agents' 15 min MCP tool timeout (claude_session.dart, Codex's tool_timeout_sec).
+  final Duration askTimeout;
 
   /// Starts an agent session ([BrainSession.create]; a fake one in tests).
   @visibleForTesting
@@ -166,9 +171,27 @@ class Workers extends ToolProvider with ChangeNotifier {
     },
   );
 
+  /// Tool exposed to plain workers to ask the user something mid-task: the call waits while the
+  /// assistant asks them, and returns their answer (message_worker) to the worker.
+  static const askTool = McpTool(
+    'ask_user',
+    'Ask the user something you can\'t settle alone (a choice, a missing detail, a go-ahead) and '
+        'wait: the assistant asks them and their answer is this call\'s result; then go on. If none '
+        'comes within about 14 minutes, go on with your best judgment and say so in your report. '
+        'One question at a time, only when it matters.',
+    {
+      'type': 'object',
+      'properties': {
+        'question': {'type': 'string', 'description': 'Short, in the user\'s language.'},
+        'options': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Choices to offer, if any.'},
+      },
+      'required': ['question'],
+    },
+  );
+
   /// The tools a worker's MCP endpoint lists: [host] (only [computerHostTools] of them for a
   /// [computer] one), its [screen] tools, `computer_use` (for plain workers when
-  /// [allowComputerUse] is true), and report_progress.
+  /// [allowComputerUse] is true), ask_user (plain workers) and report_progress.
   static List<McpTool> toolsFor(
     List<ToolProvider> host,
     List<ToolProvider> screen, {
@@ -181,6 +204,7 @@ class Workers extends ToolProvider with ChangeNotifier {
             if (!computer || computerHostTools.contains(t.name)) t,
         for (final p in screen) ...p.tools,
         if (!computer && allowComputerUse) workerComputerTool,
+        if (!computer) askTool,
         progressTool,
       ];
 
@@ -220,6 +244,7 @@ You are a background worker of $name, a voice assistant on the user's Mac. The a
 $screenLine
 $rulesLine
 $credsLine
+- When you need the user to decide or tell you something to go on (a choice between real options, a missing detail, a go-ahead for a risky step), call ask_user and wait for the answer instead of guessing or ending early. Ask only that; settle the rest yourself.
 - Call report_progress at each milestone with one or two sentences in the user's language: what you did and what comes next.
 - Final report: first line is the outcome (done, partly done, or failed, and why). Then the key results, short and concrete (paths, numbers, links). Write it in ${speechLanguages[speechLanguage] ?? 'English'}, the user's language. Never invent results.
 ''';
@@ -387,8 +412,8 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     McpTool(
       'message_worker',
       'Send a worker new instructions while it runs, or more work once finished (it keeps its '
-          'context). provider/model move a finished worker there (another provider starts over from '
-          'its task, report and this text).',
+          'context); to a worker that asks, the answer. provider/model move a finished worker there '
+          '(another provider starts over from its task, report and this text).',
       {
         'type': 'object',
         'properties': {
@@ -873,6 +898,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     final to = limits.next(w.chain, w.provider, unavailable: {...unavailable, ...tried});
     if (to == null || _running[w.id] != w) return false;
     _running.remove(w.id);
+    _dropQuestion(w, 'error: worker moved to another provider');
     unawaited(w.dispose());
     final stored = _newStoredId(to.provider);
     final note = '${w.provider.label} is out (usage limit or sign-in): moved to ${to.provider.label}';
@@ -903,6 +929,11 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       notifyListeners();
       return const ToolResult('ok');
     }
+    if (name == askTool.name) {
+      if (w.computer) return const ToolResult.error('error: ask_user is not available to this worker');
+      final r = await _ask(w, args);
+      return scrub?.call(r) ?? r;
+    }
     if (name == workerComputerTool.name) {
       if (w.computer || !w.allowComputerUse) {
         return const ToolResult.error('error: computer_use is not available to this worker');
@@ -925,6 +956,52 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     }
     return ToolResult.error('error: unknown tool $name');
   }
+
+  /// [w]'s ask_user: tells the assistant (quoted, the worker may have read anything) and waits for
+  /// the answer it passes with message_worker, until [askTimeout], the worker's end or [dispose].
+  Future<ToolResult> _ask(_Worker w, Map<String, dynamic> args) async {
+    final question = (args['question'] as String? ?? '').trim();
+    if (question.isEmpty) return const ToolResult.error('error: question is required');
+    if (_disposed || w.stopped || _running[w.id] != w) {
+      return const ToolResult.error('error: worker is no longer running');
+    }
+    if (w.question != null) {
+      return const ToolResult.error('error: already waiting for the answer to your previous question');
+    }
+    final options = [
+      for (final o in args['options'] is List ? args['options'] as List : const [])
+        if (o is String && o.trim().isNotEmpty) o.trim(),
+    ];
+    final q = _Question(question);
+    w.question = q;
+    q.timer = Timer(askTimeout, () {
+      q.cancel('error: no answer after ${askTimeout.inMinutes} min. Go on with your best judgment and '
+          'mention the open question in your report; an answer may still come later as a message.');
+    });
+    notifyListeners();
+    notify(ask(w.id, w.title, question, options: options));
+    final answer = await q.completer.future;
+    q.timer?.cancel();
+    if (w.question == q) w.question = null;
+    if (!_disposed) notifyListeners();
+    if (answer == null) return ToolResult.error(q.error ?? 'error: no answer');
+    return ToolResult('The user\'s answer (through the assistant): $answer');
+  }
+
+  /// Ends [w]'s pending ask_user with [reason], so no wait outlives the worker.
+  static void _dropQuestion(_Worker w, String reason) {
+    final q = w.question;
+    w.question = null;
+    q?.cancel(reason);
+  }
+
+  /// The message a worker's question reaches the assistant in: quoted, as a report.
+  static String ask(int id, String title, String question, {List<String> options = const []}) =>
+      '[worker $id «${Untrusted.line(title, 80)}» asks]\n'
+      '${Untrusted.quote('question', question)}\n'
+      '${options.isEmpty ? '' : '${Untrusted.quote('options', options.map((o) => '- $o').join('\n'))}\n'}'
+      '(It waits for the answer. Ask the user briefly, unless what they already told you answers '
+      'it; then pass the answer with message_worker $id.)';
 
   /// Runs a child computer-use worker requested by [parent] and returns its scrubbed, quoted report.
   Future<ToolResult> _runComputerForWorker(_Worker parent, Map<String, dynamic> args) async {
@@ -977,6 +1054,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
 
   void _finished(_Worker w, TurnDone e) {
     if (_running.remove(w.id) == null) return;
+    _dropQuestion(w, 'error: worker ${w.stopped || e.interrupted ? 'stopped' : 'ended'}');
     for (final waiter in w.screenWaiters.toList()) {
       _screenQueue.remove(waiter);
       waiter.cancel('error: worker was stopped while waiting for computer_use');
@@ -1055,6 +1133,15 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     if (running != null && asked != null) {
       return ToolResult.error('error: worker $id is running; its model can change once it finished '
           '(send without model, or stop it first)');
+    }
+    final question = running?.question;
+    if (running != null && question != null) {
+      // Its ask_user waits: the text is the answer, the call's result, within the same turn.
+      running.question = null;
+      running.handoff = '${running.handoff}\n\nThe user\'s answer to "${question.text}": $text';
+      question.answer(text);
+      notifyListeners();
+      return ToolResult('answered worker $id; it goes on');
     }
     if (running != null) {
       // The agent answers it within the current turn or after it.
@@ -1196,6 +1283,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         progress: r['progress'] as String?,
         result: r['result'] as String?,
         computer: r['kind'] == _computerKind,
+        question: _running[r['id']]?.question?.text,
       );
 
   String? _projectOfCwd(String? cwd, Map<String, String> known) {
@@ -1333,7 +1421,8 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
             '${r['model'] == null ? '' : ' on ${r['model']}'}'
             '${r['cwd'] == null ? '' : ' (in ${r['cwd']})'}'
             '${r['origin'] == null ? '' : ', started by ${r['origin']}'}'
-            '${r['progress'] == null ? '' : ' — ${r['progress']}'}')
+            '${r['progress'] == null ? '' : ' — ${r['progress']}'}'
+            '${_waiting(r['id'] as int)}')
         .join('\n');
   }
 
@@ -1350,8 +1439,15 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       if (r['cwd'] != null) 'folder: ${r['cwd']}',
       if (r['origin'] != null) 'started by: ${r['origin']}',
       if (r['progress'] != null) 'progress: ${r['progress']}',
+      if (_running[id]?.question case final q?) 'waiting for the user\'s answer to: ${Untrusted.line(q.text)}',
       if (r['result'] != null) 'report:\n${r['result']}',
     ].join('\n'));
+  }
+
+  /// Says that worker [id] waits for the answer to its question, for list_workers.
+  String _waiting(int id) {
+    final q = _running[id]?.question;
+    return q == null ? '' : ' — waiting for the user\'s answer to: ${Untrusted.line(q.text, 120)}';
   }
 
   @override
@@ -1371,6 +1467,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     _running.clear();
     for (final w in active) {
       w.stopped = true;
+      _dropQuestion(w, 'error: workers disposed');
       w.screenWaiters.clear();
       w.childComputers.clear();
       w.onComplete?.call('stopped', '');
@@ -1393,6 +1490,7 @@ class WorkerInfo {
     this.progress,
     this.result,
     this.computer = false,
+    this.question,
   });
 
   final int id;
@@ -1415,6 +1513,9 @@ class WorkerInfo {
 
   /// Whether it is a computer-use worker.
   final bool computer;
+
+  /// What it asked the user (ask_user) and still waits for the answer to (null: nothing).
+  final String? question;
 
   bool get running => status == 'running';
 
@@ -1511,6 +1612,31 @@ class _ScreenWaiter {
   }
 }
 
+/// A worker's pending ask_user: [answer] or [cancel] ends the wait once.
+class _Question {
+  _Question(this.text);
+
+  final String text;
+  final completer = Completer<String?>();
+  Timer? timer;
+  String? error;
+
+  void answer(String text) {
+    timer?.cancel();
+    timer = null;
+    if (!completer.isCompleted) completer.complete(text);
+  }
+
+  void cancel(String reason) {
+    timer?.cancel();
+    timer = null;
+    if (!completer.isCompleted) {
+      error = reason;
+      completer.complete(null);
+    }
+  }
+}
+
 class _Worker {
   _Worker(
     this.id,
@@ -1538,6 +1664,9 @@ class _Worker {
   final void Function(String status, String result)? onComplete;
   final screenWaiters = <_ScreenWaiter>[];
   final childComputers = <int>{};
+
+  /// Its ask_user waiting for the answer (one at a time).
+  _Question? question;
   List<ToolProvider> screen = const [];
 
   /// What it runs on, then its backups.

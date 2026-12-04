@@ -589,6 +589,11 @@ class AppLocalizationsEs extends AppLocalizations {
   String get workerInterrupted => 'Interrumpido';
 
   @override
+  String workerAsks(String question) {
+    return 'Esperando tu respuesta: $question';
+  }
+
+  @override
   String get workerStarting => 'Empezando…';
 
   @override

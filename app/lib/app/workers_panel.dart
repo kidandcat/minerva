@@ -305,7 +305,9 @@ class AdHocWorkerCard extends StatelessWidget {
     final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
     final titleStyle = t.labelLarge?.copyWith(color: Colors.white, fontSize: _titleSize, height: _titleHeight);
     final (_, color) = workerStatusLook(l, w.status);
-    final latest = w.latest ?? (w.running ? l.workerStarting : null);
+    final latest = w.running && w.question != null
+        ? l.workerAsks(w.question!)
+        : w.latest ?? (w.running ? l.workerStarting : null);
     final meta = _metaText(w);
     final took = workerDuration(w.elapsed(now));
 

@@ -466,7 +466,7 @@ class ProjectCard extends StatelessWidget {
 
     final List<Widget> children;
     if (active != null) {
-      final latest = active.latest ?? l.workerStarting;
+      final latest = active.question != null ? l.workerAsks(active.question!) : active.latest ?? l.workerStarting;
       final metaParts = [
         if (active.model != null && active.model!.isNotEmpty) active.model!,
         if (runningCount > 1) l.workersMore(runningCount - 1),

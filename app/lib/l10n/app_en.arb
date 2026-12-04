@@ -678,6 +678,11 @@
   "@workerInterrupted": {
     "description": "Workers panel: a worker cut short when the app closed."
   },
+  "workerAsks": "Waiting for your answer: {question}",
+  "@workerAsks": {
+    "description": "A running worker's line on the board while its ask_user question waits for the user's answer.",
+    "placeholders": {"question": {"type": "String"}}
+  },
   "workerStarting": "Getting started…",
   "@workerStarting": {
     "description": "Workers panel: a running worker with no progress note yet."

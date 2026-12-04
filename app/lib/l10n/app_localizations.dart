@@ -1076,6 +1076,12 @@ abstract class AppLocalizations {
   /// **'Interrupted'**
   String get workerInterrupted;
 
+  /// A running worker's line on the board while its ask_user question waits for the user's answer.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for your answer: {question}'**
+  String workerAsks(String question);
+
   /// Workers panel: a running worker with no progress note yet.
   ///
   /// In en, this message translates to:
