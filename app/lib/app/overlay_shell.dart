@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../display/display.dart';
+import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import 'assistant.dart';
 import 'desktop_window.dart';
@@ -20,9 +21,9 @@ import 'settings.dart';
 ///     bar and the Dock, as wide as the user left it; they can move it (by its top strip) and
 ///     resize it (by its corner), and it goes back to the left each time it comes back from the
 ///     orb or the window is opened again;
-///   - the orb on the right edge, centred vertically, while the window is the overlay (tap: mute,
-///     or the full view back when the user only went to another app; drag: move; right click:
-///     Minerva's menu);
+///   - the orb on the right edge, centred vertically, while the window is the overlay (click:
+///     mute or unmute only the mic, as the space bar in the full view; double click: the full view
+///     back, as the menu's "Open Minerva"; drag: move; right click: Minerva's menu);
 ///   - the widget Minerva pops over the other apps while it works in them: the view it showed
 ///     last, on its own dark panel.
 /// Going to the orb, the panel closes around its own orb and flies with it to the orb's place;
@@ -223,57 +224,60 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
       shape,
     )!;
     // The shell sits above the navigator (MaterialApp.builder), so nothing gives its texts a
-    // Material: this one does, with the theme's text style.
+    // Material: this one does, with the theme's text style; nor an Overlay for the orb's tooltip.
     return TickerMode(
       enabled: _window.open || orbMode,
       child: Material(
         type: MaterialType.transparency,
-        child: Stack(
-          children: [
-            Positioned.fromRect(
-              rect: panel,
-              child: Offstage(
-                offstage: t == 1,
-                child: TickerMode(
-                  enabled: t < 1,
-                  child: Opacity(
-                    opacity: 1 - const Interval(0.8, 1).transform(t),
-                    child: Transform(
-                      transform: Matrix4.translationValues(to.dx, to.dy, 0)
-                        ..multiply(Matrix4.diagonal3Values(scale, scale, 1))
-                        ..multiply(Matrix4.translationValues(-local.dx, -local.dy, 0)),
-                      child: ClipRRect(
-                        clipper: _RRectClip(clip),
-                        // Still, the panel's shadow shows.
-                        clipBehavior: t == 0 ? Clip.none : Clip.antiAlias,
-                        child: IdleCursorHider(
-                          enabled: t == 0 && !orbMode && _window.open,
-                          onIdle: () => unawaited(_window.hideCursor()),
-                          child: _Panel(
-                            title: a?.assistantName ?? assistantNameSetting.value,
-                            onMove: (d) => setState(() => _panel = _fit(panel.shift(d), usable)),
-                            onResize: (d) => setState(() => _panel = _fit(
-                                  Rect.fromLTWH(
-                                    panel.left,
-                                    panel.top,
-                                    math.max(_minPanel.width, panel.width + d.dx),
-                                    math.max(_minPanel.height, panel.height + d.dy),
-                                  ),
-                                  usable,
-                                )),
-                            onDone: () {
-                              final p = _panel;
-                              if (p != null) _window.setPanel(p);
-                            },
-                            onClose: () => unawaited(_window.hide()),
-                            child: MediaQuery(
-                              data: mq.copyWith(
-                                size: Size(panel.width, panel.height - _bar),
-                                padding: EdgeInsets.zero,
-                                viewPadding: EdgeInsets.zero,
-                                viewInsets: EdgeInsets.zero,
+        child: Overlay.wrap(
+          clipBehavior: Clip.none,
+          child: Stack(
+            children: [
+              Positioned.fromRect(
+                rect: panel,
+                child: Offstage(
+                  offstage: t == 1,
+                  child: TickerMode(
+                    enabled: t < 1,
+                    child: Opacity(
+                      opacity: 1 - const Interval(0.8, 1).transform(t),
+                      child: Transform(
+                        transform: Matrix4.translationValues(to.dx, to.dy, 0)
+                          ..multiply(Matrix4.diagonal3Values(scale, scale, 1))
+                          ..multiply(Matrix4.translationValues(-local.dx, -local.dy, 0)),
+                        child: ClipRRect(
+                          clipper: _RRectClip(clip),
+                          // Still, the panel's shadow shows.
+                          clipBehavior: t == 0 ? Clip.none : Clip.antiAlias,
+                          child: IdleCursorHider(
+                            enabled: t == 0 && !orbMode && _window.open,
+                            onIdle: () => unawaited(_window.hideCursor()),
+                            child: _Panel(
+                              title: a?.assistantName ?? assistantNameSetting.value,
+                              onMove: (d) => setState(() => _panel = _fit(panel.shift(d), usable)),
+                              onResize: (d) => setState(() => _panel = _fit(
+                                    Rect.fromLTWH(
+                                      panel.left,
+                                      panel.top,
+                                      math.max(_minPanel.width, panel.width + d.dx),
+                                      math.max(_minPanel.height, panel.height + d.dy),
+                                    ),
+                                    usable,
+                                  )),
+                              onDone: () {
+                                final p = _panel;
+                                if (p != null) _window.setPanel(p);
+                              },
+                              onClose: () => unawaited(_window.hide()),
+                              child: MediaQuery(
+                                data: mq.copyWith(
+                                  size: Size(panel.width, panel.height - _bar),
+                                  padding: EdgeInsets.zero,
+                                  viewPadding: EdgeInsets.zero,
+                                  viewInsets: EdgeInsets.zero,
+                                ),
+                                child: widget.child,
                               ),
-                              child: widget.child,
                             ),
                           ),
                         ),
@@ -282,34 +286,36 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                   ),
                 ),
               ),
-            ),
-            if (widgetRect != null)
-              Positioned.fromRect(
-                rect: widgetRect,
-                child: _Widget(
-                  assistant: a!,
-                  onMove: (d) => setState(() => _widgetShift += d),
-                ),
-              ),
-            if (t > 0 && a != null)
-              Positioned.fromRect(
-                rect: orb,
-                child: Opacity(
-                  opacity: const Interval(0.75, 1).transform(t),
-                  child: _Orb(
-                    presence: a.presence,
-                    micMuted: a.micMuted && !a.muted,
-                    onTap: _window.reason == 'away' ? () => unawaited(_window.show()) : null,
-                    onMove: (d) => setState(() => _orb = _fit(orb.shift(d), screen).topLeft),
-                    onDone: () {
-                      final o = _orb;
-                      if (o != null) _window.setOrb(o);
-                    },
-                    onMenu: () => unawaited(_window.contextMenu()),
+              if (widgetRect != null)
+                Positioned.fromRect(
+                  rect: widgetRect,
+                  child: _Widget(
+                    assistant: a!,
+                    onMove: (d) => setState(() => _widgetShift += d),
                   ),
                 ),
-              ),
-          ],
+              if (t > 0 && a != null)
+                Positioned.fromRect(
+                  rect: orb,
+                  child: Opacity(
+                    opacity: const Interval(0.75, 1).transform(t),
+                    child: OverlayOrb(
+                      presence: a.presence,
+                      micMuted: a.micMuted && !a.muted,
+                      tooltip: AppLocalizations.of(context).orbOverlayTooltip(a.assistantName),
+                      onTap: a.toggleMicMute,
+                      onDoubleTap: () => unawaited(_window.show()),
+                      onMove: (d) => setState(() => _orb = _fit(orb.shift(d), screen).topLeft),
+                      onDone: () {
+                        final o = _orb;
+                        if (o != null) _window.setOrb(o);
+                      },
+                      onMenu: () => unawaited(_window.contextMenu()),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -457,58 +463,70 @@ class _GripPainter extends CustomPainter {
 
 /// The orb over the other apps, with nothing around it: the small orb's alpha follows its light
 /// (shaders/presence.frag), so it shows on the window's transparent pixels and over light apps.
-class _Orb extends StatelessWidget {
-  const _Orb({
+class OverlayOrb extends StatelessWidget {
+  const OverlayOrb({
+    super.key,
     required this.presence,
     required this.micMuted,
+    required this.tooltip,
     required this.onTap,
+    required this.onDoubleTap,
     required this.onMove,
     required this.onDone,
     required this.onMenu,
   });
 
   final PresenceSignal presence;
-  /// Only the mic is muted: a small mic-off sign on the orb, not a button (the space bar or ⌘⇧M
-  /// in the full view, or the menu bar, unmute it).
+  /// Only the mic is muted: a small mic-off sign on the orb (a click anywhere on the orb, the
+  /// space bar or ⌘⇧M in the full view, or the menu bar unmute it).
   final bool micMuted;
-  /// Opens the full view (null: tapping does nothing).
-  final VoidCallback? onTap;
+  /// What a click, a double click and a right click do.
+  final String tooltip;
+  /// Mutes or unmutes only the mic, as the space bar does in the full view.
+  final VoidCallback onTap;
+  /// Opens the full view (as the menu's "Open Minerva").
+  final VoidCallback onDoubleTap;
   final ValueChanged<Offset> onMove;
   final VoidCallback onDone;
   final VoidCallback onMenu;
 
   @override
-  Widget build(BuildContext context) => MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          onPanUpdate: (d) => onMove(d.delta),
-          onPanEnd: (_) => onDone(),
-          onSecondaryTap: onMenu,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              ClipOval(
-                child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
-              ),
-              if (micMuted)
-                Positioned(
-                  bottom: 4,
-                  child: IgnorePointer(
-                    child: Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xD90E0810),
-                        border: Border.all(color: kPresenceMicMutedAccent, width: 1.2),
+  Widget build(BuildContext context) => Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 800),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            onDoubleTap: onDoubleTap,
+            onPanUpdate: (d) => onMove(d.delta),
+            onPanEnd: (_) => onDone(),
+            onSecondaryTap: onMenu,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                ClipOval(
+                  child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
+                ),
+                if (micMuted)
+                  Positioned(
+                    bottom: 4,
+                    child: IgnorePointer(
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: const Color(0xD90E0810),
+                          border: Border.all(color: kPresenceMicMutedAccent, width: 1.2),
+                        ),
+                        child: const Icon(Icons.mic_off_rounded, size: 14, color: kPresenceMicMutedNote),
                       ),
-                      child: const Icon(Icons.mic_off_rounded, size: 14, color: Color(0xFFFF8BA7)),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       );

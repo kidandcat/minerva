@@ -16,6 +16,7 @@
   "micMuted": "Silenciada · sube el volumen del Mac para oírla",
   "micOff": "Micro silenciado",
   "micOffSpace": "Micro silenciado · espacio para activarlo",
+  "orbOverlayTooltip": "Clic: silenciar o activar el micro · Doble clic: abrir {name} · Clic derecho: menú",
   "linkNoteOnPhone": "Móvil conectado · el Mac está en silencio",
   "phoneConnected": "Móvil conectado",
   "phoneConnect": "Conectar el móvil",

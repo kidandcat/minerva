@@ -983,9 +983,14 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   unset; otherwise it is shut down, so macOS shows no mic in use.
 - **Overlay**: a 132 pt round window with the orb, floating above other apps on every Space,
   on the right edge of the screen, centred vertically, by default; the widgets Minerva pops over
-  other apps keep clear of it. The native window handles the mouse. A click opens the full view when
-  the orb is there because the user went to another app (and does nothing otherwise). A drag moves it
-  (position kept in `overlayOrigin`), a right click opens the menu. The orb never keeps the
+  other apps keep clear of it. A **click mutes or unmutes only the microphone** (`toggleMicMute`,
+  the same as the space bar in the full view, §5; since 2026-12-04, at Jairo's request); a
+  **double click opens the full view** (`DesktopWindow.show`, as the menu's "Open Minerva", whatever
+  the overlay's reason; a single click waits `kDoubleTapTimeout` to tell them apart). A drag moves
+  it (position kept in `overlayOrigin`), a right click opens the menu. A tooltip says so
+  (`orbOverlayTooltip`: "Clic: silenciar o activar el micro · Doble clic: abrir Minerva · Clic
+  derecho: menú"; the shell wraps itself in `Overlay.wrap` for it, since it sits above the
+  navigator). `OverlayOrb` in `overlay_shell.dart`. The orb never keeps the
   keyboard: entering it and clicking it give the focus back to the last other app in front. When
   the phone leaves it goes back to open or hidden.
 - **Using the Mac**: with the window open, the computer-use worker's first action on the screen (`click`,
@@ -1177,16 +1182,21 @@ barge-in.
 - **Activation & mic-only mute**: Minerva listens while the window is open, unless the user
   mutes the microphone with the **space bar** while the full view has the keyboard and they are
   not typing in a text field (a form's or the PIN's; a web page in an `html` view gets its keys
-  natively), `⌘⇧M` (also while typing), or the menu bar / orb context menu (`Mute microphone`).
+  natively), `⌘⇧M` (also while typing), a **click on the orb** (the middle orb, or the corner orb
+  under a view: `_OrbTap`, a round hit area the size of the visible orb, `OrbLayout.orbSize`, so
+  the dark around it, the board's cards and the view keep their clicks; `MainView.orbTapKey`),
+  a **click on the floating overlay orb** (§3.8, its double click opens the full view), or the menu
+  bar / orb context menu (`Mute microphone`). All of them are the same toggle (`toggleMicMute`).
   There is no mute button (removed on 2026-12-04 at Jairo's request; the space bar is back, as
-  before cce2e87). The keys are off while the window is the orb (`MainView.micKeys` =
-  `ready && panelShown`); key repeats and the space bar with modifiers are ignored
+  before cce2e87). The keys and the full view's orb click are off while the window is the orb and
+  on the phone (`MainView.micKeys` = `ready && panelShown`); key repeats and the space bar with
+  modifiers are ignored
   (`_MicMuteKeys`, a `HardwareKeyboard` handler that never claims focus). Unlike output muting, mic mute (`micMuted`)
   only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`
   and drops tap frames, and `Assistant` resets VAD/wake-word and ignores mic audio): Minerva
   **keeps speaking normally** via TTS — worker reports, routines, webhooks and display turns
   still play aloud (useful when running two Minervas side by side so one does not hear the
-  other). The space bar again (or `⌘⇧M`) resumes listening immediately.
+  other). The space bar again (or `⌘⇧M`, or a click on the orb) resumes listening immediately.
 - **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
   Minerva, so she is muted:
   - She doesn't listen and doesn't speak.
@@ -1369,9 +1379,12 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   - *Speaking*: the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
     voice contour blooms around the shell; the bars turn violet.
   - *Muted* (the Mac's sound off or at 0): both colors fade to red.
-  - *Mic muted* (space bar / `⌘⇧M` / menu; Minerva still speaks): accents fade to muted
-    rose-magenta / slate-plum (`kPresenceMicMutedAccent`, `kPresenceMicMutedAccent2`); the orb
-    rests in *Idle* unless thinking or speaking, and output *Muted* wins over it.
+  - *Mic muted* (space bar / `⌘⇧M` / click on the orb / menu; Minerva still speaks): accents fade
+    to warm gold-amber / dim bronze (`kPresenceMicMutedAccent` `#FFC23D`,
+    `kPresenceMicMutedAccent2` `#8A6D3B`), on the full view's orb and the floating one alike. Red
+    is only for output *Muted* (the Mac can't be heard, a different state): Jairo asked on
+    2026-12-04 for a color that can't be confused with it (it was rose-magenta before, too close
+    to red). The orb rests in *Idle* unless thinking or speaking, and output *Muted* wins over it.
   - *Wake word mode active*: both colors fade to blue (mic mute and output muted win over it).
   - *Background workers*: each running worker gets an amber ring of its own around the shell,
     with a satellite travelling along it (up to eight; past that newer workers
@@ -1432,11 +1445,12 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   home button appears at the bottom-left of the status bar (after the usage rings, so it never
   covers the view or changes its size or overflow). Tapping it clears the view and returns to the
   idle screen, syncing with the phone/desktop (`home` / `clear`) without telling the brain.
-- **Mic muted note (no button)**: the space bar / `⌘⇧M` / menu mute only the mic (see §5). While
-  it is muted the status bar shows a passive rose `mic_off` note (`StatusBar.micMutedKey`): "Mic
-  muted · space to unmute" on the Mac, "Mic muted" where the keys are off (phone), an icon with a
-  tooltip on narrow windows, nothing when output is muted (its own note wins). The floating
-  overlay orb shows a small `mic_off` badge that is only a sign (taps go to the orb).
+- **Mic muted note (no button)**: the space bar / `⌘⇧M` / a click on the orb / menu mute only
+  the mic (see §5). While it is muted the status bar shows a passive amber `mic_off` note
+  (`StatusBar.micMutedKey`, `kPresenceMicMutedNote` `#FFD27A`): "Mic muted · space to unmute" on
+  the Mac, "Mic muted" where the keys are off (phone), an icon with a tooltip on narrow windows,
+  nothing when output is muted (its own red note wins). The floating overlay orb shows a small
+  amber `mic_off` badge that is only a sign (a click anywhere on the orb, badge included, unmutes).
 - **No scrolling**: one view = one screen; views are kept short.
 - **Board around the orb**: while nothing is shown on the display, `ProjectsPanel` floats around
   the orb (`OrbLayout` in `main_view.dart`, keeping the visible `0.6 * shortestSide` orb clear) and

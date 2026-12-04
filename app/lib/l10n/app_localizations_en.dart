@@ -73,6 +73,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get micOffSpace => 'Mic muted · space to unmute';
 
   @override
+  String orbOverlayTooltip(String name) {
+    return 'Click: mute or unmute the mic · Double-click: open $name · Right-click: menu';
+  }
+
+  @override
   String get linkNoteOnPhone => 'Phone connected · the Mac is silent';
 
   @override

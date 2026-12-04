@@ -124,6 +124,7 @@ Future<void> _tearDown(WidgetTester tester, _FakeAssistant a) async {
 
 final _home = find.byKey(StatusBar.homeKey);
 final _micNote = find.byKey(StatusBar.micMutedKey);
+final _orbTap = find.byKey(MainView.orbTapKey);
 
 void main() {
   setUp(() {
@@ -282,6 +283,30 @@ void main() {
       await _tearDown(tester, a);
     });
 
+    testWidgets('with the board around it, a click on the orb still toggles micMuted; cards keep theirs',
+        (tester) async {
+      final a = await _pump(
+        tester,
+        size: const Size(1512, 850),
+        micKeys: true,
+        board: ProjectsPanel(workers: workers),
+      );
+      await tester.pump();
+      expect(find.byType(ProjectCard), findsNWidgets(16));
+      // The view is 1512×798 above the status bar.
+      await tester.tapAt(const Offset(756, 399));
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      await tester.tap(find.byType(ProjectCard).first, warnIfMissed: false);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      await tester.tapAt(const Offset(756, 399));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
     testWidgets('narrow window hides side project columns, keeps top ad-hoc strip and shows status bar jobs',
         (tester) async {
       final a = await _pump(
@@ -427,6 +452,68 @@ void main() {
       await tester.pump();
       expect(find.text('Micro silenciado'), findsOneWidget);
       expect(find.textContaining('espacio'), findsNothing);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('a click on the middle orb toggles micMuted, as the space bar; around it, nothing', (tester) async {
+      final a = await _pump(tester, micKeys: true);
+      // The view is 1280×748 above the status bar: the orb is centred there, 0.6 × 748 across.
+      const c = Offset(640, 374);
+      final r = 0.6 * 748 / 2;
+      expect(_orbTap, findsOneWidget);
+      await tester.tapAt(c);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      expect(a.muted, isFalse);
+      expect(_micNote, findsOneWidget);
+      await tester.tapAt(c + Offset(r - 12, 0));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+
+      // The space bar and the click are the same toggle.
+      await space(tester);
+      expect(a.micMuted, isTrue);
+      await tester.tapAt(c);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+
+      // Outside the circle (the corner of its square, the dark background) clicks do nothing.
+      for (final p in [c + Offset(r - 8, r - 8), const Offset(60, 60), Offset(c.dx, c.dy + r + 20)]) {
+        await tester.tapAt(p);
+        await tester.pump();
+        expect(a.micMuted, isFalse, reason: '$p');
+      }
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('under a view, a click on the corner orb toggles micMuted; the view keeps its taps',
+        (tester) async {
+      final a = await _pump(tester, micKeys: true);
+      expect(a.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      expect(_orbTap, findsOneWidget);
+      // The corner orb: 180 across, 12 from the top right corner.
+      await tester.tapAt(const Offset(1280 - 12 - 90, 12 + 90));
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      await tester.tapAt(const Offset(1280 - 12 - 90, 12 + 90));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      // The middle of the screen is the view's now, not the orb's.
+      await tester.tapAt(const Offset(640, 374));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('keys off (orb mode, phone): the orb is not clickable', (tester) async {
+      final a = await _pump(tester, micKeys: false);
+      expect(_orbTap, findsNothing);
+      await tester.tapAt(const Offset(640, 374));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
       await _tearDown(tester, a);
     });
 

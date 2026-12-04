@@ -103,10 +103,14 @@ class MainView extends StatelessWidget {
   /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
   final bool showDisplay;
 
-  /// While this view has the keyboard, the space bar (unless the user is typing in a field) and
-  /// ⌘⇧M mute or unmute only the microphone; Minerva keeps speaking. The status bar then says
-  /// how to unmute. There is no mute button.
+  /// While this view has the keyboard, the space bar (unless the user is typing in a field),
+  /// ⌘⇧M and a click on the orb (the one in the middle, or the corner one under a view) mute or
+  /// unmute only the microphone; Minerva keeps speaking. The status bar then says how to unmute.
+  /// There is no mute button.
   final bool micKeys;
+
+  /// The orb's click area: the middle orb's while nothing is shown, the corner orb's under a view.
+  static const orbTapKey = ValueKey('orb-tap');
 
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
@@ -162,12 +166,27 @@ class MainView extends StatelessWidget {
                           Positioned(
                             top: 12,
                             right: 12,
-                            child: PresenceView(signal: a.presence, compact: true, compactSize: compactOrb),
+                            child: Stack(
+                              children: [
+                                PresenceView(signal: a.presence, compact: true, compactSize: compactOrb),
+                                if (micKeys)
+                                  Positioned.fill(child: _OrbTap(key: MainView.orbTapKey, onTap: a.toggleMicMute)),
+                              ],
+                            ),
                           ),
                       ],
                     ),
                   ),
                 ),
+                // A click on the orb mutes or unmutes the mic, as the space bar does: only on the
+                // visible orb (OrbLayout.orbSize, see PresenceView.fullExtent), not around it.
+                if (micKeys && !showing)
+                  Center(
+                    child: SizedBox.square(
+                      dimension: layout.orbSize,
+                      child: _OrbTap(key: MainView.orbTapKey, onTap: a.toggleMicMute),
+                    ),
+                  ),
                 // Floating around the orb, over the presence, which stays in the middle.
                 if (showBoard) Positioned.fill(child: board!),
                 // The PIN that confirms an order is the owner's, over everything.
@@ -314,7 +333,7 @@ class _MicMutedNote extends StatelessWidget {
   /// The space bar works here, so the note says so.
   final bool space;
 
-  static const _fg = Color(0xFFFF8BA7);
+  static const _fg = kPresenceMicMutedNote;
 
   @override
   Widget build(BuildContext context) {
@@ -338,6 +357,26 @@ class _MicMutedNote extends StatelessWidget {
 /// focus (so [PinPad] and text fields keep theirs). The space bar is left alone while the user
 /// types in a text field (a form's, the PIN's); a web page in a view gets its keys natively, so
 /// they never reach here. ⌘⇧M works also while typing.
+/// A round click area over the orb (the circle that fills its box; its corners let clicks
+/// through), with the click cursor.
+class _OrbTap extends StatelessWidget {
+  const _OrbTap({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => ClipOval(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: const SizedBox.expand(),
+          ),
+        ),
+      );
+}
+
 class _MicMuteKeys extends StatefulWidget {
   const _MicMuteKeys({required this.enabled, required this.onToggle, required this.child});
 

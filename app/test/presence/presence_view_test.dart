@@ -341,6 +341,26 @@ void main() {
       expect(frame.tint2, kPresenceMutedAccent2);
       frame.dispose();
     });
+
+    test('mic-only mute is amber, clearly apart from the output-muted reds and the normal accents', () {
+      double hue(Color c) => HSVColor.fromColor(c).hue;
+      double apart(Color a, Color b) {
+        final d = (hue(a) - hue(b)).abs() % 360;
+        return math.min(d, 360 - d);
+      }
+
+      // Amber/gold: between orange and yellow.
+      expect(hue(kPresenceMicMutedAccent), inInclusiveRange(35, 50));
+      expect(hue(kPresenceMicMutedNote), inInclusiveRange(35, 50));
+      for (final c in [kPresenceMicMutedAccent, kPresenceMicMutedNote]) {
+        expect(apart(c, kPresenceMutedAccent), greaterThanOrEqualTo(30), reason: 'vs output-muted red');
+        expect(apart(c, kPresenceMutedAccent2), greaterThanOrEqualTo(25), reason: 'vs output-muted orange-red');
+        expect(apart(c, kPresenceAccent), greaterThanOrEqualTo(90), reason: 'vs violet');
+        expect(apart(c, kPresenceAccent2), greaterThanOrEqualTo(90), reason: 'vs ice blue');
+      }
+      // The input aura stays warm, not red.
+      expect(apart(kPresenceMicMutedAccent2, kPresenceMutedAccent), greaterThanOrEqualTo(30));
+    });
   });
 
   group('worker rings', () {

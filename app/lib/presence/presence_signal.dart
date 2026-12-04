@@ -93,7 +93,7 @@ class PresenceSignal extends ChangeNotifier {
 
   bool _micMuted = false;
 
-  /// Whether only the microphone is muted (Minerva still speaks); the view fades to rose-magenta.
+  /// Whether only the microphone is muted (Minerva still speaks); the view fades to amber.
   bool get micMuted => _micMuted;
   set micMuted(bool value) {
     if (value == _micMuted) return;

@@ -84,6 +84,11 @@
   "@micOffSpace": {
     "description": "Status bar note on the Mac while only the microphone is muted (Minerva still speaks): the space bar unmutes it."
   },
+  "orbOverlayTooltip": "Click: mute or unmute the mic · Double-click: open {name} · Right-click: menu",
+  "@orbOverlayTooltip": {
+    "description": "Tooltip of the floating orb over the other apps (overlay): a click toggles the mic-only mute, a double click opens the full view, a right click shows the menu.",
+    "placeholders": {"name": {"type": "String"}}
+  },
   "linkNoteOnPhone": "Phone connected · the Mac is silent",
   "@linkNoteOnPhone": {
     "description": "Status bar on the Mac while the phone remote is connected."

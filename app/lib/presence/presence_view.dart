@@ -23,13 +23,18 @@ const Color kPresenceMutedAccent = Color(0xFFFF2A2A);
 /// What the second accent fades to while the Mac output is muted.
 const Color kPresenceMutedAccent2 = Color(0xFFFF6A3C);
 
-/// Accent the presence fades to while only the microphone is muted (Minerva still speaks):
-/// muted rose-magenta, distinct from normal violet, wake blue, worker amber and output-muted red.
-const Color kPresenceMicMutedAccent = Color(0xFFE05E80);
+/// Accent the presence fades to while only the microphone is muted (Minerva still speaks): warm
+/// gold-amber, far from the output-muted red/orange-red (the Mac can't be heard, a different
+/// state), the normal violet / ice blue and the wake blue.
+const Color kPresenceMicMutedAccent = Color(0xFFFFC23D);
 
-/// What the second (input) accent fades to while only the microphone is muted: dim slate-plum,
+/// What the second (input) accent fades to while only the microphone is muted: dim bronze,
 /// quieting the ice-blue input aura while keeping Minerva's voice core alive.
-const Color kPresenceMicMutedAccent2 = Color(0xFF6B5D7A);
+const Color kPresenceMicMutedAccent2 = Color(0xFF8A6D3B);
+
+/// Icon and text of the mic-muted signs (the status bar note, the overlay orb's badge): light
+/// amber, as the orb's tint.
+const Color kPresenceMicMutedNote = Color(0xFFFFD27A);
 
 /// Accent the presence fades to while wake word mode is on.
 const Color kPresenceWakeAccent = Color(0xFF3D7BFF);
@@ -102,7 +107,7 @@ class PresenceFrame extends ChangeNotifier {
   /// Mute blend, 0 (normal accent) .. 1 (muted red), eased over time.
   double muted = 0;
 
-  /// Mic-only mute blend, 0 (normal accent) .. 1 (rose-magenta), eased over time; under [muted].
+  /// Mic-only mute blend, 0 (normal accent) .. 1 (amber), eased over time; under [muted].
   double micMuted = 0;
 
   /// Wake word blend, 0 (normal accent) .. 1 (blue), eased over time; under [muted].

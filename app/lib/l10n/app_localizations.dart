@@ -194,6 +194,12 @@ abstract class AppLocalizations {
   /// **'Mic muted · space to unmute'**
   String get micOffSpace;
 
+  /// Tooltip of the floating orb over the other apps (overlay): a click toggles the mic-only mute, a double click opens the full view, a right click shows the menu.
+  ///
+  /// In en, this message translates to:
+  /// **'Click: mute or unmute the mic · Double-click: open {name} · Right-click: menu'**
+  String orbOverlayTooltip(String name);
+
   /// Status bar on the Mac while the phone remote is connected.
   ///
   /// In en, this message translates to:

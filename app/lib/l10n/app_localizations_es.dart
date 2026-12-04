@@ -74,6 +74,11 @@ class AppLocalizationsEs extends AppLocalizations {
   String get micOffSpace => 'Micro silenciado · espacio para activarlo';
 
   @override
+  String orbOverlayTooltip(String name) {
+    return 'Clic: silenciar o activar el micro · Doble clic: abrir $name · Clic derecho: menú';
+  }
+
+  @override
   String get linkNoteOnPhone => 'Móvil conectado · el Mac está en silencio';
 
   @override
