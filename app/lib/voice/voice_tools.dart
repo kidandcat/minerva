@@ -133,7 +133,8 @@ class VoiceTools extends ToolProvider {
 
   String _describe() {
     final now = _clock();
-    final b = StringBuffer('Owner: level 3, ${owner.ready ? 'profile of ${owner.samples} utterances' : 'profile not enrolled yet (${owner.samples}/${VoiceProfile.enrollSamples})'}.\n');
+    final phoneNote = owner.phoneSamples > 0 ? ' (phone: ${owner.phoneSamples})' : '';
+    final b = StringBuffer('Owner: level 3, ${owner.ready ? 'profile of ${owner.samples} utterances$phoneNote' : 'profile not enrolled yet (${owner.samples}/${VoiceProfile.enrollSamples})'}.\n');
     final all = speakers.all.toList()..sort((a, b) => b.lastHeard.compareTo(a.lastHeard));
     if (all.isEmpty) {
       b.writeln('No other voices yet.');

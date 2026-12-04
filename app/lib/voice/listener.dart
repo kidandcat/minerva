@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show max;
+import 'dart:math' show max, sqrt;
 import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
@@ -123,6 +123,12 @@ class Listener {
   static const double windowSeconds = 1.5;
   static const int maxWindows = 10;
 
+  /// Minimum active speech inside a 1.5 s stretch before computing a speaker embedding.
+  static const double minWindowSpeechSeconds = 0.65;
+  static const int _speechFrameSamples = 512;
+  static const double _minActiveFrameRms = 0.003;
+  static const double _windowActiveRatio = 0.18;
+
   /// Where each stretch of an utterance of [length] samples starts: none when it is too short
   /// for two.
   static List<int> windowStarts(int length) {
@@ -133,6 +139,42 @@ class Listener {
     final n = count > maxWindows ? maxWindows : count;
     // Evenly spread, the first at the start and the last at the end.
     return [for (var i = 0; i < n; i++) ((length - w) * i / (n - 1)).round()];
+  }
+
+  static double _frameRms(Float32List samples, int start) {
+    var sum = 0.0;
+    final end = start + _speechFrameSamples;
+    for (var i = start; i < end; i++) {
+      final s = samples[i];
+      sum += s * s;
+    }
+    return sqrt(sum / _speechFrameSamples);
+  }
+
+  /// Reference speech RMS of an utterance (75th percentile of 512-sample frame RMS), used so
+  /// [windowHasSpeech] filters out pauses and low-energy artifacts proportionally to speech level.
+  static double speechReferenceRms(Float32List samples) {
+    final frames = samples.length ~/ _speechFrameSamples;
+    if (frames <= 0) return 0.0;
+    final levels = List<double>.generate(
+      frames,
+      (i) => _frameRms(samples, i * _speechFrameSamples),
+      growable: false,
+    )..sort();
+    return levels[(frames * 3) ~/ 4];
+  }
+
+  /// Whether a 1.5 s stretch has enough active speech frames (at least [minWindowSpeechSeconds])
+  /// to compute a reliable speaker embedding.
+  static bool windowHasSpeech(Float32List window, double referenceRms) {
+    final frames = window.length ~/ _speechFrameSamples;
+    if (frames <= 0) return false;
+    final threshold = max(_minActiveFrameRms, referenceRms * _windowActiveRatio);
+    var active = 0;
+    for (var i = 0; i < frames; i++) {
+      if (_frameRms(window, i * _speechFrameSamples) >= threshold) active++;
+    }
+    return active * _speechFrameSamples / 16000 >= minWindowSpeechSeconds;
   }
 
   /// Derives primary and alias STT hotword forms from the configured wake [name] and [aliases].
@@ -578,8 +620,12 @@ class Listener {
         voice = voiceOf(seg);
         if (voice != null) {
           final w = (windowSeconds * 16000).round();
-          for (final start in windowStarts(seg.length)) {
-            final v = voiceOf(Float32List.sublistView(seg, start, start + w));
+          final starts = windowStarts(seg.length);
+          final refRms = starts.isEmpty ? 0.0 : speechReferenceRms(seg);
+          for (final start in starts) {
+            final slice = Float32List.sublistView(seg, start, start + w);
+            if (!windowHasSpeech(slice, refRms)) continue;
+            final v = voiceOf(slice);
             if (v != null) windows.add(v);
           }
         }

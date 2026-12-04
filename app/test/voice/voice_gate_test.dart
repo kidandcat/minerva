@@ -8,6 +8,8 @@ void main() {
 
   const owner = VoiceIdentity(SpeakerKind.owner, level: 3, score: 0.7, ownerScore: 0.7);
   const unsure = VoiceIdentity(SpeakerKind.unsure, level: 0, score: 0.47, ownerScore: 0.47);
+  const mixedUnsure =
+      VoiceIdentity(SpeakerKind.unsure, level: 0, score: 0.20, ownerScore: 0.20, mixedWith: 'unclear stretch');
   const stranger = VoiceIdentity(SpeakerKind.unknown, level: 0, score: 0.1, ownerScore: 0.1);
   VoiceIdentity known(int level) => VoiceIdentity(SpeakerKind.known, level: level, score: 0.7, ownerScore: 0.2);
 
@@ -46,6 +48,7 @@ void main() {
     expect(s.isOwner, isTrue);
     expect(g.trusted(at(5)), isTrue);
     expect(g.check(unsure, at(300)), take3);
+    expect(g.check(mixedUnsure, at(300)), confirm, reason: 'mixed unsure always asks to confirm');
     expect(g.check(null, at(500)), take3);
     expect(g.check(unsure, at(604)), take3);
     expect(g.check(unsure, at(606)), confirm);

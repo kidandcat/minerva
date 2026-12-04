@@ -52,6 +52,30 @@ void main() {
     }
   });
 
+  test('windowHasSpeech filters silent/sparse stretches while keeping quieter active speech', () {
+    Float32List tone(int len, double amp) => Float32List.fromList([
+          for (var i = 0; i < len; i++) amp * sin(2 * pi * 220 * i / 16000),
+        ]);
+    // Full utterance: mostly 0.2 amplitude speech -> reference RMS ~ 0.2 / sqrt(2) ~ 0.141.
+    final full = tone(48000, 0.2);
+    final ref = Listener.speechReferenceRms(full);
+    expect(ref, closeTo(0.2 / sqrt(2), 0.01));
+
+    // Full loud window -> true.
+    expect(Listener.windowHasSpeech(tone(24000, 0.2), ref), isTrue);
+
+    // -12 dB quieter speaker window (0.2 * 0.25 = 0.05) -> true (0.25 > 0.18).
+    expect(Listener.windowHasSpeech(tone(24000, 0.05), ref), isTrue);
+
+    // Mostly silent window with only 0.4 s of speech (< 0.65 s minimum) -> false.
+    final sparse = Float32List(24000)..setAll(0, tone(6400, 0.2));
+    expect(Listener.windowHasSpeech(sparse, ref), isFalse);
+
+    // Very quiet noise / silence -> false.
+    expect(Listener.windowHasSpeech(Float32List(24000), ref), isFalse);
+    expect(Listener.windowHasSpeech(tone(24000, 0.002), 0.0), isFalse);
+  });
+
   group('parseWav', () {
     test('mono 16-bit samples', () {
       final s = AudioFile.parseWav(wav([[0, 0.5, -0.5, 1]], 16000));

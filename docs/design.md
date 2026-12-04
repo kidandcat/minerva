@@ -1261,21 +1261,25 @@ barge-in.
   taps are not affected. While it is active the orb turns blue (`PresenceSignal.wake`, Mac and phone).
   Modes: off, always, and **by voice**: speaker identification turns the mode on while someone else is
   talking:
-  - Each utterance of 1 s or more gets a speaker embedding (CAM++, see 3.2) in the listener's isolate,
-    compared by cosine with the owner's profile (`lib/voice/voice_profile.dart`): the running mean of
-    their embeddings in `voice_profile.json` in the data directory (mode 600; never in git, never sent
-    anywhere). The first 5 utterances of 1.5 s or more enroll it (each one must already resemble the
-    others); after that, clear matches (≥ 0.55) of 1.5 s or more keep refining it (weight capped at 50,
-    so it follows the voice over time).
-  - A clear non-match (< 0.40) turns the mode on; it goes off after N minutes without another one
-    (`kv.wake_timeout`, read at launch, default 1). In between is unsure and changes nothing. Measured with
-    macOS voices: the same voice 0.6–0.97, different ones mostly below 0.3, two similar Spanish female
-    voices up to 0.5.
+  - Each utterance of 1 s or more with intelligible words (`WakeWord.hasWord`) gets a speaker embedding
+    (CAM++, see 3.2) in the listener's isolate, compared by cosine with the owner's profile
+    (`lib/voice/voice_profile.dart`): the running mean of their embeddings in `voice_profile.json` in
+    the data directory (mode 600; never in git, never sent anywhere). The first 5 utterances of 1.5 s
+    or more enroll it (each one must already resemble the others); after that, clear matches (≥ 0.55)
+    of 1.5 s or more keep refining it (weight capped at 50, so it follows the voice over time). Phone
+    utterances keep a separate channel mean (`phone` in `voice_profile.json`, active once 3 verified
+    phone samples ≥ 1.5 s are learned from ≥ 0.55 matches or biometric confirmations, scored as
+    `max(mac, phone)` while on the phone) so the phone's voice-communication audio path neither drifts
+    the Mac profile nor suffers channel mismatch.
+  - A clear non-match (< 0.40, or < 0.25 for short 1.0–1.5 s utterances) turns the mode on; it goes
+    off after N minutes without another one (`kv.wake_timeout`, read at launch, default 1). In between
+    is unsure and changes nothing. Measured with macOS voices: the same voice 0.6–0.97, different ones
+    mostly below 0.3, two similar Spanish female voices up to 0.5.
   - Speech heard while Minerva speaks is not judged (it may be its own echo). To enroll again, delete
     `voice_profile.json` while Minerva is closed.
-  - Limits: the first utterance from someone else can still barge in before the mode turns on; with the
-    phone connected, its mic is another channel and scores run lower; no model or a failed one leaves
-    the mode off (the reason is logged).
+  - Limits: the first utterance from someone else can still barge in before the mode turns on; on a
+    newly paired phone, the first 3 verified owner samples still start from the Mac profile; no model
+    or a failed one leaves the mode off (the reason is logged).
 - **Who is speaking: voice levels** (always on once the owner's voice profile is enrolled; no
   setting). Every utterance said by voice, not only the wake word, is checked against the owner's
   profile and the profiles of other voices, and what it may make Minerva do depends on the speaker's
@@ -1297,23 +1301,28 @@ barge-in.
     `name`, `level`, `merge`, `delete`, `level_tools`; a profile is named by number, name or `last`
     (the voice heard last), so "that voice is Ana, level 2" is `voice name last Ana` + `voice level
     Ana 2`.
-  - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance, windows of
-    1.5 s (hop 0.75 s, at most 10, spread evenly) are judged. A window counts as someone else only
-    when it matches another profile or scores < 0.30 against the owner (unsure windows don't count).
-    A mixed utterance ("Minerva," by the owner, then a guest's order) gets the least-trusted speaker's
-    level, says `mixed with …`, and teaches no profile. The embeddings run in their own isolate while
+  - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance (`shortForeignScore
+    = 0.25` below 1.5 s), windows of 1.5 s (hop 0.75 s, at most 10, spread evenly) are filtered to
+    stretches with ≥ 0.65 s of active speech (`Listener.speechReferenceRms`, `Listener.windowHasSpeech`)
+    and judged. A window counts as someone else only when it matches another profile or scores < 0.25
+    (`windowForeignScore`) against the owner (unsure windows don't count). An isolated unknown stretch
+    (`odd.length == 1`) inside a longer owner utterance with ≥ 3 active windows becomes `unsure` (`level
+    0`, `mixedWith: 'unclear stretch'`, always confirmed) instead of flagging a foreign voice; any
+    matched profile or ≥ 2 unknown stretches get the least-trusted speaker's level, say `mixed with …`,
+    and teach no profile. The embeddings run in their own isolate while
     Parakeet transcribes (`Listener.identifySpeakers`, `_InOrder` puts transcripts and voices back in
     order, 3 s timeout), so they add ~0 ms after the transcript (measured 0–6 ms; before ~60 ms plus
     90–180 ms for the windows).
   - *Decisions* (`lib/voice/voice_gate.dart`):
     - owner (≥ 0.55) → level 3, never asked for a fingerprint;
     - another voice → its profile's level (unknown: 0 → ignored);
-    - *unsure* (0.40–0.55) → confirmed first with the fingerprint or the PIN, then level 3. After a
-      confirmation the owner is trusted 10 min for unsure voices, but only while no other voice was
-      heard in the last `kv.wake_timeout` minutes (with others around every unsure order is
-      confirmed). Unsure is confirmed rather than ignored because it is mostly the owner far away,
-      with a cold or on the phone's mic: ignoring would silently drop their orders, and each
-      confirmation teaches the profile that voice;
+    - *unsure* (0.40–0.55, 0.25–0.55 below 1.5 s, or `mixedWith: 'unclear stretch'`) → confirmed first
+      with the fingerprint or the PIN, then level 3. After a confirmation the owner is trusted 10 min
+      for unmixed unsure voices, but only while no other voice was heard in the last `kv.wake_timeout`
+      minutes (with others around or with a mixed `unclear stretch`, every unsure order is confirmed).
+      Unsure is confirmed rather than ignored because it is mostly the owner far away, with a cold or
+      on the phone's mic: ignoring would silently drop their orders, and each unmixed confirmation
+      teaches the active channel's profile that voice;
     - too short to judge (< 1 s, "sí", "para") → with other voices heard in the last
       `kv.wake_timeout` minutes, the lowest level among them (0 → ignored); alone, level 3 when the
       owner was heard in the last 2 min or is trusted, else confirmed.
@@ -1336,7 +1345,7 @@ barge-in.
     closed) → the PIN pad on the Mac's screen (`lib/app/pin_pad.dart`). No fingerprint and no PIN → not
     taken (fail-closed), and Minerva says why. 3 wrong PINs, a cancel or 60 s without an answer drop
     the order ("I couldn't confirm it was you"). Once a held order is confirmed, each of its utterances
-    of 1.5 s or more that scored below 0.55 is learned (`VoiceProfile.confirmed`).
+    of 1.5 s or more with `mixedWith == null` that scored below 0.55 is learned (`VoiceProfile.confirmed` on the active channel).
   - *The PIN*: 6–12 digits for a new one (4-digit PINs set before still work). It is part of Minerva's configuration, read at launch: only a
     PBKDF2-HMAC-SHA256 hash (20 000 rounds, 16-byte random salt) is kept, in `voice_pin.json` in the
     data directory, mode 600, never in git and never sent anywhere. It has no UI. To set or change
@@ -1346,9 +1355,9 @@ barge-in.
     the count and the lockout are kept in `voice_pin.json`, so a restart doesn't reset them.
   - *Limits*: no liveness check (a recording of the owner passes); barge-in at speech start happens
     before identification, so a level-0 voice can still cut Minerva off (its words are then
-    ignored); the phone's mic is judged like the Mac's (scores run lower there); the window
-    threshold was calibrated on macOS voices, not the owner's. If the profile is not enrolled yet
-    (or the model failed), everything is taken at level 3 as before.
+    ignored); a newly paired phone starts from the Mac profile until 3 verified phone samples are
+    learned; the window threshold was calibrated on macOS voices, not the owner's. If the profile is
+    not enrolled yet (or the model failed), everything is taken at level 3 as before.
 - **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
   orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner
   (`VoiceProfile.confidence`: a third per verdict, so the first arc is another voice, the second

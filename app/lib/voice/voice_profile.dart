@@ -6,12 +6,18 @@ import 'dart:typed_data';
 /// How an utterance's voice compares with the owner's ([VoiceProfile.hear]).
 enum VoiceMatch { owner, unsure, foreign }
 
+/// Which microphone path captured an utterance.
+enum VoiceChannel { mac, phone }
+
 /// The owner's voice: the running mean of the speaker embeddings of what they say to Minerva,
 /// learned on this Mac only (`<dataDir>/voice_profile.json`, mode 0600; never sent anywhere).
 ///
 /// The first [enrollSamples] long utterances enroll it (each like the ones before); after that it
 /// keeps learning only from utterances that clearly match, so other voices don't pollute it, and
 /// it follows the owner's voice from day to day: a new utterance weighs at least 1 / [maxWeight].
+/// Phone utterances keep a separate channel mean (once [channelReadySamples] verified phone
+/// samples are collected), so the phone's voice-communication audio path does not drift the Mac
+/// profile or get penalized by it.
 /// Scores are cosine similarities of 3D-Speaker CAM++ (VoxCeleb) embeddings.
 class VoiceProfile {
   VoiceProfile(this.path, {required this.model});
@@ -22,6 +28,7 @@ class VoiceProfile {
   final String model;
 
   static const enrollSamples = 5;
+  static const channelReadySamples = 3;
   static const maxWeight = 50;
 
   /// Shorter utterances are not judged (their embeddings are unreliable), nor learned from
@@ -38,9 +45,14 @@ class VoiceProfile {
 
   Float32List? _mean;
   int _count = 0;
+  Float32List? _phoneMean;
+  int _phoneCount = 0;
 
-  /// Utterances learned from so far.
+  /// Utterances learned from so far on the Mac profile.
   int get samples => _count;
+
+  /// Utterances learned from so far on the phone profile.
+  int get phoneSamples => _phoneCount;
 
   /// The score of the last utterance [hear] judged, or null when it could not judge it (not
   /// [ready], too short, no embedding).
@@ -48,6 +60,9 @@ class VoiceProfile {
 
   /// Enrolled: it can tell the owner from others.
   bool get ready => _count >= enrollSamples && _mean != null;
+
+  /// Whether the phone channel has enough verified owner samples to assist phone matching.
+  bool get phoneReady => _phoneCount >= channelReadySamples && _phoneMean != null;
 
   /// Reads the saved profile (none, unreadable or from another model: starts over).
   Future<void> load() async {
@@ -59,9 +74,28 @@ class VoiceProfile {
       final mean = [for (final v in m['mean'] as List) (v as num).toDouble()];
       _mean = _unit(Float32List.fromList(mean));
       _count = (m['count'] as num).toInt();
+      _phoneMean = null;
+      _phoneCount = 0;
+      final phone = m['phone'];
+      if (phone is Map && _mean != null) {
+        try {
+          final pCount = (phone['count'] as num?)?.toInt() ?? 0;
+          final pMeanList = phone['mean'];
+          if (pCount > 0 && pMeanList is List && pMeanList.length == _mean!.length) {
+            final pMean = [for (final v in pMeanList) (v as num).toDouble()];
+            _phoneMean = _unit(Float32List.fromList(pMean));
+            _phoneCount = pCount;
+          }
+        } catch (_) {
+          _phoneMean = null;
+          _phoneCount = 0;
+        }
+      }
     } catch (_) {
       _mean = null;
       _count = 0;
+      _phoneMean = null;
+      _phoneCount = 0;
     }
   }
 
@@ -69,6 +103,8 @@ class VoiceProfile {
   Future<void> reset() async {
     _mean = null;
     _count = 0;
+    _phoneMean = null;
+    _phoneCount = 0;
     await (_saving = _saving.then((_) async {
       final f = File(path);
       if (await f.exists()) await f.delete();
@@ -78,7 +114,12 @@ class VoiceProfile {
   /// Judges an utterance ([embedding] of [seconds] of speech) and learns from it while enrolling
   /// or, with [learn], when it clearly is the owner (without it, [learnFrom] does that once the
   /// whole utterance is known to be theirs alone). Unsure while not [ready].
-  VoiceMatch hear(Float32List embedding, double seconds, {bool learn = true}) {
+  VoiceMatch hear(
+    Float32List embedding,
+    double seconds, {
+    bool learn = true,
+    VoiceChannel channel = VoiceChannel.mac,
+  }) {
     lastScore = null;
     if (seconds < minSeconds || embedding.isEmpty) return VoiceMatch.unsure;
     final e = _unit(embedding);
@@ -88,37 +129,47 @@ class VoiceProfile {
       if (seconds >= learnSeconds && (mean == null || score(mean, e) >= enrollScore)) _learn(e);
       return VoiceMatch.unsure;
     }
-    final s = lastScore = score(mean!, e);
+    final s = scoreOf(e, channel: channel);
+    if (s == null) return VoiceMatch.unsure;
+    lastScore = s;
     if (s < foreignScore) return VoiceMatch.foreign;
     if (s < learnScore) return VoiceMatch.unsure;
-    if (learn && seconds >= learnSeconds) _learn(e);
+    if (learn && seconds >= learnSeconds) _learnChannel(e, channel);
     return VoiceMatch.owner;
   }
 
   /// How close [embedding] (a stretch of an utterance) is to the owner's voice, without learning
-  /// from it; null while not [ready].
-  double? scoreOf(Float32List embedding) {
+  /// from it; null while not [ready]. On [VoiceChannel.phone], once [phoneReady], scores against
+  /// both the Mac and phone means and takes the higher similarity.
+  double? scoreOf(Float32List embedding, {VoiceChannel channel = VoiceChannel.mac}) {
     final mean = _mean;
     if (!ready || embedding.isEmpty || mean!.length != embedding.length) return null;
-    return score(mean, _unit(embedding));
+    final e = _unit(embedding);
+    final mac = score(mean, e);
+    final phoneMean = _phoneMean;
+    if (channel == VoiceChannel.phone && phoneReady && phoneMean != null && phoneMean.length == e.length) {
+      return math.max(mac, score(phoneMean, e));
+    }
+    return mac;
   }
 
   /// Learns from an utterance [hear] judged the owner's without learning from it.
-  void learnFrom(Float32List embedding, double seconds) {
-    final s = scoreOf(embedding);
-    if (s != null && s >= learnScore && seconds >= learnSeconds) _learn(_unit(embedding));
+  void learnFrom(Float32List embedding, double seconds, {VoiceChannel channel = VoiceChannel.mac}) {
+    final s = scoreOf(embedding, channel: channel);
+    if (s != null && s >= learnScore && seconds >= learnSeconds) _learnChannel(_unit(embedding), channel);
   }
 
   /// Learns from an utterance [hear] did not take as the owner's (unsure or foreign) but the owner
   /// confirmed was theirs (Touch ID, the phone's fingerprint or the PIN), so the profile follows
   /// their voice where it drifted (a cold, another room, the phone's mic). Only once [ready]: while
   /// enrolling, [hear] already learns from every long utterance.
-  void confirmed(Float32List embedding, double seconds) {
+  void confirmed(Float32List embedding, double seconds, {VoiceChannel channel = VoiceChannel.mac}) {
     final mean = _mean;
     if (!ready || seconds < learnSeconds || embedding.isEmpty || mean!.length != embedding.length) return;
     final e = _unit(embedding);
-    if (score(mean, e) >= learnScore) return; // [hear] learned it already
-    _learn(e);
+    final s = scoreOf(e, channel: channel);
+    if (s != null && s >= learnScore) return; // [hear] learned it already
+    _learnChannel(e, channel);
   }
 
   /// [score] as how sure Minerva is that the voice is the owner's, 0..1, for the orb's gauge: a
@@ -144,22 +195,35 @@ class VoiceProfile {
     return s;
   }
 
-  void _learn(Float32List e) {
-    final mean = _mean;
-    final w = math.min(_count, maxWeight - 1);
-    if (mean == null) {
-      _mean = e;
+  static Float32List _blendMean(Float32List? current, int count, Float32List sample) {
+    if (current == null || current.length != sample.length) return sample;
+    final w = math.min(count, maxWeight - 1);
+    return _unit(Float32List.fromList([for (var i = 0; i < sample.length; i++) current[i] * w + sample[i]]));
+  }
+
+  void _learn(Float32List e) => _learnChannel(e, VoiceChannel.mac);
+
+  void _learnChannel(Float32List e, VoiceChannel channel) {
+    if (channel == VoiceChannel.phone) {
+      _phoneMean = _blendMean(_phoneMean, _phoneCount, e);
+      _phoneCount++;
     } else {
-      _mean = _unit(Float32List.fromList([for (var i = 0; i < e.length; i++) mean[i] * w + e[i]]));
+      _mean = _blendMean(_mean, _count, e);
+      _count++;
     }
-    _count++;
     _save();
   }
 
   Future<void> _saving = Future.value();
 
   void _save() {
-    final json = jsonEncode({'model': model, 'count': _count, 'updated': DateTime.now().toIso8601String(), 'mean': _mean});
+    final json = jsonEncode({
+      'model': model,
+      'count': _count,
+      'updated': DateTime.now().toIso8601String(),
+      'mean': _mean,
+      if (_phoneMean != null && _phoneCount > 0) 'phone': {'count': _phoneCount, 'mean': _phoneMean},
+    });
     _saving = _saving.then((_) async {
       try {
         final tmp = File('$path.tmp');

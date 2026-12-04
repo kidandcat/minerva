@@ -62,21 +62,24 @@ void main() {
 
   group('VoiceTools', () {
     late Directory tmp;
+    late VoiceProfile owner;
     late VoiceSpeakers speakers;
     late VoiceTools tools;
     final now = DateTime(2026, 11, 29, 12);
     setUp(() {
       tmp = Directory.systemTemp.createTempSync('minerva-voice-tools-test');
+      owner = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
       speakers = VoiceSpeakers('${tmp.path}/voice_speakers.json', model: 'm');
       tools = VoiceTools(
         speakers: speakers,
         levels: levels,
-        owner: VoiceProfile('${tmp.path}/voice_profile.json', model: 'm'),
+        owner: owner,
         knownTools: () => {'show', 'clear', 'run_command', 'voice', 'routine'},
         clock: () => now,
       );
     });
     tearDown(() async {
+      await owner.saved;
       await speakers.saved;
       tmp.deleteSync(recursive: true);
     });
@@ -120,6 +123,15 @@ void main() {
           'ok: level 1 may use none of Minerva\'s tools');
       expect((await tools.call('voice', {'action': 'list'})).text, contains('Level 1 (conversation and web search) may use: none'));
       expect((await tools.call('voice', {'action': 'shout'})).isError, isTrue);
+    });
+
+    test('voice list includes phone samples when present and omits when zero', () async {
+      for (var i = 0; i < VoiceProfile.enrollSamples; i++) {
+        owner.hear(vec(0), 2);
+      }
+      expect((await tools.call('voice', {'action': 'list'})).text, isNot(contains('(phone:')));
+      owner.hear(vec(0), 2, channel: VoiceChannel.phone);
+      expect((await tools.call('voice', {'action': 'list'})).text, contains('(phone: 1)'));
     });
   });
 }

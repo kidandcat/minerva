@@ -43,8 +43,22 @@ void main() {
     expect(owner.ready, isTrue);
   }
 
-  VoiceIdentity? id(Float32List voice, {double seconds = 2, List<Float32List> windows = const [], int t = 0}) =>
-      SpeakerId.identify(owner: owner, others: others, voice: voice, windows: windows, seconds: seconds, now: at(t));
+  VoiceIdentity? id(
+    Float32List voice, {
+    double seconds = 2,
+    List<Float32List> windows = const [],
+    int t = 0,
+    VoiceChannel channel = VoiceChannel.mac,
+  }) =>
+      SpeakerId.identify(
+        owner: owner,
+        others: others,
+        voice: voice,
+        windows: windows,
+        seconds: seconds,
+        now: at(t),
+        channel: channel,
+      );
 
   group('SpeakerId', () {
     test('nothing is judged while the owner\'s profile enrolls (it still learns)', () {
@@ -63,6 +77,46 @@ void main() {
       expect(owner.samples, before + 1);
       id(near(0, 0.9, 5), seconds: 1.2);
       expect(owner.samples, before + 1, reason: 'too short to learn from');
+    });
+
+    test('short utterances (< 1.5s) only become unknown below shortForeignScore', () {
+      enroll();
+      final borderline = id(near(0, 0.34, 5), seconds: 1.2)!;
+      expect(borderline.kind, SpeakerKind.unsure);
+      expect(borderline.isOther, isFalse);
+      expect(borderline.level, 0);
+
+      final foreign = id(near(0, 0.20, 5), seconds: 1.2)!;
+      expect(foreign.kind, SpeakerKind.unknown);
+      expect(foreign.isOther, isTrue);
+      expect(foreign.level, 0);
+      expect(others.all, isEmpty);
+
+      final guest = others.learn(vec({1: 1}), at(0))!;
+      others.setLevel(guest, 2);
+      final knownShort = id(near(1, 0.9, 6), seconds: 1.2)!;
+      expect(knownShort.kind, SpeakerKind.known);
+      expect(knownShort.level, 2);
+    });
+
+    test('phone channel learns independently without drifting the Mac profile', () {
+      enroll();
+      final macBefore = owner.samples;
+      final phoneBridge = near(0, 0.65, 2);
+      for (var i = 0; i < VoiceProfile.channelReadySamples; i++) {
+        final res = id(phoneBridge, seconds: 2.0, t: i, channel: VoiceChannel.phone)!;
+        expect(res.kind, SpeakerKind.owner);
+      }
+      expect(owner.samples, macBefore, reason: 'Mac profile stays untouched');
+      expect(owner.phoneSamples, VoiceProfile.channelReadySamples);
+      expect(owner.phoneReady, isTrue);
+
+      // A further phone-shifted utterance (0.50 against Mac, >= 0.70 against phone mean) passes on phone.
+      final phoneShifted = near(0, 0.50, 2);
+      final phoneResult = id(phoneShifted, seconds: 2.0, t: 10, channel: VoiceChannel.phone)!;
+      expect(phoneResult.kind, SpeakerKind.owner);
+      expect(phoneResult.level, 3);
+      expect(owner.scoreOf(phoneShifted, channel: VoiceChannel.mac), lessThan(VoiceProfile.learnScore));
     });
 
     test('an unknown voice: level 0, and a long one starts an anonymous profile that it matches next time', () {
@@ -137,6 +191,48 @@ void main() {
         expect(mixed.level, 0);
         expect(mixed.mixedWith, 'owner');
         expect(others.all, isEmpty, reason: 'no profile starts from a mixed utterance');
+      });
+
+      test('one isolated unknown stretch in >= 3 stretches becomes unsure instead of foreign', () {
+        enroll();
+        final beforeOwner = owner.samples;
+        final res = id(
+          near(0, 0.8, 1),
+          windows: [vec({0: 1}), near(0, 0.7, 2), near(0, 0.2, 3), vec({0: 1})],
+        )!;
+        expect(res.kind, SpeakerKind.unsure);
+        expect(res.isOther, isFalse);
+        expect(res.level, 0);
+        expect(res.mixedWith, 'unclear stretch');
+        expect(owner.samples, beforeOwner, reason: 'no learning from unclear stretch');
+        expect(others.all, isEmpty);
+      });
+
+      test('two unknown stretches out of 4 remain unknown mixed with owner', () {
+        enroll();
+        final res = id(
+          near(0, 0.8, 1),
+          windows: [vec({0: 1}), near(0, 0.15, 3), near(0, 0.10, 4), vec({0: 1})],
+        )!;
+        expect(res.kind, SpeakerKind.unknown);
+        expect(res.isOther, isTrue);
+        expect(res.level, 0);
+        expect(res.mixedWith, 'owner');
+      });
+
+      test('one known-profile stretch out of 4 still returns that known speaker', () {
+        enroll();
+        final guest = others.learn(vec({1: 1}), at(0))!;
+        others.setLevel(guest, 1);
+        final res = id(
+          near(0, 0.8, 1),
+          windows: [vec({0: 1}), near(0, 0.7, 2), vec({1: 1}), vec({0: 1})],
+          t: 5,
+        )!;
+        expect(res.kind, SpeakerKind.known);
+        expect(res.isOther, isTrue);
+        expect(res.level, 1);
+        expect(res.mixedWith, 'owner');
       });
 
       test('the owner alone, with a weaker stretch (a breath, a pause): still the owner', () {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -15,6 +16,13 @@ import 'package:minerva/voice/voice_speakers.dart';
 /// A voice: [base] plus a little noise, as embeddings of one speaker vary.
 Float32List voiceLike(List<double> base, Random r, {double noise = 0.3}) =>
     Float32List.fromList([for (final v in base) v + noise * (r.nextDouble() - 0.5)]);
+
+Float32List unitAxisMix(int a, double score, int b) {
+  final v = Float32List(192);
+  v[a] = score;
+  v[b] = sqrt(1 - score * score);
+  return v;
+}
 
 void main() {
   late Directory tmp;
@@ -75,6 +83,63 @@ void main() {
     // Wrong size (another model's embedding): ignored.
     p.confirmed(Float32List(10), 2);
     expect(p.samples, learned + 1);
+  });
+
+  test('phone channel profile warms up safely, scores max(mac, phone), persists, and resets', () async {
+    final path = '${tmp.path}/voice_profile.json';
+    final p = VoiceProfile(path, model: 'm');
+    for (var i = 0; i < VoiceProfile.enrollSamples; i++) {
+      p.hear(unitAxisMix(0, 1.0, 1), 2);
+    }
+    expect(p.ready, isTrue);
+    expect(p.phoneReady, isFalse);
+
+    // Before phoneReady, foreign voices on phone are still rejected and do not teach phone mean.
+    expect(p.hear(unitAxisMix(2, 1.0, 3), 2, channel: VoiceChannel.phone), VoiceMatch.foreign);
+    expect(p.phoneSamples, 0);
+
+    // Confirming or clear-matching phone-shifted samples builds the phone channel mean independently.
+    final phoneShifted = unitAxisMix(0, 0.50, 1);
+    expect(p.hear(phoneShifted, 2, channel: VoiceChannel.phone), VoiceMatch.unsure);
+    for (var i = 0; i < VoiceProfile.channelReadySamples; i++) {
+      p.confirmed(phoneShifted, 2, channel: VoiceChannel.phone);
+    }
+    expect(p.phoneSamples, VoiceProfile.channelReadySamples);
+    expect(p.phoneReady, isTrue);
+    expect(p.samples, VoiceProfile.enrollSamples, reason: 'Mac profile count stays separate');
+
+    // Phone channel now recognizes the phone-shifted voice as owner (score ~ 1.0), Mac still sees 0.50 (unsure).
+    expect(p.hear(phoneShifted, 2, channel: VoiceChannel.phone), VoiceMatch.owner);
+    expect(p.lastScore, closeTo(1.0, 1e-6));
+    expect(p.hear(phoneShifted, 2, channel: VoiceChannel.mac), VoiceMatch.unsure);
+    expect(p.lastScore, closeTo(0.50, 1e-6));
+
+    // A voice matching the Mac profile (0.95 on Mac) also passes on phone via max(mac, phone).
+    expect(p.hear(unitAxisMix(0, 0.95, 3), 2, learn: false, channel: VoiceChannel.phone), VoiceMatch.owner);
+    expect(p.lastScore, closeTo(0.95, 1e-6));
+
+    await p.saved;
+    final reloaded = VoiceProfile(path, model: 'm');
+    await reloaded.load();
+    expect(reloaded.ready, isTrue);
+    expect(reloaded.phoneReady, isTrue);
+    expect(reloaded.phoneSamples, p.phoneSamples);
+    expect(reloaded.hear(phoneShifted, 2, learn: false, channel: VoiceChannel.phone), VoiceMatch.owner);
+
+    // Legacy JSON without 'phone' or corrupt 'phone' keeps Mac profile intact.
+    final legacyMap = jsonDecode(await File(path).readAsString()) as Map<String, dynamic>;
+    legacyMap['phone'] = {'count': 'bad', 'mean': [1, 2]};
+    await File(path).writeAsString(jsonEncode(legacyMap));
+    final corruptPhone = VoiceProfile(path, model: 'm');
+    await corruptPhone.load();
+    expect(corruptPhone.ready, isTrue);
+    expect(corruptPhone.phoneReady, isFalse);
+    expect(corruptPhone.phoneSamples, 0);
+
+    await reloaded.reset();
+    expect(reloaded.ready, isFalse);
+    expect(reloaded.phoneReady, isFalse);
+    expect(reloaded.phoneSamples, 0);
   });
 
   test('confirmed does nothing while enrolling', () {
@@ -188,12 +253,18 @@ void main() {
       expect(p.hear(other.voice!, other.seconds), VoiceMatch.foreign);
 
       // The owner says "Minerva" and someone else the request, in one breath: not the owner's.
-      Future<(Utterance, Duration)> sayMixed(List<(String, String)> parts) async {
+      Future<(Utterance, Duration)> sayMixed(List<(String, String, double)> parts) async {
         final all = <double>[];
-        for (final (voice, text) in parts) {
+        for (final (voice, text, gain) in parts) {
+          if (voice.isEmpty) {
+            // Short pause inside one utterance (< VAD endSilence so it stays one segment).
+            all.addAll(List<double>.filled((gain * 16000).round(), 0));
+            continue;
+          }
           final aiff = '${tmp.path}/part.aiff';
           expect((await Process.run('say', ['-v', voice, '-o', aiff, text])).exitCode, 0);
-          all.addAll(await AudioFile.decode(aiff));
+          final decoded = await AudioFile.decode(aiff);
+          all.addAll(gain == 1.0 ? decoded : [for (final s in decoded) s * gain]);
         }
         final samples = Float32List.fromList(all);
         for (var i = 0; i < samples.length; i += 1600) {
@@ -208,16 +279,39 @@ void main() {
 
       final others = VoiceSpeakers('${tmp.path}/voice_speakers.json', model: speakerFile);
       final (mixed, mixedTook) = await sayMixed([
-        ('Mónica', 'Minerva,'),
-        ('Grandpa (Spanish (Spain))', 'lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.'),
+        ('Mónica', 'Minerva,', 1.0),
+        ('Grandpa (Spanish (Spain))', 'lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.', 1.0),
       ]);
       expect(mixed.windows, isNotEmpty);
       final who = SpeakerId.identify(
           owner: p, others: others, voice: mixed.voice!, windows: mixed.windows, seconds: mixed.seconds, now: DateTime.now())!;
       expect(who.isOwner, isFalse, reason: '$who');
       expect(who.level, 0);
+
+      // Same mixed speakers, with the second speaker 10 dB quieter (gain 0.316): still caught as non-owner.
+      final (quietMixed, _) = await sayMixed([
+        ('Mónica', 'Minerva,', 1.0),
+        ('Grandpa (Spanish (Spain))', 'lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.', 0.316),
+      ]);
+      expect(quietMixed.windows, isNotEmpty);
+      final whoQuiet = SpeakerId.identify(
+          owner: p, others: others, voice: quietMixed.voice!, windows: quietMixed.windows, seconds: quietMixed.seconds, now: DateTime.now())!;
+      expect(whoQuiet.isOwner, isFalse, reason: '$whoQuiet');
+      expect(whoQuiet.level, 0);
+
+      // The owner alone with pauses: stays the owner and is not flagged as mixed.
+      final (pausedMine, _) = await sayMixed([
+        ('Mónica', 'Minerva, lee en voz alta', 1.0),
+        ('', '', 0.32),
+        ('Mónica', 'los últimos correos del banco.', 1.0),
+      ]);
+      final mePaused = SpeakerId.identify(
+          owner: p, others: others, voice: pausedMine.voice!, windows: pausedMine.windows, seconds: pausedMine.seconds, now: DateTime.now())!;
+      expect(mePaused.isOwner, isTrue, reason: '$mePaused');
+      expect(mePaused.mixedWith, isNull, reason: '$mePaused');
+
       final (mine, mineTook) = await sayMixed([
-        ('Mónica', 'Minerva, lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.'),
+        ('Mónica', 'Minerva, lee en voz alta los últimos correos del banco y dime cuánto dinero queda en la cuenta.', 1.0),
       ]);
       final me2 = SpeakerId.identify(
           owner: p, others: others, voice: mine.voice!, windows: mine.windows, seconds: mine.seconds, now: DateTime.now())!;
@@ -226,7 +320,7 @@ void main() {
       // ignore: avoid_print
       print('voice + ${mine.windows.length} stretches of ${mine.seconds.toStringAsFixed(1)}s: ${mineTook.inMilliseconds} ms; '
           'mixed (${mixed.seconds.toStringAsFixed(1)}s, ${mixed.windows.length} stretches): ${mixedTook.inMilliseconds} ms; '
-          'owner alone: $me2; mixed: $who');
+          'owner alone: $me2; mixed: $who; quietMixed: $whoQuiet; paused: $mePaused');
       await others.saved;
       await p.saved;
       // Off again: no voice.

@@ -69,11 +69,14 @@ class VoiceIdentity {
 /// ([Utterance.windows]), so a request spoken by someone else after the owner's "Minerva" is not
 /// the owner's: an utterance with more than one voice gets the least-trusted one's level.
 ///
-/// A stretch is short, so it scores lower than the whole even for the owner: it counts as another
-/// voice only when it matches another person's profile, or is clearly far from the owner's
-/// ([windowForeignScore]); an unsure stretch changes nothing.
+/// Short utterances (< [VoiceProfile.learnSeconds]) and 1.5 s stretches score lower than full
+/// utterances even for the owner: they count as clearly foreign only below [shortForeignScore] /
+/// [windowForeignScore] (or when matching another person's profile). An isolated unknown stretch
+/// inside a longer owner utterance asks for confirmation (`unsure`) instead of triggering the
+/// foreign-speaker mode.
 abstract final class SpeakerId {
-  static const windowForeignScore = 0.30;
+  static const windowForeignScore = 0.25;
+  static const shortForeignScore = 0.25;
 
   /// Judges an utterance ([voice]: the embedding of its [seconds] of speech; [windows]: of its
   /// stretches) and learns from it: the owner's profile while enrolling or from a clear utterance
@@ -87,15 +90,17 @@ abstract final class SpeakerId {
     List<Float32List> windows = const [],
     required double seconds,
     required DateTime now,
+    VoiceChannel channel = VoiceChannel.mac,
   }) {
-    owner.hear(voice, seconds, learn: false);
+    owner.hear(voice, seconds, learn: false, channel: channel);
     final ownerScore = owner.lastScore;
     if (ownerScore == null) return null;
-    final whole = _judge(ownerScore, others.best(voice), VoiceProfile.foreignScore);
+    final wholeForeign = seconds < VoiceProfile.learnSeconds ? shortForeignScore : VoiceProfile.foreignScore;
+    final whole = _judge(ownerScore, others.best(voice), wholeForeign);
     // The stretches where someone other than the whole utterance's speaker spoke.
     final odd = <_Piece>[];
     for (final w in windows) {
-      final s = owner.scoreOf(w);
+      final s = owner.scoreOf(w, channel: channel);
       if (s == null) continue;
       final p = _judge(s, others.best(w), windowForeignScore);
       if (p.kind == SpeakerKind.unsure) continue;
@@ -104,6 +109,21 @@ abstract final class SpeakerId {
       odd.add(p);
     }
     if (odd.isNotEmpty) {
+      // One isolated low-scoring unknown stretch in a longer owner utterance (a cough, pause
+      // artifact, or echo-canceller dip) asks for confirmation rather than triggering foreign mode.
+      if (whole.kind == SpeakerKind.owner &&
+          windows.length >= 3 &&
+          odd.length == 1 &&
+          odd.single.kind == SpeakerKind.unknown) {
+        final w = odd.single;
+        return VoiceIdentity(
+          SpeakerKind.unsure,
+          level: 0,
+          score: w.ownerScore,
+          ownerScore: w.ownerScore,
+          mixedWith: 'unclear stretch',
+        );
+      }
       // Mixed: the least-trusted voice decides (an unsure whole is the owner's at best).
       final pieces = [whole, ...odd]..sort((a, b) => a.rank.compareTo(b.rank));
       final worst = pieces.first;
@@ -121,7 +141,7 @@ abstract final class SpeakerId {
     var profile = whole.profile;
     switch (whole.kind) {
       case SpeakerKind.owner:
-        owner.learnFrom(voice, seconds);
+        owner.learnFrom(voice, seconds, channel: channel);
       case SpeakerKind.known:
         if (seconds >= VoiceProfile.learnSeconds) {
           others.learn(voice, now, into: profile);

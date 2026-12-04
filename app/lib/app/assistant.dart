@@ -888,15 +888,28 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// [VoiceGate] keeps, or null when it could not judge the voice (not enrolled yet, too short).
   VoiceSighting? _hearVoice(Utterance e) {
     final v = e.voice;
-    if (v == null || (voiceId != VoiceIdState.enrolling && voiceId != VoiceIdState.ready)) return null;
-    final learned = _profile.samples;
+    if (v == null ||
+        !WakeWord.hasWord(e.text) ||
+        (voiceId != VoiceIdState.enrolling && voiceId != VoiceIdState.ready)) {
+      return null;
+    }
+    final channel = onPhone ? VoiceChannel.phone : VoiceChannel.mac;
+    final learned = _profile.samples + _profile.phoneSamples;
     final now = DateTime.now();
     final id = SpeakerId.identify(
-        owner: _profile, others: _speakers, voice: v, windows: e.windows, seconds: e.seconds, now: now);
+      owner: _profile,
+      others: _speakers,
+      voice: v,
+      windows: e.windows,
+      seconds: e.seconds,
+      now: now,
+      channel: channel,
+    );
+    final phoneTag = _profile.phoneSamples > 0 ? ', phone ${_profile.phoneSamples}' : '';
     debugPrint('voice: ${id ?? 'not judged'} (${e.seconds.toStringAsFixed(1)}s, ${e.windows.length} stretches, '
-        'profile of ${_profile.samples})');
+        '${channel.name}, profile of ${_profile.samples}$phoneTag)');
     if (_profile.ready) voiceId = VoiceIdState.ready;
-    if (_profile.samples != learned) notifyListeners();
+    if (_profile.samples + _profile.phoneSamples != learned) notifyListeners();
     if (id == null) return null;
     presence.showVoice(VoiceProfile.confidence(id.ownerScore));
     if (id.isOther && wakeMode == WakeMode.auto) _setForeign(true);
@@ -928,7 +941,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final v = e.voice;
     if (seen != null) {
       held.sightings.add(seen);
-      if (v != null) held.voices.add((v, e.seconds));
+      if (v != null && seen.identity.mixedWith == null) {
+        held.voices.add((v, e.seconds, onPhone ? VoiceChannel.phone : VoiceChannel.mac));
+      }
     }
     if (held.texts.length > 1) {
       debugPrint('voice: "$text" joins the order waiting to be confirmed');
@@ -957,11 +972,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     debugPrint('voice: confirmed, the owner\'s');
     final now = DateTime.now();
     _gate.confirmed(held.sightings, now);
-    final learned = _profile.samples;
-    for (final (v, seconds) in held.voices) {
-      _profile.confirmed(v, seconds);
+    final learned = _profile.samples + _profile.phoneSamples;
+    for (final (v, seconds, channel) in held.voices) {
+      _profile.confirmed(v, seconds, channel: channel);
     }
-    if (_profile.samples != learned) debugPrint('voice: learned from the confirmed utterance');
+    if (_profile.samples + _profile.phoneSamples != learned) debugPrint('voice: learned from the confirmed utterance');
     if (wakeMode == WakeMode.auto && _foreign && !_gate.othersAround(now)) _setForeign(false);
     if (busy) {
       _stopTurn();
@@ -2455,6 +2470,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 /// learn from and the sightings to count as the owner's once they do.
 class _Held {
   final texts = <String>[];
-  final voices = <(Float32List, double)>[];
+  final voices = <(Float32List, double, VoiceChannel)>[];
   final sightings = <VoiceSighting>[];
 }

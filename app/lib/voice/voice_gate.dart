@@ -47,7 +47,7 @@ class VoiceSighting {
 /// - Unsure (maybe the owner from far away or with a cold) → confirmed first; once confirmed the
 ///   owner is trusted for [trust] for unsure voices, but only while nobody else was heard in the
 ///   last [conversation] (the wake word timeout): with other people around, every unsure order is
-///   confirmed.
+///   confirmed. An unsure utterance with a mixed stretch (`mixedWith != null`) is always confirmed.
 /// - Too short to judge ("sí", "para") → with other voices heard in the last [conversation], the
 ///   least-trusted level among them (and the owner's, if heard): it could be anyone's; alone, taken
 ///   at level 3 when the owner was heard in the last [recentOwner] or is trusted, else confirmed.
@@ -94,7 +94,7 @@ class VoiceGate {
       SpeakerKind.owner => const GateDecision(GateVerdict.take, 3),
       SpeakerKind.known || SpeakerKind.unknown =>
         identity.level > 0 ? GateDecision(GateVerdict.take, identity.level) : const GateDecision(GateVerdict.ignore),
-      SpeakerKind.unsure => trusted(now) && !othersAround(now)
+      SpeakerKind.unsure => identity.mixedWith == null && trusted(now) && !othersAround(now)
           ? const GateDecision(GateVerdict.take, 3)
           : const GateDecision(GateVerdict.confirm),
     };
