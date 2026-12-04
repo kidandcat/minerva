@@ -125,7 +125,8 @@ class HomePage extends StatelessWidget {
 
                 // Once the panel has become the orb, the display shows as Minerva's widgets.
                 showDisplay: a.window.panelShown.value,
-                showMicButton: a.ready,
+                // The space bar mutes the mic only while the full view is open, not as the orb.
+                micKeys: a.ready && a.window.panelShown.value,
                 // Not in a narrow window, where the bar is full of buttons.
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
                 board: a.ready ? ProjectsPanel(workers: a.workers) : null,

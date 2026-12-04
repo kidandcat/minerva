@@ -299,7 +299,6 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                   child: _Orb(
                     presence: a.presence,
                     micMuted: a.micMuted && !a.muted,
-                    onToggleMic: a.ready ? a.toggleMicMute : null,
                     onTap: _window.reason == 'away' ? () => unawaited(_window.show()) : null,
                     onMove: (d) => setState(() => _orb = _fit(orb.shift(d), screen).topLeft),
                     onDone: () {
@@ -462,7 +461,6 @@ class _Orb extends StatelessWidget {
   const _Orb({
     required this.presence,
     required this.micMuted,
-    required this.onToggleMic,
     required this.onTap,
     required this.onMove,
     required this.onDone,
@@ -470,8 +468,9 @@ class _Orb extends StatelessWidget {
   });
 
   final PresenceSignal presence;
+  /// Only the mic is muted: a small mic-off sign on the orb, not a button (the space bar or ⌘⇧M
+  /// in the full view, or the menu bar, unmute it).
   final bool micMuted;
-  final VoidCallback? onToggleMic;
   /// Opens the full view (null: tapping does nothing).
   final VoidCallback? onTap;
   final ValueChanged<Offset> onMove;
@@ -496,9 +495,7 @@ class _Orb extends StatelessWidget {
               if (micMuted)
                 Positioned(
                   bottom: 4,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onToggleMic,
+                  child: IgnorePointer(
                     child: Container(
                       width: 24,
                       height: 24,

@@ -78,15 +78,11 @@
   },
   "micOff": "Mic muted",
   "@micOff": {
-    "description": "Compact label on the status bar button while only the microphone is muted (Minerva still speaks)."
+    "description": "Status bar note while only the microphone is muted (Minerva still speaks), on the phone."
   },
-  "muteMicTooltip": "Mute microphone (⌘⇧M)",
-  "@muteMicTooltip": {
-    "description": "Tooltip of the status bar microphone mute button when listening."
-  },
-  "unmuteMicTooltip": "Unmute microphone (⌘⇧M)",
-  "@unmuteMicTooltip": {
-    "description": "Tooltip of the status bar microphone mute button when mic is muted."
+  "micOffSpace": "Mic muted · space to unmute",
+  "@micOffSpace": {
+    "description": "Status bar note on the Mac while only the microphone is muted (Minerva still speaks): the space bar unmutes it."
   },
   "linkNoteOnPhone": "Phone connected · the Mac is silent",
   "@linkNoteOnPhone": {

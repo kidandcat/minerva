@@ -1175,13 +1175,18 @@ barge-in.
   and the new one are merged and sent as one turn. Latency stays low and split sentences are fixed;
   tested live.
 - **Activation & mic-only mute**: Minerva listens while the window is open, unless the user
-  mutes the microphone via the status bar mic button (`StatusBar.micMuteKey`), `⌘⇧M`, or the
-  menu bar / orb context menu (`Mute microphone`). Unlike output muting, mic mute (`micMuted`)
+  mutes the microphone with the **space bar** while the full view has the keyboard and they are
+  not typing in a text field (a form's or the PIN's; a web page in an `html` view gets its keys
+  natively), `⌘⇧M` (also while typing), or the menu bar / orb context menu (`Mute microphone`).
+  There is no mute button (removed on 2026-12-04 at Jairo's request; the space bar is back, as
+  before cce2e87). The keys are off while the window is the orb (`MainView.micKeys` =
+  `ready && panelShown`); key repeats and the space bar with modifiers are ignored
+  (`_MicMuteKeys`, a `HardwareKeyboard` handler that never claims focus). Unlike output muting, mic mute (`micMuted`)
   only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`
   and drops tap frames, and `Assistant` resets VAD/wake-word and ignores mic audio): Minerva
   **keeps speaking normally** via TTS — worker reports, routines, webhooks and display turns
   still play aloud (useful when running two Minervas side by side so one does not hear the
-  other). Clicking again or pressing `⌘⇧M` resumes listening immediately.
+  other). The space bar again (or `⌘⇧M`) resumes listening immediately.
 - **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
   Minerva, so she is muted:
   - She doesn't listen and doesn't speak.
@@ -1364,7 +1369,7 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   - *Speaking*: the nucleus and the plasma flare with Minerva's voice, ripples travel outward and a
     voice contour blooms around the shell; the bars turn violet.
   - *Muted* (the Mac's sound off or at 0): both colors fade to red.
-  - *Mic muted* (mic-only mute button / `⌘⇧M`; Minerva still speaks): accents fade to muted
+  - *Mic muted* (space bar / `⌘⇧M` / menu; Minerva still speaks): accents fade to muted
     rose-magenta / slate-plum (`kPresenceMicMutedAccent`, `kPresenceMicMutedAccent2`); the orb
     rests in *Idle* unless thinking or speaking, and output *Muted* wins over it.
   - *Wake word mode active*: both colors fade to blue (mic mute and output muted win over it).
@@ -1427,10 +1432,11 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   home button appears at the bottom-left of the status bar (after the usage rings, so it never
   covers the view or changes its size or overflow). Tapping it clears the view and returns to the
   idle screen, syncing with the phone/desktop (`home` / `clear`) without telling the brain.
-- **Mic mute button**: in the status bar on the Mac (`StatusBar.micMuteKey`, shortcut `⌘⇧M`, also
-  in the menu bar and orb context menu). Shows a rose-magenta `Mic muted` pill while active (compact
-  icon on narrow windows or when output is also muted) and a small `mic_off` badge on the floating
-  overlay orb that unmutes on tap.
+- **Mic muted note (no button)**: the space bar / `⌘⇧M` / menu mute only the mic (see §5). While
+  it is muted the status bar shows a passive rose `mic_off` note (`StatusBar.micMutedKey`): "Mic
+  muted · space to unmute" on the Mac, "Mic muted" where the keys are off (phone), an icon with a
+  tooltip on narrow windows, nothing when output is muted (its own note wins). The floating
+  overlay orb shows a small `mic_off` badge that is only a sign (taps go to the orb).
 - **No scrolling**: one view = one screen; views are kept short.
 - **Board around the orb**: while nothing is shown on the display, `ProjectsPanel` floats around
   the orb (`OrbLayout` in `main_view.dart`, keeping the visible `0.6 * shortestSide` orb clear) and

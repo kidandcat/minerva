@@ -79,7 +79,7 @@ Future<_FakeAssistant> _pump(
   WidgetTester tester, {
   Size size = const Size(1280, 800),
   bool showDisplay = true,
-  bool showMicButton = false,
+  bool micKeys = false,
   Widget? leading = const SizedBox(width: 120, height: 34),
   Widget? board,
   List<Widget>? actions,
@@ -99,7 +99,7 @@ Future<_FakeAssistant> _pump(
           builder: (context, _) => MainView(
             assistant: a,
             showDisplay: showDisplay,
-            showMicButton: showMicButton,
+            micKeys: micKeys,
             leading: leading,
             board: board,
             actions: actions ?? [IconButton(onPressed: () {}, icon: const Icon(Icons.tune))],
@@ -123,7 +123,7 @@ Future<void> _tearDown(WidgetTester tester, _FakeAssistant a) async {
 }
 
 final _home = find.byKey(StatusBar.homeKey);
-final _mic = find.byKey(StatusBar.micMuteKey);
+final _micNote = find.byKey(StatusBar.micMutedKey);
 
 void main() {
   setUp(() {
@@ -301,103 +301,153 @@ void main() {
     });
   });
 
-  group('mic mute button & shortcut', () {
-    testWidgets('hidden when showMicButton is false; toggles micMuted and pill when true', (tester) async {
-      final off = await _pump(tester, showMicButton: false);
-      expect(_mic, findsNothing);
-      await _tearDown(tester, off);
+  group('mic mute keys (space bar, ⌘⇧M), no button', () {
+    Future<void> space(WidgetTester tester) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+    }
 
-      final a = await _pump(tester, showMicButton: true);
-      expect(_mic, findsOneWidget);
-      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
-      expect(find.text('Micro silenciado'), findsNothing);
+    Future<void> cmdShiftM(WidgetTester tester) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+    }
 
-      await tester.tap(_mic);
+    testWidgets('no mute button in the status bar; a note only while the mic is muted', (tester) async {
+      final a = await _pump(tester, micKeys: true);
+      expect(_micNote, findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsNothing);
+      expect(find.byIcon(Icons.mic_off_rounded), findsNothing);
+      expect(find.byType(TextButton), findsNothing);
+
+      a.toggleMicMute();
+      await tester.pump();
+      expect(_micNote, findsOneWidget);
+      expect(find.text('Micro silenciado · espacio para activarlo'), findsOneWidget);
+      expect(find.descendant(of: _micNote, matching: find.byType(ButtonStyleButton)), findsNothing);
+      expect(find.descendant(of: _micNote, matching: find.byType(IconButton)), findsNothing);
+      // Tapping the note does nothing.
+      await tester.tap(_micNote);
       await tester.pump();
       expect(a.micMuted, isTrue);
-      expect(a.muted, isFalse);
-      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
-      expect(find.text('Micro silenciado'), findsOneWidget);
-
-      await tester.tap(_mic);
-      await tester.pump();
-      expect(a.micMuted, isFalse);
-      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
-      expect(find.text('Micro silenciado'), findsNothing);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });
 
-    testWidgets('uses compact icon-only button on narrow windows and when output is muted', (tester) async {
-      final narrow = await _pump(tester, size: const Size(480, 700), leading: null, showMicButton: true);
-      narrow.toggleMicMute();
-      await tester.pump();
-      expect(_mic, findsOneWidget);
-      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
-      expect(find.text('Micro silenciado'), findsNothing);
-      expect(tester.takeException(), isNull);
-      await _tearDown(tester, narrow);
-
-      final wide = await _pump(tester, showMicButton: true);
-      wide.muted = true;
-      wide.toggleMicMute();
-      await tester.pump();
-      expect(_mic, findsOneWidget);
-      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
-      expect(find.text('Micro silenciado'), findsNothing);
-      expect(find.textContaining('Silenciada'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await _tearDown(tester, wide);
-    });
-
-    testWidgets('⌘⇧M toggles micMuted in idle and with a form TextField focused; other combos ignored', (tester) async {
-      final a = await _pump(tester, showMicButton: true);
-
-      // Plain M, Shift+M, and ⌘M must not toggle.
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
-      await tester.pump();
+    testWidgets('space bar toggles micMuted while the view has the keyboard', (tester) async {
+      final a = await _pump(tester, micKeys: true);
+      await space(tester);
+      expect(a.micMuted, isTrue);
+      expect(a.muted, isFalse);
+      await space(tester);
       expect(a.micMuted, isFalse);
 
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.pump();
-      expect(a.micMuted, isFalse);
+      // With modifiers it is not the mute key.
+      for (final mod in [LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.altLeft]) {
+        await tester.sendKeyDownEvent(mod);
+        await space(tester);
+        await tester.sendKeyUpEvent(mod);
+        await tester.pump();
+        expect(a.micMuted, isFalse, reason: '$mod+space');
+      }
 
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-      await tester.pump();
-      expect(a.micMuted, isFalse);
-
-      // ⌘⇧M toggles in idle.
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      // Holding it down toggles once (repeats are ignored).
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
       await tester.pump();
       expect(a.micMuted, isTrue);
+      await space(tester);
+      expect(a.micMuted, isFalse);
 
-      // Also toggles when a form TextField is focused.
+      // Also with a view on screen.
+      expect(a.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      await space(tester);
+      expect(a.micMuted, isTrue);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('space bar types in a text field instead of muting; ⌘⇧M still toggles', (tester) async {
+      final a = await _pump(tester, micKeys: true);
       expect(a.display.callTool('form', views['form']!), startsWith('ok'));
       await _settle(tester);
       await tester.tap(find.byType(TextField));
       await tester.pump();
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-      await tester.pump();
+      await space(tester);
       expect(a.micMuted, isFalse);
+
+      await cmdShiftM(tester);
+      expect(a.micMuted, isTrue);
+      await cmdShiftM(tester);
+      expect(a.micMuted, isFalse);
+
+      // Out of the field the space bar mutes again.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await space(tester);
+      expect(a.micMuted, isTrue);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
+    });
+
+    testWidgets('⌘⇧M toggles; plain M, ⇧M and ⌘M do not', (tester) async {
+      final a = await _pump(tester, micKeys: true);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      for (final mod in [LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.metaLeft]) {
+        await tester.sendKeyDownEvent(mod);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+        await tester.sendKeyUpEvent(mod);
+      }
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      await cmdShiftM(tester);
+      expect(a.micMuted, isTrue);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('keys off (orb mode, phone): space bar and ⌘⇧M do nothing; the note has no space hint',
+        (tester) async {
+      final a = await _pump(tester, micKeys: false);
+      await space(tester);
+      await cmdShiftM(tester);
+      expect(a.micMuted, isFalse);
+
+      a.toggleMicMute();
+      await tester.pump();
+      expect(find.text('Micro silenciado'), findsOneWidget);
+      expect(find.textContaining('espacio'), findsNothing);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('narrow window: an icon only; output muted: its own note wins', (tester) async {
+      final narrow = await _pump(tester, size: const Size(480, 700), leading: null, micKeys: true);
+      narrow.toggleMicMute();
+      await tester.pump();
+      expect(_micNote, findsOneWidget);
+      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+      expect(find.textContaining('Micro silenciado'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, narrow);
+
+      final wide = await _pump(tester, micKeys: true);
+      wide.muted = true;
+      wide.toggleMicMute();
+      await tester.pump();
+      expect(_micNote, findsNothing);
+      expect(find.textContaining('Silenciada'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, wide);
     });
   });
 

@@ -70,10 +70,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get micOff => 'Mic muted';
 
   @override
-  String get muteMicTooltip => 'Mute microphone (⌘⇧M)';
-
-  @override
-  String get unmuteMicTooltip => 'Unmute microphone (⌘⇧M)';
+  String get micOffSpace => 'Mic muted · space to unmute';
 
   @override
   String get linkNoteOnPhone => 'Phone connected · the Mac is silent';

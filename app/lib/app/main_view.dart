@@ -81,7 +81,7 @@ class MainView extends StatelessWidget {
     this.board,
     this.compactOrb = 180,
     this.showDisplay = true,
-    this.showMicButton = false,
+    this.micKeys = false,
     this.background,
   });
 
@@ -103,8 +103,10 @@ class MainView extends StatelessWidget {
   /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
   final bool showDisplay;
 
-  /// Shows the mic-only mute button in the status bar and enables the ⌘⇧M shortcut.
-  final bool showMicButton;
+  /// While this view has the keyboard, the space bar (unless the user is typing in a field) and
+  /// ⌘⇧M mute or unmute only the microphone; Minerva keeps speaking. The status bar then says
+  /// how to unmute. There is no mute button.
+  final bool micKeys;
 
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
@@ -123,8 +125,8 @@ class MainView extends StatelessWidget {
       );
     }
     final showing = showDisplay && !a.display.isEmpty;
-    return _MicMuteShortcut(
-      enabled: showMicButton,
+    return _MicMuteKeys(
+      enabled: micKeys,
       onToggle: a.toggleMicMute,
       child: LayoutBuilder(builder: (context, box) {
       final screen = Size(box.maxWidth, box.maxHeight - StatusBar.height);
@@ -192,7 +194,7 @@ class MainView extends StatelessWidget {
             leading: leading,
             jobs: board == null || !showBoard || !layout.showSides,
             onHome: showing ? a.goHome : null,
-            onToggleMic: showMicButton ? a.toggleMicMute : null,
+            micKeys: micKeys,
           ),
         ],
       );
@@ -209,13 +211,13 @@ class StatusBar extends StatelessWidget {
     this.leading,
     this.jobs = true,
     this.onHome,
-    this.onToggleMic,
+    this.micKeys = false,
   });
 
   static const height = 52.0;
 
   static const homeKey = ValueKey('home-button');
-  static const micMuteKey = ValueKey('mic-mute-button');
+  static const micMutedKey = ValueKey('mic-muted-note');
 
   final AssistantUi assistant;
   final List<Widget> actions;
@@ -229,8 +231,8 @@ class StatusBar extends StatelessWidget {
   /// its size.
   final VoidCallback? onHome;
 
-  /// Mutes or unmutes only the microphone without muting Minerva's voice (null: no mic button).
-  final VoidCallback? onToggleMic;
+  /// The space bar unmutes the microphone ([MainView.micKeys]): said in the mic-muted note.
+  final bool micKeys;
 
   @override
   Widget build(BuildContext context) {
@@ -290,13 +292,11 @@ class StatusBar extends StatelessWidget {
             Text(a.linkNote, style: t.bodySmall?.copyWith(color: kAccent)),
             const SizedBox(width: 8),
           ],
-          if (onToggleMic != null)
-            _MicMuteButton(
-              micMuted: a.micMuted,
-              outputMuted: a.muted,
-              narrow: narrow,
-              onPressed: onToggleMic!,
-            ),
+          // Only the mic is muted (Minerva still speaks); output muted says more and wins.
+          if (a.micMuted && !a.muted) ...[
+            _MicMutedNote(narrow: narrow, space: micKeys),
+            const SizedBox(width: 8),
+          ],
           ...actions,
         ],
       ),
@@ -304,80 +304,52 @@ class StatusBar extends StatelessWidget {
   }
 }
 
-class _MicMuteButton extends StatelessWidget {
-  const _MicMuteButton({
-    required this.micMuted,
-    required this.outputMuted,
-    required this.narrow,
-    required this.onPressed,
-  });
+/// Says that only the microphone is muted, and how to unmute it. Not a button: the space bar or
+/// ⌘⇧M toggle it.
+class _MicMutedNote extends StatelessWidget {
+  const _MicMutedNote({required this.narrow, required this.space});
 
-  final bool micMuted;
-  final bool outputMuted;
   final bool narrow;
-  final VoidCallback onPressed;
 
-  static const _activeFg = Color(0xFFFF8BA7);
+  /// The space bar works here, so the note says so.
+  final bool space;
+
+  static const _fg = Color(0xFFFF8BA7);
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    if (!micMuted) {
-      return IconButton(
-        key: StatusBar.micMuteKey,
-        tooltip: l.muteMicTooltip,
-        onPressed: onPressed,
-        icon: const Icon(Icons.mic_none_rounded, color: Colors.white54),
-      );
-    }
-    if (!narrow && !outputMuted) {
-      return Padding(
-        padding: const EdgeInsets.only(right: 4),
-        child: Tooltip(
-          message: l.unmuteMicTooltip,
-          child: TextButton.icon(
-            key: StatusBar.micMuteKey,
-            onPressed: onPressed,
-            style: TextButton.styleFrom(
-              foregroundColor: _activeFg,
-              backgroundColor: kPresenceMicMutedAccent.withValues(alpha: 0.18),
-              side: BorderSide(color: kPresenceMicMutedAccent.withValues(alpha: 0.55)),
-              shape: const StadiumBorder(),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              visualDensity: VisualDensity.compact,
-            ),
-            icon: const Icon(Icons.mic_off_rounded, size: 18),
-            label: Text(l.micOff),
-          ),
-        ),
-      );
-    }
-    return IconButton(
-      key: StatusBar.micMuteKey,
-      tooltip: l.unmuteMicTooltip,
-      onPressed: onPressed,
-      style: IconButton.styleFrom(
-        backgroundColor: kPresenceMicMutedAccent.withValues(alpha: 0.18),
-        side: BorderSide(color: kPresenceMicMutedAccent.withValues(alpha: 0.55)),
-      ),
-      icon: const Icon(Icons.mic_off_rounded, color: _activeFg),
+    final text = space ? l.micOffSpace : l.micOff;
+    const icon = Icon(Icons.mic_off_rounded, size: 16, color: _fg);
+    if (narrow) return Tooltip(key: StatusBar.micMutedKey, message: text, child: icon);
+    return Row(
+      key: StatusBar.micMutedKey,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        icon,
+        const SizedBox(width: 6),
+        Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: _fg)),
+      ],
     );
   }
 }
 
-/// Listens to ⌘⇧M without claiming widget focus (so [PinPad] and text fields keep theirs).
-class _MicMuteShortcut extends StatefulWidget {
-  const _MicMuteShortcut({required this.enabled, required this.onToggle, required this.child});
+/// The space bar and ⌘⇧M mute or unmute the microphone, listened to without claiming widget
+/// focus (so [PinPad] and text fields keep theirs). The space bar is left alone while the user
+/// types in a text field (a form's, the PIN's); a web page in a view gets its keys natively, so
+/// they never reach here. ⌘⇧M works also while typing.
+class _MicMuteKeys extends StatefulWidget {
+  const _MicMuteKeys({required this.enabled, required this.onToggle, required this.child});
 
   final bool enabled;
   final VoidCallback onToggle;
   final Widget child;
 
   @override
-  State<_MicMuteShortcut> createState() => _MicMuteShortcutState();
+  State<_MicMuteKeys> createState() => _MicMuteKeysState();
 }
 
-class _MicMuteShortcutState extends State<_MicMuteShortcut> {
+class _MicMuteKeysState extends State<_MicMuteKeys> {
   @override
   void initState() {
     super.initState();
@@ -386,11 +358,20 @@ class _MicMuteShortcutState extends State<_MicMuteShortcut> {
 
   bool _onKey(KeyEvent e) {
     if (!widget.enabled || e is! KeyDownEvent) return false;
-    if (e.logicalKey != LogicalKeyboardKey.keyM) return false;
     final kb = HardwareKeyboard.instance;
-    if (!kb.isMetaPressed || !kb.isShiftPressed || kb.isControlPressed || kb.isAltPressed) return false;
+    final space = e.logicalKey == LogicalKeyboardKey.space &&
+        !kb.isMetaPressed && !kb.isShiftPressed && !kb.isControlPressed && !kb.isAltPressed && !_typing();
+    final combo = e.logicalKey == LogicalKeyboardKey.keyM &&
+        kb.isMetaPressed && kb.isShiftPressed && !kb.isControlPressed && !kb.isAltPressed;
+    if (!space && !combo) return false;
     widget.onToggle();
     return true;
+  }
+
+  static bool _typing() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
   @override
