@@ -615,8 +615,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         store: store,
         notify: notify,
         projects: projects,
-        startWorker: (title, task, {required cwd, required origin}) =>
-            workers.start(title, task, cwd: cwd, origin: origin),
+        vault: vault,
+        protect: _protectedFiles,
+        startWorker: (title, task, {required cwd, required origin, onNoUpdate}) =>
+            workers.start(title, task, cwd: cwd, origin: origin, onNoUpdate: onNoUpdate),
       );
       if (Platform.environment['MINERVA_NO_WEBHOOKS'] == null) {
         final resend = ResendInbound(apiKey: () => vault.value(ResendInbound.vaultName, ResendInbound.vaultField));

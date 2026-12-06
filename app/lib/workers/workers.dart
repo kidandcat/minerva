@@ -189,14 +189,29 @@ class Workers extends ToolProvider with ChangeNotifier {
     },
   );
 
+  /// Tool exposed to project-routine workers to finish silently without waking the main assistant.
+  static const routineNoUpdateTool = McpTool(
+    'routine_no_update',
+    'Finish this scheduled routine run silently without waking the voice assistant (when nothing '
+        'changed or you handled it quietly). Records the reason in the routine\'s history.',
+    {
+      'type': 'object',
+      'properties': {
+        'reason': {'type': 'string', 'description': 'Short note for the routine history (e.g. "no changes").'},
+      },
+    },
+  );
+
   /// The tools a worker's MCP endpoint lists: [host] (only [computerHostTools] of them for a
   /// [computer] one), its [screen] tools, `computer_use` (for plain workers when
-  /// [allowComputerUse] is true), ask_user (plain workers) and report_progress.
+  /// [allowComputerUse] is true), ask_user (plain workers), routine_no_update (when
+  /// [allowNoUpdate] is true) and report_progress.
   static List<McpTool> toolsFor(
     List<ToolProvider> host,
     List<ToolProvider> screen, {
     required bool computer,
     bool allowComputerUse = true,
+    bool allowNoUpdate = false,
   }) =>
       [
         for (final p in host)
@@ -205,6 +220,7 @@ class Workers extends ToolProvider with ChangeNotifier {
         for (final p in screen) ...p.tools,
         if (!computer && allowComputerUse) workerComputerTool,
         if (!computer) askTool,
+        if (!computer && allowNoUpdate) routineNoUpdateTool,
         progressTool,
       ];
 
@@ -227,6 +243,7 @@ class Workers extends ToolProvider with ChangeNotifier {
     BrainProvider provider, {
     String assistantName = WakeWord.defaultName,
     bool allowComputerUse = true,
+    bool allowNoUpdate = false,
   }) {
     final name = WakeWord.normalizeName(assistantName);
     final screenLine = allowComputerUse
@@ -238,12 +255,15 @@ class Workers extends ToolProvider with ChangeNotifier {
     final credsLine = allowComputerUse
         ? '- Credentials: vault_list shows the saved ones; write {{vault:name.field}} where a value goes in run_command, write_file or a computer_use task (Minerva fills it in; you never see values). To store a new one (a key you created, a token a command printed), vault_save it from the clipboard or a file without reading it. If one is missing, say so in your report.'
         : '- Credentials: vault_list shows the saved ones; write {{vault:name.field}} where a value goes in run_command or write_file (Minerva fills it in; you never see values). To store a new one (a key you created, a token a command printed), vault_save it from the clipboard or a file without reading it. If one is missing, say so in your report.';
+    final noUpdateLine = allowNoUpdate
+        ? '\n- This run was triggered by a scheduled routine. If nothing changed or you already handled it quietly and there is nothing worth telling the user, call routine_no_update with a short reason and end: it records the run in the routine\'s history without waking the voice assistant.'
+        : '';
     return '''
 You are a background worker of $name, a voice assistant on the user's Mac. The assistant gave you a task; do it fully on your own. Nobody reads your messages while you work. Your final message is your report: the assistant reads it and tells the user by voice.
 
 $screenLine
 $rulesLine
-$credsLine
+$credsLine$noUpdateLine
 - When you need the user to decide or tell you something to go on (a choice between real options, a missing detail, a go-ahead for a risky step), call ask_user and wait for the answer instead of guessing or ending early. Ask only that; settle the rest yourself.
 - Call report_progress at each milestone with one or two sentences in the user's language: what you did and what comes next.
 - Final report: first line is the outcome (done, partly done, or failed, and why). Then the key results, short and concrete (paths, numbers, links). Write it in ${speechLanguages[speechLanguage] ?? 'English'}, the user's language. Never invent results.
@@ -675,6 +695,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     String? origin,
     bool computer = false,
     bool allowComputerUse = true,
+    void Function(int workerId, String reason)? onNoUpdate,
   }) async {
     _ScreenSlot? slot;
     if (computer) {
@@ -693,6 +714,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         computer: computer,
         allowComputerUse: allowComputerUse,
         screenSlot: slot,
+        onNoUpdate: onNoUpdate,
       );
     } catch (_) {
       _releaseScreen(slot);
@@ -710,6 +732,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     bool allowComputerUse = true,
     _ScreenSlot? screenSlot,
     void Function(String status, String result)? onComplete,
+    void Function(int workerId, String reason)? onNoUpdate,
   }) async {
     final pinned = choice;
     final chain = _chainFor(pinned, computer: computer);
@@ -740,6 +763,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       allowComputerUse: allowComputerUse,
       screenSlot: screenSlot,
       onComplete: onComplete,
+      onNoUpdate: onNoUpdate,
     );
     return id;
   }
@@ -787,10 +811,12 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       bool allowComputerUse = true,
       _ScreenSlot? screenSlot,
       void Function(String status, String result)? onComplete,
+      void Function(int workerId, String reason)? onNoUpdate,
       Set<BrainProvider> tried = const {}}) async {
     final (provider, sessionId) = _parseStoredId(storedId);
     final run = resolve(choice);
     store.db.execute('UPDATE workers SET model = ? WHERE id = ?', [describe(choice), id]);
+    final workerNoUpdate = computer ? null : onNoUpdate;
     final w = _Worker(
       id,
       title,
@@ -803,13 +829,20 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       allowComputerUse: !computer && allowComputerUse,
       screenSlot: screenSlot,
       onComplete: onComplete,
+      onNoUpdate: workerNoUpdate,
     );
     w.screen = computer ? computerTools() : const [];
     DisplayMcpServer? mcp;
     late final BrainSession session;
     try {
       mcp = DisplayMcpServer(
-        tools: toolsFor(hostTools, w.screen, computer: computer, allowComputerUse: w.allowComputerUse),
+        tools: toolsFor(
+          hostTools,
+          w.screen,
+          computer: computer,
+          allowComputerUse: w.allowComputerUse,
+          allowNoUpdate: workerNoUpdate != null,
+        ),
         handler: (name, args) => _handle(w, name, args),
         toJpeg: ToolImages.jpeg,
       );
@@ -827,7 +860,12 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         systemPrompt: [
           computer
               ? _computerPrompt(provider, assistantName: assistantName())
-              : _systemPrompt(provider, assistantName: assistantName(), allowComputerUse: w.allowComputerUse),
+              : _systemPrompt(
+                  provider,
+                  assistantName: assistantName(),
+                  allowComputerUse: w.allowComputerUse,
+                  allowNoUpdate: workerNoUpdate != null,
+                ),
           if (cwd != null) projects.workerSection(cwd),
         ].join('\n'),
         mcpUrl: mcp.url,
@@ -917,6 +955,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       allowComputerUse: w.allowComputerUse,
       screenSlot: w.screenSlot,
       onComplete: w.onComplete,
+      onNoUpdate: w.onNoUpdate,
       tried: tried,
     ));
     return true;
@@ -933,6 +972,19 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       if (w.computer) return const ToolResult.error('error: ask_user is not available to this worker');
       final r = await _ask(w, args);
       return scrub?.call(r) ?? r;
+    }
+    if (name == routineNoUpdateTool.name) {
+      if (w.computer || w.onNoUpdate == null) {
+        return const ToolResult.error('error: routine_no_update is only available to routine workers');
+      }
+      final rawReason = (args['reason'] as String? ?? '').trim();
+      final reason = rawReason.isEmpty ? '' : (scrub?.call(ToolResult(rawReason)).text ?? rawReason);
+      w.noUpdate = true;
+      w.noUpdateReason = reason;
+      return ToolResult(
+        'recorded as no update${reason.isEmpty ? '' : ': $reason'}. '
+        'You can finish now; the main assistant will not be notified.',
+      );
     }
     if (name == workerComputerTool.name) {
       if (w.computer || !w.allowComputerUse) {
@@ -1076,9 +1128,13 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     unawaited(w.dispose());
     final status = w.stopped || e.interrupted ? 'stopped' : (e.error != null ? 'failed' : 'done');
     final result = e.error ?? e.result;
+    final silentNoUpdate = status == 'done' && w.noUpdate && w.onNoUpdate != null;
+    final storedResult = silentNoUpdate && result.trim().isEmpty
+        ? (w.noUpdateReason != null && w.noUpdateReason!.isNotEmpty ? 'No update: ${w.noUpdateReason}' : 'No update')
+        : result;
     store.db.execute('UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
-        [status, Store.now(), result, w.id]);
-    if (status == 'done' || status == 'failed') {
+        [status, Store.now(), storedResult, w.id]);
+    if (!silentNoUpdate && (status == 'done' || status == 'failed')) {
       final project = projects.projectName(w.cwd);
       if (project != null) {
         final progress = store.db.select('SELECT progress FROM workers WHERE id = ?', [w.id]).firstOrNull?['progress'];
@@ -1088,6 +1144,10 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     }
     _releaseScreen(w.screenSlot);
     notifyListeners();
+    if (silentNoUpdate) {
+      w.onNoUpdate!(w.id, w.noUpdateReason ?? '');
+      return;
+    }
     if (w.onComplete != null) {
       w.onComplete!(status, result);
       return;
@@ -1146,6 +1206,8 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     if (running != null) {
       // The agent answers it within the current turn or after it.
       running.sent++;
+      running.noUpdate = false;
+      running.noUpdateReason = null;
       running.handoff = '${running.handoff}\n\nFollow-up from the assistant: $text';
       await running.session.send(text);
       return ToolResult('sent to worker $id');
@@ -1650,6 +1712,7 @@ class _Worker {
     this.allowComputerUse = true,
     this.screenSlot,
     this.onComplete,
+    this.onNoUpdate,
   });
 
   final int id;
@@ -1662,6 +1725,9 @@ class _Worker {
   final bool allowComputerUse;
   final _ScreenSlot? screenSlot;
   final void Function(String status, String result)? onComplete;
+  final void Function(int workerId, String reason)? onNoUpdate;
+  bool noUpdate = false;
+  String? noUpdateReason;
   final screenWaiters = <_ScreenWaiter>[];
   final childComputers = <int>{};
 

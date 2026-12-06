@@ -1,13 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart' show Row;
 
+import '../brain/untrusted.dart';
 import '../mcp/display_mcp_server.dart';
 import '../projects/projects.dart';
 import '../store/store.dart';
+import '../tools/command_tools.dart';
 import '../tools/history_tools.dart' show formatStamp;
 import '../tools/tool_provider.dart';
+import '../vault/vault.dart';
 
 /// Routines and reminders: a prompt that Minerva hands to the brain at a set time ("recuérdame
 /// a las cinco…", "cada mañana a las ocho…"). They run while the app is open. Every run is kept
@@ -15,10 +21,23 @@ import '../tools/tool_provider.dart';
 /// at the next start or wake, recorded as missed and handed to the brain together, which runs or
 /// skips each one (only the latest of a routine's missed runs) and logs it with the routine tool's log action.
 /// A routine with a project runs as a worker in that project instead (its prompt the task, its
-/// name the title), and the worker's report reaches the brain marked as that run's.
+/// name the title), and the worker's report reaches the brain marked as that run's, unless the
+/// worker calls `routine_no_update` to end silently. A routine can also have a `check_script`
+/// (local zsh command) that runs before waking the LLM and skips the run at 0 tokens when it
+/// returns `{"wakeAgent": false}`, empty stdout, or exit code 10.
 class Routines extends ToolProvider {
-  Routines({required this.store, required this.notify, this.projects, this.startWorker, DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now;
+  Routines({
+    required this.store,
+    required this.notify,
+    this.projects,
+    this.startWorker,
+    this.vault,
+    this.protect = const [],
+    this.checkTimeout = const Duration(seconds: 60),
+    String? home,
+    DateTime Function()? clock,
+  })  : _home = home ?? Platform.environment['HOME'] ?? '/',
+        _clock = clock ?? DateTime.now;
 
   final Store store;
 
@@ -28,10 +47,38 @@ class Routines extends ToolProvider {
   /// The projects a routine can run in (null: routines can't have one).
   final Projects? projects;
 
-  /// Starts a worker in the folder [cwd]; [origin] goes with its report. Returns its id.
-  final Future<int> Function(String title, String task, {required String cwd, required String origin})? startWorker;
+  /// Starts a worker in the folder [cwd]; [origin] goes with its report. [onNoUpdate] lets a
+  /// routine worker finish silently without waking the main brain. Returns its id.
+  final Future<int> Function(
+    String title,
+    String task, {
+    required String cwd,
+    required String origin,
+    void Function(int workerId, String reason)? onNoUpdate,
+  })? startWorker;
+
+  /// Used to substitute vault placeholders in `check_script` and scrub secrets from its output
+  /// before passing context to the brain.
+  final Vault? vault;
+
+  /// Minerva's protected files, refused in `check_script`.
+  final List<String> protect;
+
+  /// Maximum duration of a routine's `check_script` before it is killed and woken as failed.
+  final Duration checkTimeout;
+
+  final String _home;
   final DateTime Function() _clock;
   Timer? _timer;
+  bool _disposed = false;
+  final _pending = <Future<void>>[];
+
+  /// Exit code a `check_script` can return to skip waking the LLM at 0 tokens.
+  static const checkSkipExitCode = 10;
+
+  static const _checkMaxStdout = 12000;
+  static const _checkMaxStderr = 4000;
+  static const _minScrubMargin = 512;
 
   /// A run found later than this after its time (the app was closed or the Mac asleep) is missed:
   /// the brain decides whether it still makes sense, instead of it just running.
@@ -41,8 +88,7 @@ class Routines extends ToolProvider {
   static const historyLimit = 100;
 
   static const _scheduleSchema = {
-    'description': '{"type":"once","at":"2026-11-24T08:30"} (local), {"type":"daily","time":"08:30",'
-        '"days":[1,5]} (1=Monday, none = every day) or {"type":"interval","minutes":60}.',
+    'description': 'once {at:"2026-11-24T08:30"}, daily {time:"08:30",days?:[1,5]} (1=Mon), interval {minutes:60}.',
     ..._scheduleFields,
   };
 
@@ -66,20 +112,22 @@ class Routines extends ToolProvider {
 
   static const _projectProperty = {
     'type': 'string',
-    'description': 'A project\'s folder name: each run starts a worker there (prompt = its complete '
-        'task) instead of messaging you; you get its "[worker" report. update: "" removes it.',
+    'description': 'Project folder: runs a worker there (may call routine_no_update); update "" removes.',
+  };
+
+  static const _checkScriptProperty = {
+    'type': 'string',
+    'description': 'Local zsh run before LLM; skips on {"wakeAgent":false}, empty stdout or exit 10, else passes stdout. '
+        'update "" removes.',
   };
 
   @override
   final List<McpTool> tools = const [
     McpTool(
       'routine',
-      'Reminders and routines. action create: on time you get a "[routine" message with the prompt (an '
-          'instruction to yourself, with everything needed) and act on it; runs due while Minerva was '
-          'closed or asleep come later as "[routine missed". update: change one (id; only what changes; '
-          'enabled false pauses it). delete: id. log: record a run (number in its message): required for '
-          'each "[routine missed" run, ran (done now; starts a project\'s worker) or skipped; optional on '
-          'time.',
+      'Reminders and routines. create: fires as "[routine" (or "[routine missed" if late). project runs a worker '
+          'there; check_script runs local zsh before waking LLM (0 tokens when skipped). update: id + changed fields '
+          '(enabled false pauses). delete: id. log: record run status (required for missed).',
       {
         'type': 'object',
         'properties': {
@@ -88,15 +136,16 @@ class Routines extends ToolProvider {
             'enum': ['create', 'update', 'delete', 'log'],
           },
           'id': {'type': 'integer'},
-          'name': {'type': 'string', 'description': 'A few words in the user\'s language.'},
+          'name': {'type': 'string', 'description': 'Short title in user language.'},
           'prompt': {'type': 'string'},
           'schedule': _scheduleSchema,
           'project': _projectProperty,
+          'check_script': _checkScriptProperty,
           'enabled': {'type': 'boolean'},
           'run': {'type': 'integer'},
           'status': {
             'type': 'string',
-            'enum': ['ran', 'skipped'],
+            'enum': ['ran', 'skipped', 'no_update'],
           },
           'result': {'type': 'string', 'description': 'log: short note.'},
         },
@@ -121,7 +170,23 @@ class Routines extends ToolProvider {
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => tick());
   }
 
-  void dispose() => _timer?.cancel();
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+  }
+
+  void _track(Future<void> future) {
+    _pending.add(future);
+    future.whenComplete(() => _pending.remove(future));
+  }
+
+  /// Completes once all pending async check scripts and worker launches started so far settle.
+  @visibleForTesting
+  Future<void> get settled async {
+    while (_pending.isNotEmpty) {
+      await Future.wait(List.of(_pending));
+    }
+  }
 
   /// The level of a routine run's turn, from its "[routine" message: the level of who asked for
   /// it, when it was below 3 ([levelKey] in the tool's arguments, set by the assistant); else 3.
@@ -169,14 +234,27 @@ class Routines extends ToolProvider {
         if (project != null && caller < 3) {
           return const ToolResult.error('error: a routine with a project starts a worker: only the owner can ask for one');
         }
+        final (checkScript, badCheck) = _checkScript(args['check_script'], caller);
+        if (badCheck != null) return ToolResult.error('error: $badCheck');
         final next = nextRun(schedule as Map<String, dynamic>, _clock());
         if (next == null) return const ToolResult.error('error: that time is already past');
         store.db.execute(
-          'INSERT INTO routines(name, prompt, schedule, next_run, created, project, level) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          [routineName, prompt, jsonEncode(schedule), next.millisecondsSinceEpoch, Store.now(), project, caller < 3 ? caller : null],
+          'INSERT INTO routines(name, prompt, schedule, next_run, created, project, level, check_script) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [
+            routineName,
+            prompt,
+            jsonEncode(schedule),
+            next.millisecondsSinceEpoch,
+            Store.now(),
+            project,
+            caller < 3 ? caller : null,
+            checkScript,
+          ],
         );
         return ToolResult('created routine ${store.db.lastInsertRowId}; next run ${formatStamp(next)}'
-            '${project == null ? '' : ', as a worker in project $project'}');
+            '${project == null ? '' : ', as a worker in project $project'}'
+            '${checkScript == null ? '' : ', with check_script'}');
       case 'log':
         return await _log(args);
       case 'update':
@@ -196,6 +274,7 @@ class Routines extends ToolProvider {
     final rows = store.db.select('SELECT * FROM routines WHERE id = ?', [id]);
     if (rows.isEmpty) return ToolResult.error('error: no routine $id');
     final r = rows.first;
+    final caller = (args[levelKey] as num?)?.toInt() ?? 3;
     var schedule = jsonDecode(r['schedule'] as String) as Map<String, dynamic>;
     if (args['schedule'] != null) {
       final s = _schedule(args['schedule']);
@@ -206,16 +285,23 @@ class Routines extends ToolProvider {
     if (args['project'] != null) {
       final (p, bad) = _project(args['project']);
       if (bad != null) return ToolResult.error('error: $bad');
-      if (p != null && ((args[levelKey] as num?)?.toInt() ?? 3) < 3) {
+      if (p != null && caller < 3) {
         return const ToolResult.error('error: a routine with a project starts a worker: only the owner can ask for one');
       }
       project = p;
+    }
+    var checkScript = r['check_script'] as String?;
+    if (args.containsKey('check_script') && args['check_script'] != null) {
+      final (cs, bad) = _checkScript(args['check_script'], caller);
+      if (bad != null) return ToolResult.error('error: $bad');
+      checkScript = cs;
     }
     final enabled = (args['enabled'] as bool?) ?? r['enabled'] == 1;
     final next = enabled ? nextRun(schedule, _clock()) : null;
     if (enabled && next == null) return const ToolResult.error('error: that time is already past');
     store.db.execute(
-      'UPDATE routines SET name = ?, prompt = ?, schedule = ?, enabled = ?, next_run = ?, project = ? WHERE id = ?',
+      'UPDATE routines SET name = ?, prompt = ?, schedule = ?, enabled = ?, next_run = ?, project = ?, '
+      'check_script = ? WHERE id = ?',
       [
         (args['name'] as String?)?.trim() ?? r['name'],
         (args['prompt'] as String?)?.trim() ?? r['prompt'],
@@ -223,11 +309,25 @@ class Routines extends ToolProvider {
         enabled ? 1 : 0,
         next?.millisecondsSinceEpoch,
         project,
+        checkScript,
         id,
       ],
     );
     return ToolResult('updated routine $id${next == null ? ' (paused)' : '; next run ${formatStamp(next)}'}'
-        '${project == null ? '' : ', as a worker in project $project'}');
+        '${project == null ? '' : ', as a worker in project $project'}'
+        '${checkScript == null ? '' : ', with check_script'}');
+  }
+
+  /// Validates a routine's `check_script`: trimmed command, null when empty, or an error message.
+  (String?, String?) _checkScript(Object? raw, int caller) {
+    final s = '${raw ?? ''}'.trim();
+    if (s.isEmpty) return (null, null);
+    if (caller < 3) {
+      return (null, 'a routine with a check_script runs local commands: only the owner can ask for one');
+    }
+    final refused = CommandTools.guardCommand(s, protect);
+    if (refused != null) return (null, refused.replaceFirst(RegExp(r'^error:\s*'), ''));
+    return (s, null);
   }
 
   /// Validates a routine's project: the folder name of a project (its own spelling), null when
@@ -253,20 +353,230 @@ class Routines extends ToolProvider {
     return path != null && path.startsWith('${p.dir}/') ? path : null;
   }
 
+  /// Evaluates a completed `check_script` run into whether to wake the LLM, why, and context.
+  static ({bool wake, String reason, String context, bool failed}) evaluateCheckScript({
+    required int? exitCode,
+    required String stdout,
+    required String stderr,
+    bool timedOut = false,
+  }) {
+    final out = stdout.trim();
+    final err = stderr.trim();
+    if (timedOut) {
+      final body = [if (out.isNotEmpty) out, if (err.isNotEmpty) 'stderr:\n$err'].join('\n');
+      return (
+        wake: true,
+        reason: 'timed out',
+        context: body.isEmpty ? 'check_script timed out' : 'check_script timed out\n$body',
+        failed: true,
+      );
+    }
+
+    final parsed = _parseCheckJson(out);
+    if (parsed != null) {
+      final wake = parsed['wakeAgent'];
+      if (wake is bool) {
+        if (!wake) {
+          final note = _firstString(parsed, const ['reason', 'note', 'message']);
+          return (wake: false, reason: note ?? 'wakeAgent false', context: '', failed: false);
+        }
+        final hasOnlyKnownKeys = parsed.keys.every((k) => k == 'wakeAgent' || k == 'context' || k == 'reason');
+        final rawCtx = parsed['context'];
+        final ctx = rawCtx is String && hasOnlyKnownKeys ? rawCtx : out;
+        return (
+          wake: true,
+          reason: _firstString(parsed, const ['reason']) ?? 'wakeAgent true',
+          context: ctx.trim(),
+          failed: false,
+        );
+      }
+    }
+
+    if (exitCode == checkSkipExitCode) {
+      return (
+        wake: false,
+        reason: out.isEmpty ? 'exit $checkSkipExitCode' : 'exit $checkSkipExitCode: ${_clip(out, 300)}',
+        context: '',
+        failed: false,
+      );
+    }
+
+    if (exitCode == 0 && out.isEmpty) {
+      return (wake: false, reason: 'empty output', context: '', failed: false);
+    }
+
+    if (exitCode == 0) {
+      return (wake: true, reason: 'output', context: out, failed: false);
+    }
+
+    final combined = [
+      if (out.isNotEmpty) out,
+      if (err.isNotEmpty) 'stderr:\n$err',
+    ].join('\n');
+    return (wake: true, reason: 'exit $exitCode', context: combined, failed: true);
+  }
+
+  static Map<String, dynamic>? _parseCheckJson(String out) {
+    if (out.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(out);
+      if (decoded is Map<String, dynamic> && decoded['wakeAgent'] is bool) return decoded;
+    } catch (_) {}
+    final lines = out.split(RegExp(r'\r?\n')).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    if (lines.length > 1) {
+      try {
+        final decoded = jsonDecode(lines.last);
+        if (decoded is Map<String, dynamic> && decoded['wakeAgent'] is bool) return decoded;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static String? _firstString(Map<String, dynamic> map, List<String> keys) {
+    for (final k in keys) {
+      final v = map[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+
+  Future<({bool wake, String reason, String context, bool failed})> _runCheckScript(
+    String script, {
+    required String cwd,
+  }) async {
+    final refused = CommandTools.guardCommand(script, protect);
+    if (refused != null) return (wake: true, reason: 'refused', context: refused, failed: true);
+    if (!Directory(cwd).existsSync()) {
+      return (wake: true, reason: 'cwd missing', context: 'working directory not found: $cwd', failed: true);
+    }
+    var cmd = script;
+    var env = const <String, String>{};
+    if (vault != null) {
+      try {
+        (cmd, env) = vault!.commandWithEnv(script);
+      } on VaultException catch (e) {
+        return (wake: true, reason: 'vault error', context: '$e', failed: true);
+      }
+    }
+    final shell = File('/bin/zsh').existsSync() ? '/bin/zsh' : (Platform.environment['SHELL'] ?? '/bin/sh');
+    final Process p;
+    try {
+      p = await Process.start(shell, ['-lc', cmd], workingDirectory: cwd, environment: env);
+    } catch (e) {
+      return (wake: true, reason: 'launch failed', context: '$e', failed: true);
+    }
+    unawaited(p.stdin.close());
+    final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
+    final outBuf =
+        CommandOutputBuffer(headLimit: _checkMaxStdout * 2 ~/ 3, tailLimit: _checkMaxStdout ~/ 3, margin: margin);
+    final errBuf =
+        CommandOutputBuffer(headLimit: _checkMaxStderr * 2 ~/ 3, tailLimit: _checkMaxStderr ~/ 3, margin: margin);
+    final outDone = Completer<void>();
+    final errDone = Completer<void>();
+    void finish(Completer<void> c) {
+      if (!c.isCompleted) c.complete();
+    }
+
+    final outSub = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(
+          outBuf.add,
+          onError: (_) => finish(outDone),
+          onDone: () => finish(outDone),
+        );
+    final errSub = p.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
+          errBuf.add,
+          onError: (_) => finish(errDone),
+          onDone: () => finish(errDone),
+        );
+    try {
+      final code = await p.exitCode.timeout(checkTimeout);
+      await Future.wait([outDone.future, errDone.future])
+          .timeout(const Duration(seconds: 2), onTimeout: () => const []);
+      return evaluateCheckScript(
+        exitCode: code,
+        stdout: outBuf.finish(vault),
+        stderr: errBuf.finish(vault),
+      );
+    } on TimeoutException {
+      await CommandTools.killTree(p);
+      await outSub.cancel();
+      await errSub.cancel();
+      return evaluateCheckScript(
+        exitCode: null,
+        stdout: outBuf.finish(vault),
+        stderr: errBuf.finish(vault),
+        timedOut: true,
+      );
+    } finally {
+      await outSub.cancel();
+      await errSub.cancel();
+    }
+  }
+
+  static String _augmentPrompt(String prompt, ({bool wake, String reason, String context, bool failed}) res) {
+    final header = res.failed ? 'check_script failed (${res.reason}):' : 'check_script output:';
+    if (res.context.isEmpty) return '$prompt\n\n$header';
+    return '$prompt\n\n$header\n${Untrusted.quote('check_script', res.context)}';
+  }
+
+  Future<void> _fireWithCheck(
+    Row r,
+    int run,
+    String script, {
+    required String? project,
+    required String? cwd,
+    required String due,
+  }) async {
+    final res = await _runCheckScript(script, cwd: cwd ?? _home);
+    if (_disposed) return;
+    if (!res.wake) {
+      store.db.execute(
+        "UPDATE routine_runs SET status = 'skipped', at = ?, result = ? WHERE id = ?",
+        [_clock().millisecondsSinceEpoch, 'check_script: ${_clip(res.reason, 300)}', run],
+      );
+      return;
+    }
+    final prompt = _augmentPrompt(r['prompt'] as String, res);
+    if (cwd != null) {
+      await _work(r, run, cwd, due: due, task: prompt);
+    } else {
+      notify('[routine ${r['id']} «${r['name']}», due $due, run $run'
+          '${project == null ? '' : '; its project $project is gone, so it comes to you'}'
+          '${_levelNote(r['level'] as int?)}]\n$prompt');
+    }
+  }
+
+  void _recordNoUpdate(int run, int wid, String reason) {
+    if (_disposed) return;
+    final clean = reason.trim();
+    final note = clean.isEmpty ? 'worker $wid' : 'worker $wid: ${_clip(clean, 300)}';
+    store.db.execute(
+      "UPDATE routine_runs SET status = 'no_update', at = ?, result = ? WHERE id = ?",
+      [_clock().millisecondsSinceEpoch, note, run],
+    );
+  }
+
   /// Starts the worker of routine [r] (with a project, in [cwd]) for [run], and notes it on the
   /// run. If it can't start, the routine's prompt goes to the brain instead. Returns the note.
-  Future<String> _work(Row r, int run, String cwd, {required String due}) async {
+  Future<String> _work(Row r, int run, String cwd, {required String due, String? task}) async {
+    final prompt = task ?? r['prompt'] as String;
     String note;
     try {
-      final wid = await startWorker!(r['name'] as String, r['prompt'] as String,
-          cwd: cwd, origin: 'routine ${r['id']} «${r['name']}», run $run');
+      final wid = await startWorker!(
+        r['name'] as String,
+        prompt,
+        cwd: cwd,
+        origin: 'routine ${r['id']} «${r['name']}», run $run',
+        onNoUpdate: (workerId, reason) => _recordNoUpdate(run, workerId, reason),
+      );
       note = 'started worker $wid in project ${r['project']}';
     } catch (e) {
       note = 'its worker in project ${r['project']} did not start: $e';
       notify('[routine ${r['id']} «${r['name']}», due $due, run $run; $note, so it comes to you'
-          '${_levelNote(r['level'] as int?)}]\n${r['prompt']}');
+          '${_levelNote(r['level'] as int?)}]\n$prompt');
     }
-    store.db.execute('UPDATE routine_runs SET result = ? WHERE id = ?', [note, run]);
+    if (!_disposed) {
+      store.db.execute('UPDATE routine_runs SET result = ? WHERE id = ?', [note, run]);
+    }
     return note;
   }
 
@@ -280,12 +590,14 @@ class Routines extends ToolProvider {
             '${waiting.map((w) => 'run ${w['id']} of routine ${w['routine_id']}').join(', ')}',
       ...rows.map((r) {
         final next = r['next_run'] as int?;
+        final check = (r['check_script'] as String?)?.trim();
         final last = store.db.select(
             'SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY id DESC LIMIT 1', [r['id']]);
         return '${r['id']} «${r['name']}» ${describe(jsonDecode(r['schedule'] as String) as Map<String, dynamic>)}'
             '${r['project'] == null ? '' : ', as a worker in project ${r['project']}'}'
             '${r['enabled'] == 1 && next != null ? ', next ${formatStamp(DateTime.fromMillisecondsSinceEpoch(next))}' : ', paused'}'
             '${last.isEmpty ? '' : '\n  last: ${describeRun(last.first)}'}'
+            '${check == null || check.isEmpty ? '' : '\n  check_script: ${_clip(check, 200)}'}'
             '\n  prompt: ${r['prompt']}';
       }),
     ].join('\n');
@@ -303,8 +615,8 @@ class Routines extends ToolProvider {
   Future<ToolResult> _log(Map<String, dynamic> args) async {
     final run = (args['run'] as num?)?.toInt();
     final status = args['status'];
-    if (run == null || (status != 'ran' && status != 'skipped')) {
-      return const ToolResult.error('error: run and status (ran or skipped) are required');
+    if (run == null || (status != 'ran' && status != 'skipped' && status != 'no_update')) {
+      return const ToolResult.error('error: run and status (ran, skipped or no_update) are required');
     }
     final was = store.db.select(
         'SELECT u.status, u.due, r.* FROM routine_runs u JOIN routines r ON r.id = u.routine_id WHERE u.id = ?',
@@ -319,7 +631,7 @@ class Routines extends ToolProvider {
       [status, _clock().millisecondsSinceEpoch, result == null || result.isEmpty ? null : result, run],
     );
     if (store.db.updatedRows == 0) return ToolResult.error('error: no run $run');
-    // A missed run of a routine with a project is run by its worker, started now.
+    // A missed run of a routine with a project is run by its worker, started now (respecting check_script).
     if (status == 'ran' && was != null && was['status'] == 'missed' && was['project'] != null) {
       final cwd = _projectDir(was['project'] as String);
       if (cwd == null) {
@@ -327,7 +639,21 @@ class Routines extends ToolProvider {
             'prompt says yourself');
       }
       final due = formatStamp(DateTime.fromMillisecondsSinceEpoch(was['due'] as int));
-      return ToolResult('logged run $run as ran; ${await _work(was, run, cwd, due: due)}');
+      var task = was['prompt'] as String;
+      final checkScript = (was['check_script'] as String?)?.trim();
+      if (checkScript != null && checkScript.isNotEmpty) {
+        final res = await _runCheckScript(checkScript, cwd: cwd);
+        if (!res.wake) {
+          final note = 'check_script: ${_clip(res.reason, 300)}';
+          store.db.execute(
+            "UPDATE routine_runs SET status = 'skipped', at = ?, result = ? WHERE id = ?",
+            [_clock().millisecondsSinceEpoch, note, run],
+          );
+          return ToolResult('logged run $run as skipped ($note)');
+        }
+        task = _augmentPrompt(task, res);
+      }
+      return ToolResult('logged run $run as ran; ${await _work(was, run, cwd, due: due, task: task)}');
     }
     return ToolResult('logged run $run as $status');
   }
@@ -341,6 +667,7 @@ class Routines extends ToolProvider {
         '${switch (run['status']) {
           'ran' => missed == 0 ? 'ran $at' : 'ran late $at',
           'skipped' => 'skipped $at',
+          'no_update' => 'no update $at',
           _ => 'not run or skipped yet (found $at)',
         }}'
         '${run['result'] == null ? '' : ' — ${run['result']}'}';
@@ -378,6 +705,7 @@ class Routines extends ToolProvider {
       );
       final project = r['project'] as String?;
       final cwd = _projectDir(project);
+      final checkScript = (r['check_script'] as String?)?.trim();
       if (late) {
         final where = project == null
             ? ''
@@ -389,8 +717,10 @@ class Routines extends ToolProvider {
             '(${_span(now.difference(dueAt))} ago)$where${_levelNote(r['level'] as int?)}\n  prompt: ${r['prompt']}');
         final level = r['level'] as int?;
         if (level != null && level < missedLevel) missedLevel = level;
+      } else if (checkScript != null && checkScript.isNotEmpty) {
+        _track(_fireWithCheck(r, run, checkScript, project: project, cwd: cwd, due: formatStamp(dueAt)));
       } else if (cwd != null) {
-        unawaited(_work(r, run, cwd, due: formatStamp(dueAt)));
+        _track(_work(r, run, cwd, due: formatStamp(dueAt)));
       } else {
         notify('[routine $id «${r['name']}», due ${formatStamp(dueAt)}, run $run'
             '${project == null ? '' : '; its project $project is gone, so it comes to you'}'
@@ -486,4 +816,6 @@ class Routines extends ToolProvider {
         'interval' => 'every ${s['minutes']} min',
         _ => '?',
       };
+
+  static String _clip(String s, int n) => s.length <= n ? s : '${s.substring(0, n)}… [cut, ${s.length} chars]';
 }

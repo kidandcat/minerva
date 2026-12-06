@@ -137,7 +137,10 @@ class CommandTools extends ToolProvider {
   }
 
   /// The error for a command that names a file of [protect] or reads Minerva's Keychain items.
-  String? _guardCommand(String command) {
+  String? _guardCommand(String command) => guardCommand(command, protect);
+
+  /// The error for [command] when it names a file of [protect] or reads Minerva's Keychain items.
+  static String? guardCommand(String command, List<String> protect) {
     for (final p in protect) {
       final parts = p.split('/');
       // The file with its folder ("com.kidandcat.minerva/vault", "webhooks/hooks.json").
@@ -197,7 +200,7 @@ class CommandTools extends ToolProvider {
           .timeout(const Duration(seconds: 2), onTimeout: () => const []);
       return ToolResult('exit $code\n${out.finish(vault)}', isError: code != 0);
     } on TimeoutException {
-      await _killTree(p);
+      await killTree(p);
       await stdoutSub.cancel();
       await stderrSub.cancel();
       return ToolResult('timeout after ${timeout.inSeconds}s; output so far:\n${out.finish(vault)}',
@@ -208,7 +211,8 @@ class CommandTools extends ToolProvider {
     }
   }
 
-  static Future<void> _killTree(Process p) async {
+  /// Kills [p] and any descendant processes it spawned.
+  static Future<void> killTree(Process p) async {
     final root = p.pid;
     try {
       final r = await Process.run('/bin/ps', ['-eo', 'pid=,ppid=']).timeout(const Duration(seconds: 2));

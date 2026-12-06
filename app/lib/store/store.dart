@@ -175,6 +175,13 @@ class Store {
         PRAGMA user_version = 9;
       ''');
     }
+    if (version < 10) {
+      // Optional local zsh command run before waking the LLM for a routine (null: none).
+      db.execute('''
+        ALTER TABLE routines ADD COLUMN check_script TEXT;
+        PRAGMA user_version = 10;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;

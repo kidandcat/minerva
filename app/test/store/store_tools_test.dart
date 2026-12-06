@@ -230,7 +230,7 @@ void main() {
         store: store,
         notify: fired.add,
         projects: Projects('${tmp.path}/projects', home: tmp.path),
-        startWorker: (title, task, {required cwd, required origin}) async {
+        startWorker: (title, task, {required cwd, required origin, onNoUpdate}) async {
           if (fail) throw StateError('no agent');
           started.add((title, task, cwd, origin));
           return 40 + started.length;
@@ -338,7 +338,7 @@ void main() {
         store: store,
         notify: fired.add,
         projects: Projects('${tmp.path}/projects', home: tmp.path),
-        startWorker: (title, task, {required cwd, required origin}) async => 1,
+        startWorker: (title, task, {required cwd, required origin, onNoUpdate}) async => 1,
         clock: () => now,
       );
       final guest = (await r.call('routine', {
@@ -416,13 +416,14 @@ void main() {
     });
   });
 
-  test('a v5 database gains the routine project and level, worker origin/kind and project_status, keeping its rows',
+  test('a v5 database gains the routine project/check_script/level, worker origin/kind and project_status, keeping its rows',
       () async {
     final dir = '${tmp.path}/v5';
     final old = await Store.open(dir);
     old.db.execute('''
       DROP TABLE project_status;
       ALTER TABLE workers DROP COLUMN kind;
+      ALTER TABLE routines DROP COLUMN check_script;
       ALTER TABLE routines DROP COLUMN level;
       ALTER TABLE routines DROP COLUMN project;
       ALTER TABLE workers DROP COLUMN origin;
@@ -431,9 +432,9 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 9);
-    final r = s.db.select('SELECT name, project, level FROM routines').single;
-    expect((r['name'], r['project'], r['level']), ('Agua', null, null));
+    expect(s.db.select('PRAGMA user_version').first.values.first, 10);
+    final r = s.db.select('SELECT name, project, level, check_script FROM routines').single;
+    expect((r['name'], r['project'], r['level'], r['check_script']), ('Agua', null, null, null));
     expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
     expect(s.projectStatuses(), isEmpty);
     s.close();
