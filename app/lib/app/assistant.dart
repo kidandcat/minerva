@@ -627,6 +627,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
             dir: '${store.dir}/webhooks',
             onWebhook: (ev) => notify(Webhooks.describe(ev)),
             enrich: resend.enrich,
+            projects: projects,
+            startProjectWorker: (title, task, {required cwd, required origin}) => workers.start(
+                  title,
+                  task,
+                  cwd: cwd,
+                  origin: origin,
+                  allowComputerUse: false,
+                  webhook: true,
+                ),
             secretOf: (ref) {
               final dot = ref.indexOf('.');
               return dot < 0 ? null : vault.value(ref.substring(0, dot), ref.substring(dot + 1));
@@ -2083,11 +2092,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     // A routine remembers the level of who created it, and runs at it.
     if (Routines.levelTools.contains(name)) args = {...args, Routines.levelKey: _turnLevel};
-    // A worker started or resumed from a webhook or below level 3 cannot use computer_use.
+    // A worker started or resumed from a webhook or below level 3 cannot use computer_use,
+    // and a worker started from a webhook turn keeps full webhook security restrictions.
     if (Workers.computerGuardTools.contains(name)) {
       args = {
         ...args,
         Workers.allowComputerKey: workerAllowsComputer(thirdPartyTurn: _thirdPartyTurn, turnLevel: _turnLevel),
+        Workers.webhookKey: _thirdPartyTurn,
       };
     }
     final r = await _runTool(name, args);

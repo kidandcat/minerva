@@ -48,7 +48,7 @@ abstract final class ToolCatalog {
     (['project_status'], 'set or clear the one-line status shown on a project card'),
     (['routine'], 'reminders and routines: create, update, delete, log a run'),
     (['list_routines'], 'the routines and reminders, or one\'s run history'),
-    (['webhook'], 'webhooks: create, update, rotate, pause, delete'),
+    (['webhook'], 'webhooks: create, update, rotate, pause, delete, test'),
     (['webhook_list'], 'the webhooks'),
     (['voice'], 'voice profiles and levels (owner only): list, name, level, merge, delete, level_tools'),
   ];

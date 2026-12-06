@@ -57,9 +57,26 @@ class SignatureCheck {
 
   static final _hmac = Hmac.sha256();
 
+  /// Whether [ev] carries signature headers for [signing]'s scheme.
+  static bool hasSignatureHeaders(Map<String, dynamic> ev, WebhookSigning signing) {
+    final h = ev['headers'];
+    if (h is! Map) return false;
+    final keys = {for (final k in h.keys) '$k'.toLowerCase()};
+    return switch (signing.scheme) {
+      'svix' => keys.contains('svix-signature') || keys.contains('webhook-signature'),
+      'hmac-sha256' => keys.contains((signing.header ?? 'X-Hub-Signature-256').toLowerCase()),
+      _ => false,
+    };
+  }
+
   /// Null when the request [ev] (as the helper reports it) is signed right with [secret], else
-  /// why not.
-  Future<String?> verify(Map<String, dynamic> ev, WebhookSigning signing, String secret) async {
+  /// why not. When [recordReplay] is false (dry-run tests), checks replay without recording it.
+  Future<String?> verify(
+    Map<String, dynamic> ev,
+    WebhookSigning signing,
+    String secret, {
+    bool recordReplay = true,
+  }) async {
     final headers = <String, String>{};
     final h = ev['headers'];
     if (h is Map) {
@@ -76,13 +93,19 @@ class SignatureCheck {
       return 'unreadable body';
     }
     return switch (signing.scheme) {
-      'svix' => _svix(headers, body, secret),
-      'hmac-sha256' => _hmacSha256(headers, body, secret, (signing.header ?? 'X-Hub-Signature-256').toLowerCase()),
+      'svix' => _svix(headers, body, secret, recordReplay: recordReplay),
+      'hmac-sha256' =>
+        _hmacSha256(headers, body, secret, (signing.header ?? 'X-Hub-Signature-256').toLowerCase(), recordReplay: recordReplay),
       _ => 'unknown signing scheme ${signing.scheme}',
     };
   }
 
-  Future<String?> _svix(Map<String, String> headers, List<int> body, String secret) async {
+  Future<String?> _svix(
+    Map<String, String> headers,
+    List<int> body,
+    String secret, {
+    bool recordReplay = true,
+  }) async {
     final id = headers['svix-id'] ?? headers['webhook-id'];
     final ts = headers['svix-timestamp'] ?? headers['webhook-timestamp'];
     final sigs = headers['svix-signature'] ?? headers['webhook-signature'];
@@ -104,21 +127,28 @@ class SignatureCheck {
       return i > 0 && s.substring(0, i) == 'v1' && _same(s.substring(i + 1), want);
     });
     if (!ok) return 'bad signature';
-    return _fresh('svix:$id');
+    return _fresh('svix:$id', record: recordReplay);
   }
 
-  Future<String?> _hmacSha256(Map<String, String> headers, List<int> body, String secret, String header) async {
+  Future<String?> _hmacSha256(
+    Map<String, String> headers,
+    List<int> body,
+    String secret,
+    String header, {
+    bool recordReplay = true,
+  }) async {
     var sig = headers[header];
     if (sig == null) return 'not signed (no $header header)';
     if (sig.startsWith('sha256=')) sig = sig.substring(7);
     final mac = await _hmac.calculateMac(body, secretKey: SecretKey(utf8.encode(secret)));
     final hex = mac.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     if (!_same(sig.toLowerCase(), hex) && !_same(sig, base64.encode(mac.bytes))) return 'bad signature';
-    return _fresh('hmac:$hex');
+    return _fresh('hmac:$hex', record: recordReplay);
   }
 
   /// Null the first time [id] is seen, else that it is a replay.
-  String? _fresh(String id) {
+  String? _fresh(String id, {bool record = true}) {
+    if (!record) return _seen.contains(id) ? 'replayed (already received)' : null;
     if (!_seen.add(id)) return 'replayed (already received)';
     while (_seen.length > _remember) {
       _seen.remove(_seen.first);

@@ -1,11 +1,13 @@
 import '../mcp/display_mcp_server.dart';
 import '../tools/tool_provider.dart';
+import 'filter.dart';
 import 'signing.dart';
 import 'webhooks.dart';
 
 /// The webhooks' brain tools: webhook_list, and webhook, whose actions create one (a fresh secret
-/// URL for one sender), change what one is for or how its sender signs, give one a new URL, pause
-/// them all, and delete (revoke) one. The registry stays on this Mac (see [Webhooks]).
+/// URL for one sender), change what one is for, how its sender signs, its direct project or
+/// deterministic filters, give one a new URL, pause them all, delete (revoke) one, or simulate a
+/// request (`test`). The registry stays on this Mac (see [Webhooks]).
 class WebhookTools extends ToolProvider {
   WebhookTools(this.webhooks);
 
@@ -16,33 +18,39 @@ class WebhookTools extends ToolProvider {
 
   static const tool = McpTool(
     'webhook',
-    'Webhooks, one per sender (service, device, automation). action create: a fresh secret URL only '
-        'that sender uses (never hand out another\'s); returns it (any path after it works); requests '
-        'reach you as "[webhook <name>] …". update: its description (pass the whole new text) and/or '
-        'signing; the URL stays. rotate: a new URL (e.g. leaked), the old one stops at once; the user '
-        'sets it in the sender. pause: hold all requests for minutes (a flood, or quiet wanted), kept '
-        'in the inbox, one line when it ends; 0 resumes. delete: revoke one, its URL stops at once.',
+    'Webhooks per sender. create: new secret URL (only for that sender); project routes to a project worker '
+        '(not voice); filters are JSON Pointer rules evaluated at 0 tokens (e.g. ["/type == email.received"] or '
+        '{pointer,op,value} with eq/neq/regex/not_regex/contains/in/exists). update: change description/signing/'
+        'project/filters ("" or [] clears); URL stays. rotate: new URL. pause: hold minutes (0 resumes). '
+        'delete: revoke. test: simulate request (dry-run; dispatch true runs filters+routing).',
     {
       'type': 'object',
       'properties': {
         'action': {
           'type': 'string',
-          'enum': ['create', 'update', 'rotate', 'pause', 'delete'],
+          'enum': ['create', 'update', 'rotate', 'pause', 'delete', 'test'],
         },
         'name': {'type': 'string', 'description': 'Slug, e.g. github.'},
-        'description': {'type': 'string', 'description': 'Who sends and how to handle it; shown with each request.'},
+        'description': {'type': 'string', 'description': 'Rules sent with each request.'},
+        'project': {'type': 'string', 'description': 'Project folder for direct worker; "" clears.'},
+        'filters': {
+          'type': 'array',
+          'items': {},
+          'description': 'JSON Pointer rules (AND, 0 tokens); [] clears.',
+        },
         'signing_scheme': {
           'type': 'string',
           'enum': ['svix', 'hmac-sha256', 'none'],
-          'description': 'How the sender signs: svix (Resend, Clerk, Standard Webhooks), hmac-sha256 (GitHub '
-              'and most: body HMAC in a header) or none. Then unsigned, stale or replayed requests are dropped.',
+          'description': 'Signature check: svix, hmac-sha256 or none.',
         },
-        'signing_secret': {
-          'type': 'string',
-          'description': 'Vault field with the secret, as name.field (never the value).',
-        },
-        'signing_header': {'type': 'string', 'description': 'hmac-sha256: default X-Hub-Signature-256.'},
-        'minutes': {'type': 'integer', 'description': 'pause: up to 1440.'},
+        'signing_secret': {'type': 'string', 'description': 'Vault ref name.field.'},
+        'signing_header': {'type': 'string', 'description': 'hmac-sha256 header.'},
+        'minutes': {'type': 'integer', 'description': 'pause: 0..1440.'},
+        'body': {'type': 'string', 'description': 'test: JSON/text payload.'},
+        'headers': {'type': 'object', 'description': 'test: request headers.'},
+        'method': {'type': 'string', 'description': 'test: HTTP method.'},
+        'path': {'type': 'string', 'description': 'test: sub-path.'},
+        'dispatch': {'type': 'boolean', 'description': 'test: true runs matching target.'},
       },
       'required': ['action'],
     },
@@ -50,7 +58,7 @@ class WebhookTools extends ToolProvider {
 
   static const _listTool = McpTool(
       'webhook_list',
-      'Webhooks: name, description, date, signing and URL (key hidden: shown in full only on create or '
+      'Webhooks: name, description, date, signing, project, filters and URL (key hidden: shown in full only on create or '
           'rotate).',
       {
     'type': 'object',
@@ -67,22 +75,41 @@ class WebhookTools extends ToolProvider {
         case 'create':
           final signing = _signing(args);
           if (signing case (_, final String error)) return ToolResult.error('error: $error');
-          final h = await webhooks.create(n, description: '${args['description'] ?? ''}', signing: signing?.$1);
+          final (filters, filterErr) = _filters(args);
+          if (filterErr != null) return ToolResult.error('error: $filterErr');
+          final h = await webhooks.create(
+            n,
+            description: '${args['description'] ?? ''}',
+            signing: signing?.$1,
+            project: args.containsKey('project') && args['project'] != null ? '${args['project']}' : null,
+            filters: filters ?? const [],
+          );
           return ToolResult(
             'created webhook ${h.name}: ${webhooks.urlOf(h)}\n'
-            'Status: ${webhooks.status}. Requests to it arrive as "[webhook ${h.name}] …".',
+            'Status: ${webhooks.status}. '
+            '${h.project == null ? 'Requests to it arrive as "[webhook ${h.name}] …".' : 'Matching requests start a worker in project ${h.project}.'}',
           );
         case 'update':
           final signing = _signing(args);
           if (signing case (_, final String error)) return ToolResult.error('error: $error');
+          final (filters, filterErr) = _filters(args);
+          if (filterErr != null) return ToolResult.error('error: $filterErr');
           final description = args['description'];
-          final h = await webhooks.update(n,
-              description: description is String ? description : null,
-              signing: signing?.$1,
-              unsigned: signing != null && signing.$1 == null);
+          final h = await webhooks.update(
+            n,
+            description: description is String ? description : null,
+            signing: signing?.$1,
+            unsigned: signing != null && signing.$1 == null,
+            project: args.containsKey('project') && args['project'] != null ? '${args['project']}' : null,
+            filters: filters,
+          );
           return h == null
               ? ToolResult.error('error: no webhook "$n"')
-              : ToolResult('updated webhook ${h.name}; its URL is unchanged. Signing: ${_signingText(webhooks, h)}');
+              : ToolResult(
+                  'updated webhook ${h.name}; its URL is unchanged. Signing: ${_signingText(webhooks, h)}'
+                  '${h.project == null ? '' : '; project: ${h.project}'}'
+                  '${h.filters.isEmpty ? '' : '; filters: ${h.filters.map((f) => f.toString()).join(', ')}'}',
+                );
         case 'rotate':
           final h = await webhooks.rotate(n);
           return h == null
@@ -98,11 +125,32 @@ class WebhookTools extends ToolProvider {
           return await webhooks.delete(n)
               ? ToolResult('deleted webhook ${Webhooks.normalizeName(n)}: its URL no longer works')
               : ToolResult.error('error: no webhook "$n"');
+        case 'test':
+          final rawHeaders = args['headers'];
+          if (rawHeaders != null && rawHeaders is! Map) {
+            return const ToolResult.error('error: headers must be an object');
+          }
+          final out = await webhooks.testWebhook(
+            n,
+            body: args['body'],
+            headers: rawHeaders is Map ? Map<String, dynamic>.from(rawHeaders) : null,
+            method: '${args['method'] ?? 'POST'}',
+            path: '${args['path'] ?? '/'}',
+            query: '${args['query'] ?? ''}',
+            dispatch: args['dispatch'] == true,
+          );
+          return ToolResult(out);
       }
     } on WebhookException catch (e) {
       return ToolResult.error('error: $e');
     }
-    return const ToolResult.error('error: action must be create, update, rotate, pause or delete');
+    return const ToolResult.error('error: action must be create, update, rotate, pause, delete or test');
+  }
+
+  /// Parses `args['filters']` when provided; `(null, null)` when omitted.
+  static (List<WebhookFilter>?, String?) _filters(Map<String, dynamic> args) {
+    if (!args.containsKey('filters') || args['filters'] == null) return (null, null);
+    return WebhookFilter.parseList(args['filters']);
   }
 
   /// The signing the tool call asks for: null (unchanged), (null, null) for none, or an error.
@@ -131,7 +179,10 @@ class WebhookTools extends ToolProvider {
       for (final h in items)
         '${h.name}${h.description.isEmpty ? '' : ' — ${h.description}'}'
             '${h.created == null ? '' : ' (created ${h.created!.toLocal().toIso8601String().substring(0, 10)})'}: '
-            '${webhooks.maskedUrlOf(h) ?? 'URL unknown until webhooks start'}; signing: ${_signingText(webhooks, h)}',
+            '${webhooks.maskedUrlOf(h) ?? 'URL unknown until webhooks start'}; signing: ${_signingText(webhooks, h)}'
+            '${h.project == null ? '' : '; project: ${h.project}'}'
+            '${h.filters.isEmpty ? '' : '; filters: ${h.filters.map((f) => f.toString()).join(', ')}'}'
+            '${webhooks.filteredCount(h.name) == 0 ? '' : '; filtered: ${webhooks.filteredCount(h.name)}'}',
       if (webhooks.pausedUntil case final until? when until.isAfter(DateTime.now()))
         'Paused until ${until.toIso8601String().substring(11, 16)}.',
       status,
