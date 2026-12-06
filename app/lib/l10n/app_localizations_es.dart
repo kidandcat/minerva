@@ -803,4 +803,11 @@ class AppLocalizationsEs extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get confirmOwnerButton => 'Soy yo';
+
+  @override
+  String get confirmOwnerTooltip =>
+      'Confirmar con huella para volver al modo dueño';
 }

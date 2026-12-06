@@ -18,6 +18,7 @@ export 'presence_view.dart'
         kPresenceMicMutedAccent2,
         kPresenceMicMutedNote,
         kPresenceWakeAccent,
+        kPresenceWakeAccent2,
         kPresenceVoiceOwner,
         kPresenceVoiceUnsure,
         kPresenceVoiceForeign,

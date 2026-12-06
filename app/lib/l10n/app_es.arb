@@ -218,5 +218,7 @@
   "wakeAliasesReset": "Restaurar",
   "wakeAliasesEmpty": "Sin alias todavía: solo coincidirá el nombre principal (y variantes cercanas).",
   "wakeRecentHeard": "Escuchado recientemente — pulsa para añadir",
-  "wakeAliasCount": "{count, plural, =0{sin alias} =1{1 alias} other{{count} alias}}"
+  "wakeAliasCount": "{count, plural, =0{sin alias} =1{1 alias} other{{count} alias}}",
+  "confirmOwnerButton": "Soy yo",
+  "confirmOwnerTooltip": "Confirmar con huella para volver al modo dueño"
 }

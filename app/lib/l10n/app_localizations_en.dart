@@ -798,4 +798,11 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get confirmOwnerButton => 'It\'s me';
+
+  @override
+  String get confirmOwnerTooltip =>
+      'Confirm with fingerprint to return to owner mode';
 }

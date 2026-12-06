@@ -112,6 +112,9 @@ class MainView extends StatelessWidget {
   /// The orb's click area: the middle orb's while nothing is shown, the corner orb's under a view.
   static const orbTapKey = ValueKey('orb-tap');
 
+  /// Fingerprint button shown only in automatic wake-word blue mode (`foreignVoice`).
+  static const confirmOwnerKey = ValueKey('confirm-owner-button');
+
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
   final Color? background;
@@ -129,6 +132,7 @@ class MainView extends StatelessWidget {
       );
     }
     final showing = showDisplay && !a.display.isEmpty;
+    final showConfirmOwner = a.ready && a.foreignVoice && !a.muted && a.pinPrompt == null;
     return _MicMuteKeys(
       enabled: micKeys,
       onToggle: a.toggleMicMute,
@@ -189,6 +193,30 @@ class MainView extends StatelessWidget {
                   ),
                 // Floating around the orb, over the presence, which stays in the middle.
                 if (showBoard) Positioned.fill(child: board!),
+                // Blue-mode fingerprint button: visible only when automatic wake-word mode flagged another voice.
+                if (showConfirmOwner && !showing)
+                  Positioned(
+                    top: math.min((screen.height + layout.orbSize) / 2 + 8, screen.height - 44),
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: _ConfirmOwnerButton(
+                        key: MainView.confirmOwnerKey,
+                        compact: false,
+                        onTap: a.confirmOwner,
+                      ),
+                    ),
+                  ),
+                if (showConfirmOwner && showing)
+                  Positioned(
+                    top: 12 + compactOrb - 32,
+                    right: 12 + (compactOrb - 32) / 2,
+                    child: _ConfirmOwnerButton(
+                      key: MainView.confirmOwnerKey,
+                      compact: true,
+                      onTap: a.confirmOwner,
+                    ),
+                  ),
                 // The PIN that confirms an order is the owner's, over everything.
                 if (a.pinPrompt case final prompt?)
                   ColoredBox(
@@ -421,4 +449,63 @@ class _MicMuteKeysState extends State<_MicMuteKeys> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// Small button visible only in automatic wake-word blue mode (`foreignVoice`): asks for the
+/// owner's fingerprint/biometric (or PIN) to leave blue mode and restore level 3.
+class _ConfirmOwnerButton extends StatelessWidget {
+  const _ConfirmOwnerButton({super.key, required this.compact, required this.onTap});
+
+  final bool compact;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return Tooltip(
+      message: l.confirmOwnerTooltip,
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: compact
+              ? Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xD90A1426),
+                    border: Border.all(color: kPresenceWakeAccent, width: 1.2),
+                  ),
+                  child: const Icon(Icons.fingerprint, size: 18, color: kPresenceWakeAccent2),
+                )
+              : Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD90A1426),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: kPresenceWakeAccent, width: 1.2),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.fingerprint, size: 16, color: kPresenceWakeAccent2),
+                      const SizedBox(width: 6),
+                      Text(
+                        l.confirmOwnerButton,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: kPresenceWakeAccent2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
 }

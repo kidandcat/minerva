@@ -1411,6 +1411,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =0{no aliases} =1{1 alias} other{{count} aliases}}'**
   String wakeAliasCount(int count);
+
+  /// Pill button under the blue orb to confirm identity and return to owner mode.
+  ///
+  /// In en, this message translates to:
+  /// **'It\'s me'**
+  String get confirmOwnerButton;
+
+  /// Tooltip for the blue-mode fingerprint unlock button.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm with fingerprint to return to owner mode'**
+  String get confirmOwnerTooltip;
 }
 
 class _AppLocalizationsDelegate

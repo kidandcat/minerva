@@ -21,7 +21,11 @@ void main() {
 
   final orb = find.byType(OverlayOrb);
 
-  Future<({List<String> calls, PresenceSignal presence})> pump(WidgetTester tester, {bool micMuted = false}) async {
+  Future<({List<String> calls, PresenceSignal presence})> pump(
+    WidgetTester tester, {
+    bool micMuted = false,
+    bool foreignVoice = false,
+  }) async {
     final calls = <String>[];
     final presence = PresenceSignal();
     await tester.pumpWidget(MaterialApp(
@@ -31,6 +35,9 @@ void main() {
           child: OverlayOrb(
             presence: presence,
             micMuted: micMuted,
+            foreignVoice: foreignVoice,
+            confirmOwnerTooltip: 'Confirmar con huella',
+            onConfirmOwner: () => calls.add('confirm'),
             tooltip: 'Clic: silenciar o activar el micro',
             onTap: () => calls.add('tap'),
             onDoubleTap: () => calls.add('double'),
@@ -124,6 +131,30 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     window.dispose();
     assistant.dispose();
+  });
+
+  testWidgets('blue-mode fingerprint button shows only when foreignVoice and fires without triggering mic mute',
+      (tester) async {
+    final off = await pump(tester, foreignVoice: false);
+    expect(find.byKey(OverlayOrb.confirmOwnerKey), findsNothing);
+    await tearDownOrb(tester, off.presence);
+
+    final blue = await pump(tester, foreignVoice: true, micMuted: true);
+    final fp = find.byKey(OverlayOrb.confirmOwnerKey);
+    final mic = find.byIcon(Icons.mic_off_rounded);
+    expect(fp, findsOneWidget);
+    expect(mic, findsOneWidget);
+
+    await tester.tap(fp);
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    expect(blue.calls, ['confirm']);
+
+    blue.calls.clear();
+    await tester.tap(mic, warnIfMissed: false);
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    expect(blue.calls, ['tap']);
+    expect(tester.takeException(), isNull);
+    await tearDownOrb(tester, blue.presence);
   });
 
   test('the overlay tooltip text, in Spanish and English', () {

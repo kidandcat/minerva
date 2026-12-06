@@ -901,12 +901,13 @@ works on the desktop; it uses the phone when the user asks for something there.
     injected messages).
 - **Protocol** (`app/lib/remote/protocol.dart`), inside the encrypted channel: audio frames are byte 0 =
   kind (1 mic, phone→desktop; 2 voice, desktop→phone) then PCM16LE. JSON messages:
-  - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,mic_muted?,wake}`, `stop`, `reset`,
+  - desktop→phone: `hello{rate}`, `state{mode,activity,heard,jobs,muted,mic_muted?,wake,foreign?,voice?}`, `stop`, `reset`,
     `tool{id?,name,args}` (no id = replay; name `camera` with `{facing}` takes a photo; `phone_*` act on the phone), `partial{name,json}`, `cancel_partial`,
     `settings{brain,workers,computer,brain_fallbacks,worker_fallbacks,computer_fallbacks,active_brain,limits,catalogs,catalog,unavailable,fast_unavailable,language,assistant_name,wake_aliases,wake_mode,recent_heard}` (whenever they change);
   - phone→desktop: `hello{w,h,platform,control?}`, `control{accessibility,screenshots,sdk}` (the phone
     control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
     `home` (the user tapped the home button: the desktop clears its display and log too),
+    `confirm_owner` (the user tapped the blue-mode fingerprint button on the phone to verify identity and exit blue mode),
     `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
     `set{brain?,workers?,computer?,brain_fallbacks?,worker_fallbacks?,computer_fallbacks?,language?,assistant_name?,wake_aliases?,wake_mode?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
@@ -1028,7 +1029,9 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   it (position kept in `overlayOrigin`), a right click opens the menu. A tooltip says so
   (`orbOverlayTooltip`: "Clic: silenciar o activar el micro · Doble clic: abrir Minerva · Clic
   derecho: menú"; the shell wraps itself in `Overlay.wrap` for it, since it sits above the
-  navigator). `OverlayOrb` in `overlay_shell.dart`. The orb never keeps the
+  navigator). `OverlayOrb` in `overlay_shell.dart` (in automatic wake-word blue mode, a small
+  fingerprint button at the bottom lets the owner confirm Touch ID/PIN without toggling mic mute).
+  The orb never keeps the
   keyboard: entering it and clicking it give the focus back to the last other app in front. When
   the phone leaves it goes back to open or hidden.
 - **Using the Mac**: with the window open, the computer-use worker's first action on the screen (`click`,
@@ -1289,8 +1292,15 @@ barge-in.
     phone samples ≥ 1.5 s are learned from ≥ 0.55 matches or biometric confirmations, scored as
     `max(mac, phone)` while on the phone) so the phone's voice-communication audio path neither drifts
     the Mac profile nor suffers channel mismatch.
-  - A clear non-match (< 0.40, or < 0.25 for short 1.0–1.5 s utterances) turns the mode on; it goes
-    off after N minutes without another one (`kv.wake_timeout`, read at launch, default 1). In between
+  - A clear non-match (< 0.40, or < 0.25 for short 1.0–1.5 s utterances) turns the mode on (`foreignVoice`,
+    `wakeMode == WakeMode.auto && _foreign`); it goes off after N minutes without another one (`kv.wake_timeout`,
+    read at launch, default 1). While active on the Mac (`MainView` idle pill `"Soy yo"` / `"It's me"`,
+    corner orb icon button, and `OverlayOrb` bottom button) or the phone remote (`state.foreign`), a
+    fingerprint button appears (only in this blue mode, hidden when muted or on the PIN pad) so the owner
+    can tap to run the existing Touch ID / phone biometrics / PIN confirmation (`confirm_owner` from the
+    phone, `Assistant.confirmOwner`): on success it exits blue mode (`_setForeign(false)`), calls
+    `VoiceGate.confirmOwner` (clearing recent foreign sightings and granting trust), and restores owner
+    level 3. In between
     is unsure and changes nothing. Measured with macOS voices: the same voice 0.6–0.97, different ones
     mostly below 0.3, two similar Spanish female voices up to 0.5.
   - Speech heard while Minerva speaks is not judged (it may be its own echo). To enroll again, delete

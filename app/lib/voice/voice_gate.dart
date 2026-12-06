@@ -122,6 +122,14 @@ class VoiceGate {
     _trustedUntil = now.add(trust);
   }
 
+  /// Explicitly confirms the owner (e.g. from the blue-mode fingerprint button): clears recent
+  /// foreign-voice sightings so automatic wake-word mode can turn off and trusts the owner for [trust].
+  void confirmOwner(DateTime now) {
+    _prune(now);
+    _seen.removeWhere((s) => s.isOther);
+    _trustedUntil = now.add(trust);
+  }
+
   /// Forgets every voice and confirmation (the profile was reset).
   void reset() {
     _seen.clear();

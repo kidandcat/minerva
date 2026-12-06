@@ -129,6 +129,19 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   /// Wake word mode is on now on the desktop: the orb is blue.
   bool wakeActive = false;
 
+  /// Automatic wake-word blue mode is active because the desktop heard another voice.
+  @override
+  bool foreignVoice = false;
+
+  /// Captures outgoing protocol frames in tests.
+  @visibleForTesting
+  void Function(Map<String, Object?>)? onSendForTest;
+
+  void _send(Map<String, Object?> m) {
+    onSendForTest?.call(m);
+    link.send(m);
+  }
+
   /// The PIN pad over the orb, while the desktop asks to confirm with the PIN (`confirm` tool).
   @override
   PinPrompt? pinPrompt;
@@ -202,8 +215,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _cancelConfirm();
           unawaited(audio.stop());
           display.cancelPartial();
+          wakeActive = false;
+          foreignVoice = false;
           presence
             ..mode = PresenceMode.idle
+            ..wake = false
             ..workers = const [];
           activity = '';
           notifyListeners();
@@ -228,6 +244,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.micMuted = micMuted;
         wakeActive = m['wake'] == true;
         presence.wake = wakeActive;
+        foreignVoice = m.containsKey('foreign') ? m['foreign'] == true : (wakeActive && wakeMode == WakeMode.auto);
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
         // when the phone joined).
         if (m['voice'] case {'c': final num c, 'n': final num n}) {
@@ -329,6 +346,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
     if (m['wake_mode'] is String) {
       wakeMode = WakeMode.values.where((v) => v.name == m['wake_mode']).firstOrNull ?? wakeMode;
+      if (wakeMode != WakeMode.auto) foreignVoice = false;
     }
     if (m['recent_heard'] is List) {
       recentHeard = List.unmodifiable((m['recent_heard'] as List).whereType<String>());
@@ -400,6 +418,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void setWakeMode(WakeMode mode) {
     wakeMode = mode;
     _set({'wake_mode': mode.name});
+  }
+
+  @override
+  void confirmOwner() {
+    if (!_hostReady || !foreignVoice) return;
+    _send({'t': 'confirm_owner'});
   }
 
 

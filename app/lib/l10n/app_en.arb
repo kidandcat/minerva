@@ -87,7 +87,11 @@
   "orbOverlayTooltip": "Click: mute or unmute the mic · Double-click: open {name} · Right-click: menu",
   "@orbOverlayTooltip": {
     "description": "Tooltip of the floating orb over the other apps (overlay): a click toggles the mic-only mute, a double click opens the full view, a right click shows the menu.",
-    "placeholders": {"name": {"type": "String"}}
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "linkNoteOnPhone": "Phone connected · the Mac is silent",
   "@linkNoteOnPhone": {
@@ -681,7 +685,11 @@
   "workerAsks": "Waiting for your answer: {question}",
   "@workerAsks": {
     "description": "A running worker's line on the board while its ask_user question waits for the user's answer.",
-    "placeholders": {"question": {"type": "String"}}
+    "placeholders": {
+      "question": {
+        "type": "String"
+      }
+    }
   },
   "workerStarting": "Getting started…",
   "@workerStarting": {
@@ -955,5 +963,13 @@
         "type": "int"
       }
     }
+  },
+  "confirmOwnerButton": "It's me",
+  "@confirmOwnerButton": {
+    "description": "Pill button under the blue orb to confirm identity and return to owner mode."
+  },
+  "confirmOwnerTooltip": "Confirm with fingerprint to return to owner mode",
+  "@confirmOwnerTooltip": {
+    "description": "Tooltip for the blue-mode fingerprint unlock button."
   }
 }

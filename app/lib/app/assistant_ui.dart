@@ -28,6 +28,12 @@ abstract interface class AssistantUi implements Listenable {
   /// Toggles [micMuted] (mic-only mute without silencing TTS output).
   void toggleMicMute();
 
+  /// Automatic wake-word mode turned the orb blue after hearing a voice not recognized as the owner's.
+  bool get foreignVoice;
+
+  /// Asks the owner to confirm with fingerprint/biometric (or PIN) to exit blue mode and restore owner level 3.
+  void confirmOwner();
+
   /// What the brain is doing right now ("Buscando en la web…"), or empty.
   String get activity;
 

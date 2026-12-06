@@ -15,10 +15,11 @@ import 'dart:typed_data';
 /// JSON messages have a "t" field:
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
-///                     state {mode, activity, heard, jobs, workers, muted, mic_muted?, wake, voice?}
+///                     state {mode, activity, heard, jobs, workers, muted, mic_muted?, wake, foreign?, voice?}
 ///                                                     (muted: nobody can hear the Mac; mic_muted:
 ///                                                     only the mic is muted while Minerva still speaks; wake:
-///                                                     wake word mode is on now; voice
+///                                                     wake word mode is on now; foreign: automatic wake-word
+///                                                     blue mode is active due to another voice; voice
 ///                                                     {c, n}: how sure the last judged utterance
 ///                                                     was the owner's, 0..1, n its sequence)
 ///                     stop                            drop the queued voice (barge-in)
@@ -80,6 +81,8 @@ import 'dart:typed_data';
 ///                                                     a credential typed in a vault form; the
 ///                                                     host saves it in its vault, never in the
 ///                                                     brain's conversation
+///                     confirm_owner                   owner tapped the blue-mode fingerprint button
+///                                                     (triggers host `confirm` flow and exits blue mode)
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, assistant_name?, wake_aliases?,
 ///                          wake_mode?}

@@ -302,6 +302,9 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                     child: OverlayOrb(
                       presence: a.presence,
                       micMuted: a.micMuted && !a.muted,
+                      foreignVoice: a.foreignVoice && !a.muted,
+                      confirmOwnerTooltip: AppLocalizations.of(context).confirmOwnerTooltip,
+                      onConfirmOwner: a.confirmOwner,
                       tooltip: AppLocalizations.of(context).orbOverlayTooltip(a.assistantName),
                       onTap: a.toggleMicMute,
                       onDoubleTap: () => unawaited(_window.show()),
@@ -468,6 +471,9 @@ class OverlayOrb extends StatelessWidget {
     super.key,
     required this.presence,
     required this.micMuted,
+    this.foreignVoice = false,
+    this.confirmOwnerTooltip = '',
+    this.onConfirmOwner,
     required this.tooltip,
     required this.onTap,
     required this.onDoubleTap,
@@ -476,10 +482,17 @@ class OverlayOrb extends StatelessWidget {
     required this.onMenu,
   });
 
+  static const confirmOwnerKey = ValueKey('overlay-confirm-owner-button');
+
   final PresenceSignal presence;
   /// Only the mic is muted: a small mic-off sign on the orb (a click anywhere on the orb, the
   /// space bar or ⌘⇧M in the full view, or the menu bar unmute it).
   final bool micMuted;
+  /// Automatic wake-word blue mode is active: shows a small fingerprint button at the bottom of
+  /// the orb to confirm identity without triggering mic mute.
+  final bool foreignVoice;
+  final String confirmOwnerTooltip;
+  final VoidCallback? onConfirmOwner;
   /// What a click, a double click and a right click do.
   final String tooltip;
   /// Mutes or unmutes only the mic, as the space bar does in the full view.
@@ -491,45 +504,89 @@ class OverlayOrb extends StatelessWidget {
   final VoidCallback onMenu;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-        message: tooltip,
-        waitDuration: const Duration(milliseconds: 800),
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            onDoubleTap: onDoubleTap,
-            onPanUpdate: (d) => onMove(d.delta),
-            onPanEnd: (_) => onDone(),
-            onSecondaryTap: onMenu,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                ClipOval(
-                  child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
-                ),
-                if (micMuted)
-                  Positioned(
-                    bottom: 4,
-                    child: IgnorePointer(
-                      child: Container(
-                        width: 24,
-                        height: 24,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xD90E0810),
-                          border: Border.all(color: kPresenceMicMutedAccent, width: 1.2),
-                        ),
-                        child: const Icon(Icons.mic_off_rounded, size: 14, color: kPresenceMicMutedNote),
-                      ),
-                    ),
-                  ),
-              ],
+  Widget build(BuildContext context) {
+    final showConfirm = foreignVoice && onConfirmOwner != null;
+    Widget? confirmBtn;
+    if (showConfirm) {
+      Widget btn = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: OverlayOrb.confirmOwnerKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: onConfirmOwner,
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xD90A1426),
+              border: Border.all(color: kPresenceWakeAccent, width: 1.2),
             ),
+            child: const Icon(Icons.fingerprint, size: 15, color: kPresenceWakeAccent2),
           ),
         ),
       );
+      if (confirmOwnerTooltip.isNotEmpty) {
+        btn = Tooltip(
+          message: confirmOwnerTooltip,
+          waitDuration: const Duration(milliseconds: 600),
+          child: btn,
+        );
+      }
+      confirmBtn = btn;
+    }
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Tooltip(
+          message: tooltip,
+          waitDuration: const Duration(milliseconds: 800),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              onPanUpdate: (d) => onMove(d.delta),
+              onPanEnd: (_) => onDone(),
+              onSecondaryTap: onMenu,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  ClipOval(
+                    child: PresenceView(signal: presence, compact: true, compactSize: _OverlayShellState._orbSize),
+                  ),
+                  if (micMuted)
+                    Positioned(
+                      bottom: 4,
+                      left: showConfirm ? 32 : null,
+                      child: IgnorePointer(
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xD90E0810),
+                            border: Border.all(color: kPresenceMicMutedAccent, width: 1.2),
+                          ),
+                          child: const Icon(Icons.mic_off_rounded, size: 14, color: kPresenceMicMutedNote),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (confirmBtn != null)
+          Positioned(
+            bottom: 4,
+            left: micMuted ? 64 : null,
+            child: confirmBtn,
+          ),
+      ],
+    );
+  }
 }
 
 /// A view Minerva popped over the other apps: the display on its own dark panel, with a strip

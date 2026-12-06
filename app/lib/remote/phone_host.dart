@@ -59,6 +59,9 @@ class PhoneHost extends ChangeNotifier {
   /// The user changed settings on the phone (any of the keys of [pushSettings]).
   void Function(Map<String, dynamic> settings)? onSettings;
 
+  /// The user tapped the blue-mode fingerprint button on the phone to confirm they are the owner.
+  void Function()? onConfirmOwner;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -138,10 +141,16 @@ class PhoneHost extends ChangeNotifier {
         if (active && submission != null) onVault?.call(submission);
       case 'set':
         if (active) onSettings?.call(m);
+      case 'confirm_owner':
+        if (active) onConfirmOwner?.call();
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }
   }
+
+  /// A message from the phone, as if it came over the link.
+  @visibleForTesting
+  void handleMessage(Map<String, dynamic> m) => _onMessage(m);
 
   void _leave() {
     active = false;

@@ -104,4 +104,19 @@ void main() {
     expect(g.trusted(at(3)), isFalse);
     expect(g.check(unsure, at(3)), confirm);
   });
+
+  test('confirmOwner clears other voices around and grants trust for unsure/short utterances', () {
+    final g = VoiceGate(trust: const Duration(minutes: 10), conversation: const Duration(minutes: 5));
+    g.heard(stranger, at(0));
+    g.heard(known(1), at(10));
+    expect(g.othersAround(at(20)), isTrue);
+    expect(g.check(unsure, at(20)), confirm);
+    expect(g.check(null, at(20)), ignore);
+
+    g.confirmOwner(at(30));
+    expect(g.othersAround(at(30)), isFalse);
+    expect(g.trusted(at(30)), isTrue);
+    expect(g.check(unsure, at(35)), take3);
+    expect(g.check(null, at(35)), take3);
+  });
 }

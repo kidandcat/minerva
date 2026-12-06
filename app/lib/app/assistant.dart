@@ -173,6 +173,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// A voice that is not the owner's was heard less than [wakeTimeout] minutes ago.
   bool _foreign = false;
   Timer? _foreignTimer;
+  bool _confirmingOwner = false;
+
+  /// Replaced in tests to simulate fingerprint/PIN confirmation.
+  @visibleForTesting
+  Future<AuthResult> Function()? checkOwnerForTest;
+
+  @visibleForTesting
+  VoiceGate get voiceGateForTest => _gate;
+
+  @visibleForTesting
+  void debugSetForeign(bool on) => _setForeign(on);
+
+  @visibleForTesting
+  int get turnLevelForTest => _turnLevel;
 
 
   /// The PIN that confirms where there is no fingerprint: a salted hash in
@@ -218,6 +232,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   int _pinSeq = 0;
 
   bool get wakeActive => wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && _foreign);
+
+  @override
+  bool get foreignVoice => wakeMode == WakeMode.auto && _foreign;
 
   /// The user can resume talking this long after the answer became audible and it still
   /// counts as the same turn (design §5, continuation merge).
@@ -1078,6 +1095,41 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   /// Gives up on the confirmation in progress: the fingerprint prompt and the PIN pad close.
+  @override
+  void confirmOwner() => unawaited(confirmOwnerNow());
+
+  /// Asks the owner to confirm with their fingerprint/biometric (or PIN) to leave blue mode and
+  /// return to owner level 3. True when confirmed.
+  @visibleForTesting
+  Future<bool> confirmOwnerNow() async {
+    if (!foreignVoice || _confirmingOwner || _held != null || _pinEntry != null) return false;
+    _confirmingOwner = true;
+    _setActivity(strings.confirmIdentityActivity);
+    final AuthResult r;
+    try {
+      r = await (checkOwnerForTest?.call() ?? _checkOwner()).timeout(confirmTimeout, onTimeout: () {
+        _abandonCheck();
+        return AuthResult.cancel;
+      });
+    } finally {
+      _confirmingOwner = false;
+      if (activity == strings.confirmIdentityActivity) _setActivity('');
+    }
+    if (r == AuthResult.ok) {
+      _gate.confirmOwner(DateTime.now());
+      _turnLevel = 3;
+      _lastLevel = 3;
+      _lastSpeaker = 'owner, level 3, confirmed by fingerprint';
+      _setForeign(false);
+      debugPrint('voice: owner confirmed from blue mode, back to level 3');
+      return true;
+    }
+    if (r == AuthResult.unavailable && ready) {
+      _say(strings.identityNoMethod, lang: appLocale.languageCode);
+    }
+    return false;
+  }
+
   void _abandonCheck() {
     unawaited(Biometrics.cancel());
     phone?.cancelConfirm();
@@ -1327,6 +1379,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onHome = _clearDisplay
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
+      ..onConfirmOwner = confirmOwner
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1423,6 +1476,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'muted': _muted,
       'mic_muted': _micMuted,
       'wake': wakeActive,
+      'foreign': foreignVoice,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });

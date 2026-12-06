@@ -34,6 +34,15 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   bool micMuted = false;
   @override
+  bool foreignVoice = false;
+  int confirmOwnerCalls = 0;
+
+  @override
+  void confirmOwner() {
+    confirmOwnerCalls++;
+    notifyListeners();
+  }
+  @override
   String activity = '';
   @override
   String lastHeard = '';
@@ -78,6 +87,7 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
 Future<_FakeAssistant> _pump(
   WidgetTester tester, {
   Size size = const Size(1280, 800),
+  double compactOrb = 180,
   bool showDisplay = true,
   bool micKeys = false,
   Widget? leading = const SizedBox(width: 120, height: 34),
@@ -98,6 +108,7 @@ Future<_FakeAssistant> _pump(
           listenable: Listenable.merge([a, a.display]),
           builder: (context, _) => MainView(
             assistant: a,
+            compactOrb: compactOrb,
             showDisplay: showDisplay,
             micKeys: micKeys,
             leading: leading,
@@ -125,6 +136,7 @@ Future<void> _tearDown(WidgetTester tester, _FakeAssistant a) async {
 final _home = find.byKey(StatusBar.homeKey);
 final _micNote = find.byKey(StatusBar.micMutedKey);
 final _orbTap = find.byKey(MainView.orbTapKey);
+final _confirmOwner = find.byKey(MainView.confirmOwnerKey);
 
 void main() {
   setUp(() {
@@ -556,5 +568,92 @@ void main() {
     expect(a.presence.micMuted, isTrue);
     expect(a.muted, isFalse);
     expect(a.presence.muted, isFalse);
+  });
+
+  group('blue-mode fingerprint unlock button', () {
+    testWidgets('hidden normally, when muted, or when PIN pad is shown; visible below idle orb on desktop and phone',
+        (tester) async {
+      // Desktop 1280x800
+      final desk = await _pump(tester, micKeys: true);
+      expect(_confirmOwner, findsNothing);
+
+      desk.foreignVoice = true;
+      desk.notifyListeners();
+      await tester.pump();
+      expect(_confirmOwner, findsOneWidget);
+      expect(find.text('Soy yo'), findsOneWidget);
+      expect(find.byIcon(Icons.fingerprint), findsOneWidget);
+
+      await tester.tap(_confirmOwner);
+      await tester.pump();
+      expect(desk.confirmOwnerCalls, 1);
+      expect(desk.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+
+      // Hidden when muted or pinPrompt active
+      desk.muted = true;
+      desk.notifyListeners();
+      await tester.pump();
+      expect(_confirmOwner, findsNothing);
+      desk.muted = false;
+      desk.pinPrompt = const PinPrompt(seq: 1);
+      desk.notifyListeners();
+      await tester.pump();
+      expect(_confirmOwner, findsNothing);
+      await _tearDown(tester, desk);
+
+      // Phone narrow 360x740 (compactOrb 96, no micKeys)
+      final phone = await _pump(tester, size: const Size(360, 740), compactOrb: 96, leading: null);
+      phone.foreignVoice = true;
+      phone.notifyListeners();
+      await tester.pump();
+      expect(_confirmOwner, findsOneWidget);
+      expect(find.text('Soy yo'), findsOneWidget);
+      final btnRect = tester.getRect(_confirmOwner);
+      expect(btnRect.left, greaterThanOrEqualTo(0));
+      expect(btnRect.right, lessThanOrEqualTo(360));
+      expect(btnRect.bottom, lessThanOrEqualTo(740 - StatusBar.height));
+      await tester.tap(_confirmOwner);
+      await tester.pump();
+      expect(phone.confirmOwnerCalls, 1);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, phone);
+    });
+
+    testWidgets('shown on corner orb when display is showing on Mac and phone, without toggling micMuted',
+        (tester) async {
+      final desk = await _pump(tester, micKeys: true);
+      expect(desk.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      desk.foreignVoice = true;
+      desk.notifyListeners();
+      await tester.pump();
+
+      expect(_confirmOwner, findsOneWidget);
+      expect(find.text('Soy yo'), findsNothing, reason: 'compact circular icon on corner orb');
+      await tester.tap(_confirmOwner);
+      await tester.pump();
+      expect(desk.confirmOwnerCalls, 1);
+      expect(desk.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, desk);
+
+      // Phone corner orb (compactOrb: 96)
+      final phone = await _pump(tester, size: const Size(360, 740), compactOrb: 96, leading: null);
+      expect(phone.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      phone.foreignVoice = true;
+      phone.notifyListeners();
+      await tester.pump();
+      expect(_confirmOwner, findsOneWidget);
+      final r = tester.getRect(_confirmOwner);
+      expect(r.top, greaterThanOrEqualTo(12));
+      expect(r.right, lessThanOrEqualTo(360 - 12));
+      await tester.tap(_confirmOwner);
+      await tester.pump();
+      expect(phone.confirmOwnerCalls, 1);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, phone);
+    });
   });
 }
