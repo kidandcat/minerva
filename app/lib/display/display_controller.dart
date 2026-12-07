@@ -80,7 +80,8 @@ class VaultSubmission {
     if (name is! String || fields is! List) return null;
     return VaultSubmission(name, '${j['description'] ?? ''}', [
       for (final Object? f in fields)
-        if (f is Map) ('${f['name']}', '${f['value'] ?? ''}', f['secret'] != false),
+        if (f is Map)
+          ('${f['name']}', '${f['value'] ?? ''}', f['secret'] != false),
     ]);
   }
 }
@@ -140,7 +141,15 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
   double get overflow => _overflow;
   double _overflow = 0;
 
-  void reportOverflow(double px) => _overflow = px;
+  /// The fraction of the normal size the current view is drawn at so that it fits (1: full
+  /// size; it shrinks down to about 0.6 before anything is cut).
+  double get fit => _fit;
+  double _fit = 1;
+
+  void reportOverflow(double px, {double fit = 1}) {
+    _overflow = px;
+    _fit = fit;
+  }
 
   Stream<String> get userEvents => _events.stream;
 
@@ -173,14 +182,18 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     Duration timeout = const Duration(seconds: 4),
   }) async {
     List<DisplayNode> pages() => [
-      ...?current?.root.walk().where((n) => n.type == 'html' || n.type == 'graph'),
+      ...?current?.root.walk().where(
+        (n) => n.type == 'html' || n.type == 'graph',
+      ),
     ];
     if (pages().isEmpty) return '';
     bool ready(DisplayNode n) {
       final HtmlStatus? st = _htmlStatus[n.id];
       if (n.type == 'graph') {
         // Laid out (it reports its step), or failed.
-        return st != null && st.loaded && (st.state != null || st.errors.isNotEmpty);
+        return st != null &&
+            st.loaded &&
+            (st.state != null || st.errors.isNotEmpty);
       }
       return st != null && st.html == n.props['html'] && st.loaded;
     }
@@ -191,7 +204,9 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     }
     // Scripts that run after load (timers, module imports) fail a little later.
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    return [for (final n in pages()) n.type == 'graph' ? _graphLine(n) : _htmlLine(n)].join('\n');
+    return [
+      for (final n in pages()) n.type == 'graph' ? _graphLine(n) : _htmlLine(n),
+    ].join('\n');
   }
 
   /// A graph: its size, layout and step, and how its page is doing.
@@ -204,7 +219,8 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
       final Object? d = st?.state == null ? null : jsonDecode(st!.state!);
       if (d is Map) state = d;
     } catch (_) {}
-    final int step = ((numOf(state?['step']) ?? numOf(g['step']) ?? 1).toInt()).clamp(1, frames.length);
+    final int step = ((numOf(state?['step']) ?? numOf(g['step']) ?? 1).toInt())
+        .clamp(1, frames.length);
     final Map<String, dynamic> f = frames[step - 1];
     final String layout = '${g['layout'] ?? 'layered'}';
     final parts = <String>[
@@ -478,7 +494,9 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     final Map<String, dynamic> node = {...args, 'type': 'graph'}
       ..remove('title')
       ..remove('subtitle');
-    if (!node.containsKey('nodes') && !node.containsKey('steps') && !node.containsKey('frames')) {
+    if (!node.containsKey('nodes') &&
+        !node.containsKey('steps') &&
+        !node.containsKey('frames')) {
       _dropPartial();
       return 'error: graph needs nodes (and edges), or steps with nodes';
     }
@@ -495,6 +513,7 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     _dropPartial();
     _replace(null);
     _overflow = 0;
+    _fit = 1;
     _notify();
   }
 
@@ -529,7 +548,9 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
     }
 
     // A credential form stays as vault_request made it (so its values keep going to the vault).
-    if (str(node.props['vault']) != null && (args['set'] ?? args['props'] ?? args['values'] ?? args['append']) != null) {
+    if (str(node.props['vault']) != null &&
+        (args['set'] ?? args['props'] ?? args['values'] ?? args['append']) !=
+            null) {
       return 'error: "$id" is a credential form; it cannot be changed (call vault_request again)';
     }
 
@@ -581,6 +602,8 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
           'buttons',
           'table',
           'form',
+          'steps',
+          'checklist',
         }.contains(node.type)) {
           return 'error: cannot append to a ${node.type}';
         }
@@ -613,7 +636,9 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
       for (final DisplayNode n in node.walk())
         if (n.type == 'graph') ...graphWarnings(n.id, n.props),
     ];
-    final String warn = warnings.isEmpty ? '' : ' warnings: ${warnings.join('; ')}.';
+    final String warn = warnings.isEmpty
+        ? ''
+        : ' warnings: ${warnings.join('; ')}.';
     return 'ok: updated $id: ${changes.join('; ')}$ords$warn';
   }
 
@@ -797,8 +822,13 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
         return;
       case DisplayActions.node:
         final String id = cellText(context['node']);
-        final List<Map<String, dynamic>> frames = graphFrames(graphOf(node.props));
-        final int step = (numOf(context['step'])?.toInt() ?? 1).clamp(1, frames.length);
+        final List<Map<String, dynamic>> frames = graphFrames(
+          graphOf(node.props),
+        );
+        final int step = (numOf(context['step'])?.toInt() ?? 1).clamp(
+          1,
+          frames.length,
+        );
         final Map? tapped = listOf(frames[step - 1]['nodes'])
             .whereType<Map>()
             .where((m) => '${m['id']}' == id)
@@ -894,7 +924,12 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
       if (_overflow > 0) {
         buf.writeln(
           '  OVERFLOW: ~${_overflow.round()} px at the bottom are cut off (the display '
-          'never scrolls). Show less.',
+          'never scrolls), even shrunk to ${(_fit * 100).round()}%. Show less.',
+        );
+      } else if (_fit < 0.97) {
+        buf.writeln(
+          '  shrunk to ${(_fit * 100).round()}% to fit (the display never scrolls); '
+          'less content shows bigger',
         );
       }
       for (final DisplayNode n in e.root.children) {
@@ -949,6 +984,49 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
             .map((r) => '[${r.ordinal}] ${quote(r.label, 40)}')
             .join(' ');
         buf.writeln('$pad${n.type} ${n.id}: $items');
+      case 'steps':
+        buf.writeln('${pad}steps ${n.id}');
+        for (final Object? s in listOf(p['items']).take(30)) {
+          if (s is! Map) continue;
+          buf.writeln(
+            '$pad2${s['state'] ?? '-'} ${quote(cellText(s['title'] ?? s['text']))}'
+            '${s['time'] == null ? '' : ' (${s['time']})'}',
+          );
+        }
+      case 'checklist':
+        final String items = listOf(p['items'])
+            .whereType<Map>()
+            .map(
+              (c) =>
+                  '[${c['done'] == true ? 'x' : ' '}] ${quote(cellText(c['text']), 40)}',
+            )
+            .join(' ');
+        buf.writeln('${pad}checklist ${n.id}: $items');
+      case 'callout':
+        buf.writeln(
+          '${pad}callout ${n.id} ${p['tone']}'
+          '${p['title'] == null ? '' : ' ${quote(cellText(p['title']))}'} '
+          '${quote(cellText(p['text']))}',
+        );
+      case 'code':
+        final String code = cellText(p['text']);
+        buf.writeln(
+          '${pad}code ${n.id}${p['lang'] == null ? '' : ' ${p['lang']}'}: '
+          '${'\n'.allMatches(code).length + 1} lines ${quote(code, 50)}',
+        );
+      case 'chart':
+        final List<dynamic> series = listOf(p['series']);
+        buf.writeln(
+          '${pad}chart ${n.id} ${p['kind']}: ${listOf(p['labels']).length} labels, '
+          '${series.map((s) => '${s is Map && s['name'] != null ? '${s['name']} ' : ''}'
+              '${listOf(s is Map ? s['values'] : null).length} values').join(', ')}',
+        );
+      case 'metric':
+        buf.writeln(
+          '${pad}metric ${n.id}: ${p['label'] ?? ''}=${p['value'] ?? ''}'
+          '${p['delta'] == null ? '' : ' (${p['delta']})'}'
+          '${p['spark'] == null ? '' : ', sparkline of ${listOf(p['spark']).length}'}',
+        );
       case 'stats':
         final String items = listOf(p['items'])
             .whereType<Map>()

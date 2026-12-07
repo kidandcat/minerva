@@ -24,13 +24,17 @@ class DisplayToolSpec {
 }
 
 const String _nodeTypesDoc =
-    'Types: heading{text} | text{text; **bold** *italic*} | '
-    'cards{items:[{title,subtitle?,body?,image?,value?}], layout?:list|grid} | '
-    'table{columns, rows:[[..]]} | stats{items:[{label,value,delta?}]} | '
-    'kv{items:[[key,value]]} | chips{items:[str]} | buttons{items:[label]} | '
-    'progress{value 0-1, label?} | image{url, caption?} | video{url, loop?} | '
-    'divider | row|column|grid{children, cols?} | html{html, data?, height?} (see html) | '
-    'graph{nodes, edges, steps?, height?}: diagrams (see graph).';
+    'Types: heading{text} | text{text; **bold** *italic*; - list} | '
+    'cards{items:[{title,subtitle?,body?,image?,value?}],layout?:list|grid} | '
+    'table{columns,rows:[[..]]} | stats{items:[{label,value,delta?,spark?}]} | '
+    'metric{label,value,delta?,spark?:[n]} | kv{items:[[k,v]]} | chips|buttons{items:[str]} | '
+    'progress{value 0-1,label?} | '
+    'chart{kind?:bar|line,labels,values|series:[{name,values}],unit?} | '
+    'steps{items:[{title,text?,time?,state?:done|now|todo|error}]} | '
+    'checklist{items:[{text,done?}]} | callout{text,title?,tone?:info|ok|warn|error|quote,by?} | '
+    'code{text,lang?} | image{url,caption?} | video{url,loop?} | divider | '
+    'row|column|grid{children,cols?} | html{html,data?} | graph{nodes,edges,steps?}. '
+    'Never scrolls: excess shrinks/is cut.';
 
 final Map<String, dynamic> _nodeSchema = {
   'type': 'object',
@@ -52,7 +56,7 @@ final Map<String, dynamic> _nodeSchema = {
     'url': {'type': 'string'},
     'caption': {'type': 'string'},
     'label': {'type': 'string'},
-    'value': {'type': 'number'},
+    'value': {},
     'layout': {'type': 'string'},
     'cols': {'type': 'integer'},
     'loop': {'type': 'boolean'},
@@ -72,8 +76,8 @@ final List<DisplayToolSpec> displayToolSpecs = [
     name: 'show',
     description:
         'Replace the display with a new view. body: nodes {type, id? (for update), ...}. '
-        '$_nodeTypesDoc Cards, rows, chips and buttons get ordinals 1..N ("la segunda"); taps come '
-        'as "[display] ..." messages. urls: https or file://.',
+        '$_nodeTypesDoc Cards, rows, chips, buttons get ordinals 1..N ("la segunda"); taps come '
+        'as "[display] ..." messages. urls: https/file://.',
     inputSchema: {
       'type': 'object',
       'properties': {

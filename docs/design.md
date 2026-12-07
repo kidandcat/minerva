@@ -452,9 +452,50 @@ errors as `failed to load <url>` / `<tag> failed`, script errors with message, l
 `Script error.` gets a `crossorigin` hint), and CSP violations as `blocked by the page policy:
 <directive> <uri|inline> (line N)`.
 
-**The display never scrolls.** A view that does not fit is cut at the bottom (with a fade). The view
-measures how much is hidden after layout; `show` / `update` / `form` / `html` then return a warning
-with the hidden pixels, and `get_state` adds an `OVERFLOW` line, so the brain shows less.
+**The display never scrolls.** A view that does not fit first **shrinks to fit** (auto-fit,
+2026-12-07): `_ViewPageState` (`display_view.dart`) scales the whole page (`DisplayScale`, so text,
+paddings, badges and charts alike) by a factor `_fit` down to 62 %. It measures after each layout,
+steps a bit short of `view/content` (smaller text wraps less and grids take more columns, so height
+does not follow the scale), then bisects between the largest scale that fitted and the smallest that
+was cut (≤ 12 steps per content/width change; the column width cap stays at the unscaled size). A
+shorter view grows back to 100 %. Forms, html pages and views that fill the screen (graph) are not
+scaled. Only if 62 % still does not fit is the bottom cut (with a fade); `show` / `update` / `form` /
+`html` then return a warning with the hidden pixels and `get_state` says `OVERFLOW: ~N px ... even
+shrunk to 62%. Show less.`; when it fits shrunk, `get_state` says `shrunk to N% to fit`.
+
+**Catalog node types** (`catalog.dart`, `rich_widgets.dart`, normalized in `view_model.dart`
+`NodeParser.normalizeProps`, which must stay idempotent because `update set/append` re-run it). Reviewed
+2026-12-07 with a screenshot gallery (`test/display/gallery_test.dart`, `GALLERY_OUT=dir
+GALLERY_VIEWS=views.json`, desktop 1352×764 and phone 360×588). Added then:
+
+- `steps` (aliases timeline, stepper): `items: [{title, text?, time?, state?: done|now|todo|error}]`
+  (also `done: true`, and states like completed/current/failed/pending). Markers: green check, accent
+  ring with glow, faint ring, red ×; a step without state is a small dot (plain timeline). `append` adds
+  steps.
+- `checklist` (todo, tasks, checkboxes): `items: [{text, done?}]` or strings `"[x] …"`, `"[ ] …"`, `"✓ …"`.
+  Done items are struck through; two columns when > 6 items on a wide screen. `append` adds items.
+- `callout` (quote, blockquote, note, alert, tip, warning, info): `{text, title?, tone?: info|ok|warn|error|quote, by?}`;
+  without `tone` the alias picks it (warning → warn, quote → quote). Quote = gradient bar, big italic,
+  `— by`.
+- `code` (pre, codeblock, snippet): `{text, lang?}`; monospace (Menlo), light regex highlighting
+  (comments, strings, numbers, keywords; `//` after `:` is not a comment, so URLs stay plain), wraps.
+- `chart` (bar, line, plot, barchart, linechart...): `{kind?: bar|line|hbar, labels?, values | series:
+  [{name, values}], unit?, height?}`; `values` may be `[n]`, `"n, n"`, `[[label, n]]`, `[{label, value}]`
+  or `{label: n}`; up to 6 series. Painted with nice ticks, gridlines, zero line, negative bars in red,
+  value labels on single-series bars (≤ 24), thinned x labels, area under a single line, the last value
+  at the end of the line, legend for named series. A single series with long labels becomes horizontal
+  bars.
+- `metric` (kpi, sparkline): `{label, value, delta?, caption?, spark?: [n]}`: one big number with a
+  sparkline beside it (below on narrow screens). `stats` items accept `spark` too.
+
+Fixed in the same review (before → after): grid cards without image had the ordinal badge over the
+title (→ title below the badge); table columns all had the same flex, so short numbers wrapped and
+`**bold**` showed raw (→ natural widths measured with `TextPainter`, max-min fair shares, markdown in
+cells); chips and buttons with long text overflowed on the phone (→ `Flexible`, 2 lines, ellipsis); stats
+tiles had uneven heights, unbounded labels and blank empty values (→ equal-height rows, 2-line labels,
+faint `—`); `text` lines starting with `- `, `* `, `•`, `1.` are bullet/numbered lists with a hanging
+indent (`DisplayParagraphs`); empty items render nothing; kv shows `—` for an empty value; numbers with
+units (KB, °C, €...) right-align as numeric.
 
 `get_state` output is a compact indented tree, not raw JSON, e.g.:
 

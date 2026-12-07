@@ -190,7 +190,7 @@ void main() {
     });
   }
 
-  testWidgets('hidden while the display is shown elsewhere (orb/widget mode)', (tester) async {
+  testWidgets('hidden while the display is shown elsewhere (orb mode)', (tester) async {
     final a = await _pump(tester, showDisplay: false);
     expect(a.display.callTool('show', views['show']!), startsWith('ok'));
     await _settle(tester);

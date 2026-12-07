@@ -29,6 +29,12 @@ const Map<String, String> catalogNames = {
   'form': 'DForm',
   'html': 'DHtml',
   'graph': 'DGraph',
+  'steps': 'DSteps',
+  'checklist': 'DChecklist',
+  'callout': 'DCallout',
+  'code': 'DCode',
+  'chart': 'DChart',
+  'metric': 'DMetric',
 };
 
 const Set<String> layoutTypes = {'row', 'column', 'grid'};
@@ -67,6 +73,35 @@ const Map<String, String> _typeAliases = {
   'dag': 'graph',
   'flowchart': 'graph',
   'tree': 'graph',
+  'timeline': 'steps',
+  'step': 'steps',
+  'stepper': 'steps',
+  'todo': 'checklist',
+  'todos': 'checklist',
+  'tasks': 'checklist',
+  'checkboxes': 'checklist',
+  'quote': 'callout',
+  'blockquote': 'callout',
+  'note': 'callout',
+  'alert': 'callout',
+  'tip': 'callout',
+  'warning': 'callout',
+  'info': 'callout',
+  'pre': 'code',
+  'codeblock': 'code',
+  'code_block': 'code',
+  'snippet': 'code',
+  'bar': 'chart',
+  'bars': 'chart',
+  'barchart': 'chart',
+  'bar_chart': 'chart',
+  'line': 'chart',
+  'linechart': 'chart',
+  'line_chart': 'chart',
+  'plot': 'chart',
+  'kpi': 'metric',
+  'sparkline': 'metric',
+  'spark': 'metric',
 };
 
 const Map<String, String> _idPrefixes = {
@@ -177,6 +212,19 @@ String cellText(Object? v) {
         jsonEncode(v);
   }
   return jsonEncode(v);
+}
+
+/// The numbers of a list (or of a string of numbers separated by commas or spaces).
+List<double> numberList(Object? v) {
+  final List<Object?> raw = v is List
+      ? v
+      : v is String
+      ? v.split(RegExp(r'[\s,;]+'))
+      : const [];
+  return [
+    for (final Object? x in raw)
+      if (numOf(x) case final num n) n.toDouble(),
+  ].take(400).toList();
 }
 
 num? numOf(Object? v) {
@@ -372,6 +420,39 @@ class NodeParser {
         if (raw['fill'] == true) p['fill'] = true;
       case 'graph':
         p.addAll(normalizeGraph(raw));
+      case 'steps':
+        p['items'] = [
+          for (final Object? it in listOf(raw['items'] ?? raw['steps']))
+            ?_step(it),
+        ];
+      case 'checklist':
+        p['items'] = [
+          for (final Object? it in listOf(raw['items'] ?? raw['tasks']))
+            ?_check(it),
+        ];
+      case 'callout':
+        copyStr('text', ['content', 'body', 'quote', 'value', 'label']);
+        copyStr('title', ['heading']);
+        copyStr('by', ['author', 'source', 'cite']);
+        p['tone'] = _tone(
+          str(raw['tone'] ?? raw['kind'] ?? raw['variant']) ??
+              str(raw['type']) ??
+              '',
+        );
+      case 'code':
+        copyStr('text', ['code', 'content', 'source', 'value']);
+        copyStr('lang', ['language', 'label', 'title']);
+      case 'chart':
+        p.addAll(_chart(raw));
+      case 'metric':
+        copyStr('label', ['title', 'name']);
+        copyStr('value', []);
+        copyStr('delta', ['change']);
+        copyStr('caption', ['text', 'subtitle', 'sub']);
+        final List<double> spark = numberList(
+          raw['spark'] ?? raw['trend'] ?? raw['history'] ?? raw['values'],
+        );
+        if (spark.length > 1) p['spark'] = spark;
       case 'form':
         copyStr('title', []);
         copyStr('intro', ['text']);
@@ -420,7 +501,168 @@ class NodeParser {
     if (label != null) s['label'] = label;
     if (value != null) s['value'] = value;
     if (delta != null) s['delta'] = delta;
+    final List<double> spark = numberList(
+      it['spark'] ?? it['trend'] ?? it['history'],
+    );
+    if (spark.length > 1) s['spark'] = spark;
     return s.isEmpty ? null : s;
+  }
+
+  static const Set<String> stepStates = {'done', 'now', 'todo', 'error'};
+
+  static Map<String, dynamic>? _step(Object? it) {
+    if (it is String) return it.trim().isEmpty ? null : {'title': it};
+    if (it is! Map) return null;
+    final s = <String, dynamic>{};
+    final String? title = str(it['title'] ?? it['label'] ?? it['name']);
+    final String? text = str(
+      it['text'] ?? it['body'] ?? it['description'] ?? it['subtitle'],
+    );
+    final String? time = str(it['time'] ?? it['date'] ?? it['when']);
+    if (title != null) s['title'] = title;
+    if (text != null) s['text'] = text;
+    if (time != null) s['time'] = time;
+    final String state = (str(it['state'] ?? it['status']) ?? '').toLowerCase();
+    final String? st = switch (state) {
+      'done' ||
+      'ok' ||
+      'complete' ||
+      'completed' ||
+      'finished' ||
+      'true' => 'done',
+      'now' ||
+      'current' ||
+      'active' ||
+      'doing' ||
+      'running' ||
+      'in progress' => 'now',
+      'todo' || 'pending' || 'next' || 'waiting' || 'false' => 'todo',
+      'error' || 'failed' || 'fail' || 'blocked' => 'error',
+      _ => it['done'] == true ? 'done' : null,
+    };
+    if (st != null) s['state'] = st;
+    return s.isEmpty ? null : s;
+  }
+
+  static final RegExp _checkMark = RegExp(r'^\s*(\[[ xX✓]?\]|[✓✔☑☐✗])\s*');
+
+  static Map<String, dynamic>? _check(Object? it) {
+    if (it is String) {
+      final RegExpMatch? m = _checkMark.firstMatch(it);
+      final String text = m == null ? it : it.substring(m.end);
+      if (text.trim().isEmpty) return null;
+      final String mark = m?.group(1) ?? '';
+      final bool done = RegExp(r'[xX✓✔☑]').hasMatch(mark);
+      return {'text': text, if (done) 'done': true};
+    }
+    if (it is! Map) return null;
+    final String? text = str(
+      it['text'] ?? it['label'] ?? it['title'] ?? it['name'],
+    );
+    if (text == null) return null;
+    final Object? d =
+        it['done'] ?? it['checked'] ?? it['state'] ?? it['status'];
+    final bool done =
+        d == true ||
+        (d is String &&
+            const {
+              'done',
+              'true',
+              'ok',
+              'x',
+              'completed',
+            }.contains(d.toLowerCase()));
+    return {'text': text, if (done) 'done': true};
+  }
+
+  static String _tone(String raw) => switch (raw.toLowerCase()) {
+    'quote' || 'blockquote' || 'cite' => 'quote',
+    'warn' || 'warning' || 'alert' || 'caution' => 'warn',
+    'error' || 'danger' || 'bad' || 'fail' => 'error',
+    'ok' || 'success' || 'tip' || 'good' || 'done' => 'ok',
+    _ => 'info',
+  };
+
+  static Map<String, dynamic> _chart(Map raw) {
+    final String kind = switch ((str(
+              raw['kind'] ?? raw['chart'] ?? raw['style'],
+            ) ??
+            str(raw['type']) ??
+            '')
+        .toLowerCase()) {
+      'line' ||
+      'lines' ||
+      'linechart' ||
+      'line_chart' ||
+      'area' ||
+      'trend' ||
+      'plot' => 'line',
+      'hbar' || 'horizontal' || 'barh' || 'rank' => 'hbar',
+      _ => 'bar',
+    };
+    List<String> labels = [
+      for (final Object? l in listOf(
+        raw['labels'] ?? raw['x'] ?? raw['categories'],
+      ))
+        cellText(l),
+    ];
+    final series = <Map<String, dynamic>>[];
+    for (final Object? s in listOf(raw['series'] ?? raw['datasets'])) {
+      if (s is Map) {
+        final List<double> values = numberList(
+          s['values'] ?? s['data'] ?? s['y'],
+        );
+        if (values.isEmpty) continue;
+        series.add({
+          if (str(s['name'] ?? s['label']) case final String name) 'name': name,
+          'values': values,
+        });
+      } else if (s is List) {
+        final List<double> values = numberList(s);
+        if (values.isNotEmpty) series.add({'values': values});
+      }
+    }
+    if (series.isEmpty) {
+      // values: [n], "n, n", [[label, n]], [{label, value}] or {label: n}.
+      final Object? v =
+          raw['values'] ?? raw['data'] ?? raw['y'] ?? raw['items'];
+      final values = <double>[];
+      final named = <String>[];
+      if (v is String) {
+        values.addAll(numberList(v));
+      } else if (v is Map) {
+        for (final MapEntry e in v.entries) {
+          final num? n = numOf(e.value);
+          if (n == null) continue;
+          named.add(e.key.toString());
+          values.add(n.toDouble());
+        }
+      } else {
+        for (final Object? x in listOf(v)) {
+          if (x is List && x.length > 1 && numOf(x[1]) != null) {
+            named.add(cellText(x[0]));
+            values.add(numOf(x[1])!.toDouble());
+          } else if (x is Map && numOf(x['value'] ?? x['y']) != null) {
+            named.add(cellText(x['label'] ?? x['name'] ?? x['x']));
+            values.add(numOf(x['value'] ?? x['y'])!.toDouble());
+          } else if (numOf(x) != null) {
+            values.add(numOf(x)!.toDouble());
+          }
+        }
+      }
+      if (labels.isEmpty && named.length == values.length) labels = named;
+      if (values.isNotEmpty) series.add({'values': values.take(400).toList()});
+    }
+    final c = <String, dynamic>{
+      'kind': kind,
+      'labels': labels,
+      'series': series.take(6).toList(),
+    };
+    final String? unit = str(raw['unit'] ?? raw['suffix']);
+    if (unit != null) c['unit'] = unit;
+    final num? h = numOf(raw['height']);
+    if (h != null) c['height'] = h.toDouble();
+    return c;
   }
 
   static String? _label(Object? it) {
@@ -603,7 +845,10 @@ bool markGrow(DisplayNode root) {
   final top = <String>[];
   for (final DisplayNode c in root.children) {
     if (c.type == 'row') {
-      final List<String> inside = [for (final g in c.children) if (grows(g)) g.id];
+      final List<String> inside = [
+        for (final g in c.children)
+          if (grows(g)) g.id,
+      ];
       if (inside.isEmpty) {
         c.props.remove('grow');
       } else {

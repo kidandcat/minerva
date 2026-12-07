@@ -59,6 +59,14 @@ void main() {
         ),
       );
     await icons.load();
+    // Code blocks ask for Menlo (a .ttc the test engine cannot load): the Mac's SF Mono instead.
+    final mono = File('/System/Library/Fonts/SFNSMono.ttf');
+    if (mono.existsSync()) {
+      await (FontLoader('Menlo')..addFont(
+            Future.value(ByteData.sublistView(mono.readAsBytesSync())),
+          ))
+          .load();
+    }
   });
 
   testWidgets('gallery', (tester) async {

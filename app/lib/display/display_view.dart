@@ -154,23 +154,90 @@ class _ViewPage extends StatefulWidget {
 
 class _ViewPageState extends State<_ViewPage> {
   final ScrollController _clip = ScrollController();
+  final GlobalKey _content = GlobalKey();
   bool _overflowing = false;
+
+  /// The page is drawn at this fraction of the display's scale, so that it fits: the display
+  /// never scrolls, so a view a bit too tall shrinks (text, gaps, images, all alike) down to
+  /// [_minFit] before anything is cut. It grows back when the content gets shorter.
+  double _fit = 1;
+  static const double _minFit = 0.62;
+
+  /// Adjustments of [_fit] since the content or the width last changed (capped, so it settles),
+  /// and the largest scale seen to fit (0: none yet) and the smallest seen to overflow (2:
+  /// none yet), between which it bisects.
+  int _fits = 0;
+  double _fitOk = 0;
+  double _fitBad = 2;
+  double _width = 0;
+
+  void _refit() {
+    _fits = 0;
+    _fitOk = 0;
+    _fitBad = 2;
+  }
 
   DisplayViewEntry get entry => widget.entry;
   DisplayController get controller => widget.controller;
 
+  @override
+  void didUpdateWidget(_ViewPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The controller changed something: the content may have, so fit it again.
+    _refit();
+  }
+
   void _measure() {
     if (!mounted) return;
+    final bool current = controller.current?.seq == entry.seq;
     // A page of the screen's height (a form, a custom page, a graph) never overflows.
     if (!_clip.hasClients) {
-      if (controller.current?.seq == entry.seq) controller.reportOverflow(0);
+      if (current) controller.reportOverflow(0);
       if (_overflowing) setState(() => _overflowing = false);
       return;
     }
-    if (!_clip.position.hasContentDimensions) return;
-    final double px = _clip.position.maxScrollExtent;
+    final ScrollPosition pos = _clip.position;
+    if (!pos.hasContentDimensions) return;
+    final double view = pos.viewportDimension;
+    final double px = pos.maxScrollExtent;
+    final RenderObject? box = _content.currentContext?.findRenderObject();
+    final double content = px > 0
+        ? view + px
+        : box is RenderBox && box.hasSize
+        ? box.size.height
+        : view;
+    // Smaller text wraps less (and grids take more columns), so the height does not follow
+    // the scale: step a bit short of the ratio, then bisect between what fits and what not.
+    final bool over = px > 0.5;
+    if (over) {
+      _fitBad = math.min(_fitBad, _fit);
+    } else {
+      _fitOk = math.max(_fitOk, _fit);
+    }
+    double next = _fit;
+    if (over && _fit > _minFit) {
+      next = _fitOk > 0
+          ? (_fitOk + _fit) / 2
+          : _fit * math.pow(view / content, 0.85) * 0.98;
+    } else if (!over && _fit < 1 && content < view * 0.97) {
+      next = _fitBad <= 1
+          ? (_fit + _fitBad) / 2
+          : _fit * math.pow(view * 0.97 / content, 0.85);
+    }
+    if (_fitOk > 0 && _fitBad - _fitOk < 0.015) next = _fitOk;
+    next = next.clamp(_minFit, 1.0);
+    if ((next - _fit).abs() > 0.004 && _fits < 12) {
+      _fits++;
+      setState(() => _fit = next);
+      return;
+    }
+    // Out of steps while cut: settle on the largest scale that fitted.
+    if (over && _fitOk > 0 && _fitOk < _fit) {
+      setState(() => _fit = _fitOk);
+      return;
+    }
     // The outgoing page of a transition is still laid out; only the current one reports.
-    if (controller.current?.seq == entry.seq) controller.reportOverflow(px);
+    if (current) controller.reportOverflow(px, fit: _fit);
     if ((px > 0) != _overflowing) setState(() => _overflowing = px > 0);
   }
 
@@ -190,81 +257,104 @@ class _ViewPageState extends State<_ViewPage> {
     );
     if (entry.kind == 'video' || entry.edgeToEdge) return surface;
 
-    final double s = DisplayScale.of(context);
+    final double base = DisplayScale.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final double hPad = (constraints.maxWidth * 0.045).clamp(
-          28 * s,
-          120 * s,
-        );
-        // Keep the header clear of whatever sits in the top-right corner (the orb): the title
-        // wraps before it, and the body starts below it.
-        final double rightGap =
-            hPad +
-            math.max(0, (constraints.maxWidth - 2 * hPad - 1560 * s) / 2);
-        final Size reserve = widget.cornerReserve;
-        final Widget header = Padding(
-          padding: EdgeInsets.only(
-            right: math.max(0, reserve.width - rightGap),
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, reserve.height - 44 * s - 34 * s),
-            ),
-            child: _Header(entry: entry),
-          ),
-        );
-        // A form gets the page's height and scrolls its own fields, so its submit button is
-        // always visible; nothing is cut. A custom page fills it too, and so does a graph.
-        if (entry.kind == 'form' || entry.kind == 'html' || entry.fills) {
-          return Padding(
-            padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 32 * s),
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: 1560 * s),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header,
-                    SizedBox(height: 34 * s),
-                    Expanded(child: surface),
-                  ],
-                ),
-              ),
-            ),
-          );
+        if (constraints.maxWidth != _width) {
+          _width = constraints.maxWidth;
+          _refit();
+          WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
         }
-        final Widget page = SingleChildScrollView(
-          controller: _clip,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 48 * s),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: 1560 * s),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  header,
-                  SizedBox(height: 34 * s),
-                  surface,
-                ],
-              ),
-            ),
+        final bool fills =
+            entry.kind == 'form' || entry.kind == 'html' || entry.fills;
+        final double s = fills ? base : base * _fit;
+        return DisplayScale(
+          s: s,
+          child: DefaultTextStyle(
+            style: DisplayText(s).body,
+            child: _page(constraints, s, base, fills, surface),
           ),
-        );
-        if (!_overflowing) return page;
-        return ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (rect) => const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.white, Colors.white, Colors.transparent],
-            stops: [0, 0.9, 1],
-          ).createShader(rect),
-          child: page,
         );
       },
+    );
+  }
+
+  /// The page at scale [s]; [base] is the display's scale before fitting (the width the
+  /// content may take does not shrink with it, so a shrunk view uses the screen's width).
+  Widget _page(
+    BoxConstraints constraints,
+    double s,
+    double base,
+    bool fills,
+    Widget surface,
+  ) {
+    final double hPad = (constraints.maxWidth * 0.045).clamp(28 * s, 120 * s);
+    // Keep the header clear of whatever sits in the top-right corner (the orb): the title
+    // wraps before it, and the body starts below it.
+    final double rightGap =
+        hPad + math.max(0, (constraints.maxWidth - 2 * hPad - 1560 * base) / 2);
+    final Size reserve = widget.cornerReserve;
+    final Widget header = Padding(
+      padding: EdgeInsets.only(right: math.max(0, reserve.width - rightGap)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: math.max(0, reserve.height - 44 * s - 34 * s),
+        ),
+        child: _Header(entry: entry),
+      ),
+    );
+    // A form gets the page's height and scrolls its own fields, so its submit button is
+    // always visible; nothing is cut. A custom page fills it too, and so does a graph.
+    if (fills) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 32 * s),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 1560 * base),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                SizedBox(height: 34 * s),
+                Expanded(child: surface),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final Widget page = SingleChildScrollView(
+      controller: _clip,
+      physics: const NeverScrollableScrollPhysics(),
+      child: Padding(
+        key: _content,
+        padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 48 * s),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 1560 * base),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                SizedBox(height: 34 * s),
+                surface,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!_overflowing) return page;
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Colors.white, Colors.white, Colors.transparent],
+        stops: [0, 0.9, 1],
+      ).createShader(rect),
+      child: page,
     );
   }
 }

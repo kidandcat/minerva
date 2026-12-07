@@ -270,6 +270,74 @@ class RichDisplayText extends StatelessWidget {
   }
 }
 
+final RegExp _bullet = RegExp(r'^\s*([-*•–]|\d{1,3}[.)])\s+(.*)$');
+
+/// Text with inline emphasis whose list lines ("- ", "* ", "• ", "1. ") get a bullet or
+/// number with a hanging indent, so wrapped lines stay aligned.
+class DisplayParagraphs extends StatelessWidget {
+  const DisplayParagraphs(this.text, {super.key, required this.style});
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<String> lines = text.split('\n');
+    if (!lines.any(_bullet.hasMatch)) {
+      return RichDisplayText(text, style: style);
+    }
+    final double fs = style.fontSize ?? 22;
+    final List<Widget> blocks = [];
+    final List<String> plain = [];
+    void flush() {
+      if (plain.isEmpty) return;
+      final String para = plain.join('\n').trim();
+      if (para.isNotEmpty) blocks.add(RichDisplayText(para, style: style));
+      plain.clear();
+    }
+
+    for (final String line in lines) {
+      final RegExpMatch? m = _bullet.firstMatch(line);
+      if (m == null) {
+        plain.add(line);
+        continue;
+      }
+      flush();
+      final String mark = m.group(1)!;
+      final bool numbered = RegExp(r'\d').hasMatch(mark);
+      blocks.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: fs * (numbered ? 1.7 : 1.2),
+              child: Text(
+                numbered ? mark : '•',
+                style: style.copyWith(
+                  color: DisplayColors.accent,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            Expanded(child: RichDisplayText(m.group(2)!, style: style)),
+          ],
+        ),
+      );
+    }
+    flush();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < blocks.length; i++) ...[
+          if (i > 0) SizedBox(height: fs * 0.3),
+          blocks[i],
+        ],
+      ],
+    );
+  }
+}
+
 /// Command sent by the model to the current video.
 @immutable
 class VideoCommand {

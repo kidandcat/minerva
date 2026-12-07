@@ -15,6 +15,7 @@ import 'package:json_schema_builder/json_schema_builder.dart';
 import 'form_widgets.dart';
 import 'graph_widgets.dart';
 import 'html_widgets.dart';
+import 'rich_widgets.dart';
 import 'theme.dart';
 import 'video_widgets.dart';
 import 'view_model.dart';
@@ -76,6 +77,24 @@ final Catalog displayCatalog = Catalog([
     'ord',
   ], _table),
   _item('stats', 'Stat tiles.', ['items'], _stats),
+  _item('steps', 'Timeline of steps.', ['items'], _steps),
+  _item('checklist', 'Checklist.', ['items'], _checklist),
+  _item('callout', 'Note or quote.', ['text', 'title', 'tone', 'by'], _callout),
+  _item('code', 'Code block.', ['text', 'lang'], _code),
+  _item('chart', 'Bar or line chart.', [
+    'kind',
+    'labels',
+    'series',
+    'unit',
+    'height',
+  ], _chart),
+  _item('metric', 'Key metric.', [
+    'label',
+    'value',
+    'delta',
+    'caption',
+    'spark',
+  ], _metric),
   _item('kv', 'Key-value list.', ['items'], _keyValue),
   _item('chips', 'Selectable chips.', ['items', 'ord'], _chips),
   _item('buttons', 'Action buttons.', ['items', 'ord'], _buttons),
@@ -179,7 +198,7 @@ Widget _text(CatalogItemContext ctx, _Json data) {
   return ConstrainedBox(
     // Keep long paragraphs at a readable line length.
     constraints: BoxConstraints(maxWidth: 1100 * t.s),
-    child: RichDisplayText(_s(data['text']), style: t.body),
+    child: DisplayParagraphs(_s(data['text']), style: t.body),
   );
 }
 
@@ -191,6 +210,7 @@ Widget _cards(CatalogItemContext ctx, _Json data) {
     for (final Object? it in _list(data['items']))
       if (it is Map) it.cast<String, Object?>(),
   ];
+  if (items.isEmpty) return const SizedBox.shrink();
   final int ord = _ord(data);
   final String? layout = data['layout'] as String?;
   final bool grid =
@@ -375,7 +395,16 @@ class _CardTile extends StatelessWidget {
                           child: displayImage(image),
                         ),
                 ),
-              Padding(padding: EdgeInsets.all(20 * s), child: texts),
+              Padding(
+                // Without an image the badge sits above the title, not on it.
+                padding: EdgeInsets.fromLTRB(
+                  20 * s,
+                  (image == null && number != null ? 60 : 20) * s,
+                  20 * s,
+                  20 * s,
+                ),
+                child: texts,
+              ),
             ],
           );
           content = Stack(
@@ -385,12 +414,6 @@ class _CardTile extends StatelessWidget {
                 Positioned(left: 14 * s, top: 14 * s, child: badge),
             ],
           );
-          if (image == null && number != null) {
-            content = Padding(
-              padding: EdgeInsets.only(top: 34 * s),
-              child: content,
-            );
-          }
         } else {
           content = Padding(
             padding: narrow
@@ -431,7 +454,9 @@ class _CardTile extends StatelessWidget {
 // Table.
 
 final RegExp _numeric = RegExp(
-  r'^[-+−]?[\d.,\s]+\s?(%|€|\$|£|k|K|M|h|min|ms|s)?$',
+  r'^[-+−±~≈]?\s?[€$£¥]?\s?[\d.,\s]*\d[\d.,\s]*\s?'
+  r'(%|‰|€|\$|£|¥|x|×|k|K|M|B|bn|h|min|ms|s|d|m|km|cm|mm|kg|g|l|L|ml|W|kW|kWh|°|°C|°F|'
+  r'B|KB|MB|GB|TB|kB|Mbps|Gbps|fps|pts?|ud|uds)?$',
 );
 
 Widget _table(CatalogItemContext ctx, _Json data) {
@@ -470,14 +495,6 @@ class _TableView extends StatelessWidget {
       if (r.length > nCols) nCols = r.length;
     }
     if (nCols == 0) return const SizedBox.shrink();
-    // Flex per column from content length, so long text gets more room.
-    final List<int> flex = List.generate(nCols, (j) {
-      var len = j < columns.length ? columns[j].length : 0;
-      for (final r in rows) {
-        if (j < r.length && r[j].length > len) len = r[j].length;
-      }
-      return len.clamp(4, 36);
-    });
     final List<bool> numericCol = List.generate(nCols, (j) {
       final cells = [
         for (final r in rows)
@@ -494,10 +511,68 @@ class _TableView extends StatelessWidget {
         if (nCols > 2 && constraints.maxWidth < nCols * 150 * s) {
           return _stacked(t, nCols, numericCol);
         }
+        final double room =
+            constraints.maxWidth - hPad.horizontal - (ord > 0 ? badgeW : 0);
+        final List<double> widths = _widths(t, nCols, room);
+        final List<int> flex = [
+          for (final w in widths) math.max(1, (w * 10).round()),
+        ];
         return _columns(t, nCols, flex, numericCol, badgeW, hPad);
       },
     );
   }
+
+  /// Column widths for [room]: each column's natural width (its widest cell on one line);
+  /// when they do not all fit, the narrow ones keep theirs and the wide ones share the rest
+  /// evenly (wrapping), so short codes and numbers never wrap next to a long description.
+  List<double> _widths(DisplayText t, int nCols, double room) {
+    final double s = t.s;
+    final double gap = 18 * s;
+    double measure(String text, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: _plain(text), style: style),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final double w = painter.width;
+      painter.dispose();
+      return w;
+    }
+
+    final List<double> natural = List.generate(nCols, (j) {
+      double w = j < columns.length
+          ? measure(columns[j].toUpperCase(), t.label)
+          : 0;
+      for (final r in rows.take(60)) {
+        if (j < r.length) w = math.max(w, measure(r[j], t.cell));
+      }
+      return math.max(w, 24 * s) + gap;
+    });
+    final double total = natural.fold(0, (a, b) => a + b);
+    if (total <= room || room <= 0) return natural;
+    // Max-min fair shares: the narrowest columns first take what they need.
+    final List<double> widths = List.filled(nCols, 0);
+    final List<int> order = List.generate(nCols, (j) => j)
+      ..sort((a, b) => natural[a].compareTo(natural[b]));
+    double left = room;
+    for (var k = 0; k < nCols; k++) {
+      final int j = order[k];
+      final double share = left / (nCols - k);
+      if (natural[j] <= share) {
+        widths[j] = natural[j];
+        left -= natural[j];
+      } else {
+        for (var m = k; m < nCols; m++) {
+          widths[order[m]] = share;
+        }
+        break;
+      }
+    }
+    return widths;
+  }
+
+  static String _plain(String text) =>
+      text.replaceAll('**', '').replaceAll('`', '');
 
   /// Each row as a block: the first cell as its title (with a numeric last column beside it)
   /// and the other cells as "COLUMN  value" lines.
@@ -609,7 +684,7 @@ class _TableView extends StatelessWidget {
             flex: flex[j],
             child: Padding(
               padding: EdgeInsets.only(right: 18 * s),
-              child: Text(
+              child: RichDisplayText(
                 j < values.length ? values[j] : '',
                 style: style,
                 textAlign: numericCol[j] ? TextAlign.right : TextAlign.left,
@@ -683,11 +758,15 @@ Widget _stats(CatalogItemContext ctx, _Json data) {
     for (final it in _list(data['items']))
       if (it is Map) it.cast<String, Object?>(),
   ];
+  if (items.isEmpty) return const SizedBox.shrink();
   return Builder(
     builder: (context) {
       final t = DisplayText.of(context);
       final double s = t.s;
       final bool anyDelta = items.any((it) => it['delta'] != null);
+      final bool anySpark = items.any(
+        (it) => numberList(it['spark']).length > 1,
+      );
       return LayoutBuilder(
         builder: (context, c) {
           // Narrow screens (the phone) take smaller tiles, two per row.
@@ -695,42 +774,78 @@ Widget _stats(CatalogItemContext ctx, _Json data) {
           final double gap = (narrow ? 14 : 22) * s;
           final double minTile = (narrow ? 130 : 250) * s;
           final int fit = ((c.maxWidth + gap) / (minTile + gap)).floor();
-          final int cols = fit.clamp(1, items.isEmpty ? 1 : items.length);
+          final int cols = fit.clamp(1, items.length);
           final double w = (c.maxWidth - gap * (cols - 1)) / cols;
-          return Wrap(
-            spacing: gap,
-            runSpacing: gap,
-            children: [
-              for (final it in items)
-                Container(
-                  width: w,
-                  padding: EdgeInsets.all((narrow ? 18 : 26) * s),
-                  decoration: panelDecoration(s),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_s(it['label']).toUpperCase(), style: t.label),
-                      SizedBox(height: 12 * s),
-                      // Fixed height so long values that scale down do not
-                      // make tiles of the same row uneven.
-                      SizedBox(
-                        height: t.statValue.fontSize! * 1.15,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(_s(it['value']), style: t.statValue),
-                        ),
+          Widget tile(_Json it) {
+            final String value = _s(it['value']).trim();
+            final List<double> spark = numberList(it['spark']);
+            return Container(
+              width: w,
+              padding: EdgeInsets.all((narrow ? 18 : 26) * s),
+              decoration: panelDecoration(s),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _s(it['label']).toUpperCase(),
+                    style: t.label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  SizedBox(height: 12 * s),
+                  // Fixed height so long values that scale down do not
+                  // make tiles of the same row uneven.
+                  SizedBox(
+                    height: t.statValue.fontSize! * 1.15,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        value.isEmpty ? '—' : value,
+                        style: value.isEmpty
+                            ? t.statValue.copyWith(
+                                color: DisplayColors.textFaint,
+                              )
+                            : t.statValue,
                       ),
-                      if (it['delta'] != null) ...[
-                        SizedBox(height: 8 * s),
-                        _Delta(_s(it['delta'])),
-                      ] else if (anyDelta) ...[
-                        SizedBox(height: 8 * s),
-                        Opacity(opacity: 0, child: _Delta('+0')),
-                      ],
+                    ),
+                  ),
+                  if (it['delta'] != null) ...[
+                    SizedBox(height: 8 * s),
+                    DisplayDelta(_s(it['delta'])),
+                  ] else if (anyDelta) ...[
+                    SizedBox(height: 8 * s),
+                    Opacity(opacity: 0, child: DisplayDelta('+0')),
+                  ],
+                  if (spark.length > 1) ...[
+                    SizedBox(height: 14 * s),
+                    Sparkline(spark, height: 44 * s, delta: _s(it['delta'])),
+                  ] else if (anySpark)
+                    SizedBox(height: 58 * s),
+                ],
+              ),
+            );
+          }
+
+          // Row by row, every tile as tall as the tallest of its row.
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < items.length; i += cols) ...[
+                if (i > 0) SizedBox(height: gap),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (
+                        var j = i;
+                        j < math.min(i + cols, items.length);
+                        j++
+                      ) ...[if (j > i) SizedBox(width: gap), tile(items[j])],
                     ],
                   ),
                 ),
+              ],
             ],
           );
         },
@@ -739,44 +854,60 @@ Widget _stats(CatalogItemContext ctx, _Json data) {
   );
 }
 
-class _Delta extends StatelessWidget {
-  const _Delta(this.text);
+List<_Json> _maps(Object? v) => [
+  for (final it in _list(v))
+    if (it is Map) it.cast<String, Object?>(),
+];
 
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = DisplayText.of(context);
-    final String v = text.trim();
-    final bool down =
-        v.startsWith('-') || v.startsWith('−') || v.startsWith('▼');
-    final bool up = v.startsWith('+') || v.startsWith('▲');
-    final Color color = down
-        ? DisplayColors.negative
-        : up
-        ? DisplayColors.positive
-        : DisplayColors.textMuted;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (up || down)
-          Icon(
-            down ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
-            color: color,
-            size: 20 * t.s,
-          ),
-        SizedBox(width: 4 * t.s),
-        Text(
-          v.replaceFirst(RegExp(r'^[▲▼]\s*'), ''),
-          style: t.bodyMuted.copyWith(
-            color: color,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
-    );
-  }
+Widget _steps(CatalogItemContext ctx, _Json data) {
+  final List<_Json> items = _maps(data['items']);
+  if (items.isEmpty) return const SizedBox.shrink();
+  return DisplaySteps(items);
 }
+
+Widget _checklist(CatalogItemContext ctx, _Json data) {
+  final List<_Json> items = _maps(data['items']);
+  if (items.isEmpty) return const SizedBox.shrink();
+  return DisplayChecklist(items);
+}
+
+Widget _callout(CatalogItemContext ctx, _Json data) {
+  final String text = _s(data['text']);
+  final String? title = data['title'] as String?;
+  if (text.trim().isEmpty && title == null) return const SizedBox.shrink();
+  return DisplayCallout(
+    text: text,
+    title: title,
+    tone: data['tone'] as String? ?? 'info',
+    by: data['by'] as String?,
+  );
+}
+
+Widget _code(CatalogItemContext ctx, _Json data) {
+  final String text = _s(data['text']);
+  if (text.trim().isEmpty) return const SizedBox.shrink();
+  return DisplayCode(text, lang: data['lang'] as String?);
+}
+
+Widget _chart(CatalogItemContext ctx, _Json data) => DisplayChart(
+  kind: data['kind'] as String? ?? 'bar',
+  labels: [for (final l in _list(data['labels'])) _s(l)],
+  series: [
+    for (final it in _maps(data['series']))
+      if (numberList(it['values']) case final List<double> v when v.isNotEmpty)
+        (name: it['name'] as String?, values: v),
+  ],
+  unit: data['unit'] as String?,
+  height: (data['height'] as num?)?.toDouble(),
+);
+
+Widget _metric(CatalogItemContext ctx, _Json data) => DisplayMetric(
+  label: _s(data['label']),
+  value: _s(data['value']),
+  delta: data['delta'] as String?,
+  caption: data['caption'] as String?,
+  spark: numberList(data['spark']),
+);
 
 Widget _keyValue(CatalogItemContext ctx, _Json data) {
   final List<List<String>> items = [
@@ -784,6 +915,7 @@ Widget _keyValue(CatalogItemContext ctx, _Json data) {
       if (it is List && it.isNotEmpty)
         [_s(it[0]), it.length > 1 ? _s(it[1]) : ''],
   ];
+  if (items.isEmpty) return const SizedBox.shrink();
   return Builder(
     builder: (context) {
       final t = DisplayText.of(context);
@@ -820,7 +952,10 @@ Widget _keyValue(CatalogItemContext ctx, _Json data) {
                   ),
                   Padding(
                     padding: cellPad,
-                    child: RichDisplayText(kv[1], style: t.cell),
+                    child: RichDisplayText(
+                      kv[1].trim().isEmpty ? '—' : kv[1],
+                      style: t.cell,
+                    ),
                   ),
                 ],
               ),
@@ -832,8 +967,12 @@ Widget _keyValue(CatalogItemContext ctx, _Json data) {
 }
 
 Widget _chips(CatalogItemContext ctx, _Json data) {
-  final List<String> items = [for (final c in _list(data['items'])) _s(c)];
+  final List<String> items = [
+    for (final c in _list(data['items']))
+      if (_s(c).trim().isNotEmpty) _s(c),
+  ];
   final int ord = _ord(data);
+  if (items.isEmpty) return const SizedBox.shrink();
   return Builder(
     builder: (context) {
       final t = DisplayText.of(context);
@@ -872,7 +1011,14 @@ Widget _chips(CatalogItemContext ctx, _Json data) {
                       OrdinalBadge(ord + i, filled: hover),
                       SizedBox(width: 12 * s),
                     ],
-                    Text(items[i], style: t.body.copyWith(fontSize: 20 * s)),
+                    Flexible(
+                      child: Text(
+                        items[i],
+                        style: t.body.copyWith(fontSize: 20 * s),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -884,8 +1030,12 @@ Widget _chips(CatalogItemContext ctx, _Json data) {
 }
 
 Widget _buttons(CatalogItemContext ctx, _Json data) {
-  final List<String> items = [for (final c in _list(data['items'])) _s(c)];
+  final List<String> items = [
+    for (final c in _list(data['items']))
+      if (_s(c).trim().isNotEmpty) _s(c),
+  ];
   final int ord = _ord(data);
+  if (items.isEmpty) return const SizedBox.shrink();
   return Builder(
     builder: (context) {
       final t = DisplayText.of(context);
@@ -933,12 +1083,17 @@ Widget _buttons(CatalogItemContext ctx, _Json data) {
                         ),
                         SizedBox(width: 12 * s),
                       ],
-                      Text(
-                        items[i],
-                        style: TextStyle(
-                          fontSize: 21 * s,
-                          fontWeight: FontWeight.w600,
-                          color: fg,
+                      Flexible(
+                        child: Text(
+                          items[i],
+                          style: TextStyle(
+                            fontFamily: DisplayText.family,
+                            fontSize: 21 * s,
+                            fontWeight: FontWeight.w600,
+                            color: fg,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],
