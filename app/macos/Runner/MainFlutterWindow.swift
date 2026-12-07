@@ -10,17 +10,16 @@ import webview_flutter_wkwebview
 
 /// Minerva's only window. While it is on screen it covers the whole main screen, fully
 /// transparent and click-through: Flutter draws on it what the user sees (the full view's
-/// panel, the orb, the widgets Minerva pops) and reports their rects, and only there does the
+/// panel, the orb) and reports their rects, and only there does the
 /// window take the mouse ([hitRects]); everywhere else clicks reach the apps below. States:
 ///   open     the full view, a panel at the left edge (the user moves and resizes it, and it goes
 ///            back to the left whenever it is full again); the Mac listens and speaks. An
 ///            ordinary window: the other apps come in front of it, and when the user goes to one
 ///            it becomes the orb (reason "away") until they come back to Minerva
 ///   hidden   ordered out; the app keeps running in the background without the Mac's mic
-///   overlay  just the orb on the right edge of the screen (and Minerva's widgets), over every app and on
-///            every Space, while a phone is connected (reason "phone"), while Minerva works in
-///            other apps of the Mac (reason "computer") or while the user is in another app (reason
-///            "away"). It never keeps the keyboard: the app the user (or Minerva) works in stays
+///   overlay  just the orb on the right edge of the screen, over every app and on every Space,
+///            while a phone is connected (reason "phone"), while Minerva works in other apps of
+///            the Mac (reason "computer") or while the user is in another app (reason "away"). It never keeps the keyboard: the app the user (or Minerva) works in stays
 ///            in front. It goes back to open or hidden afterwards.
 /// Minerva is muted while the Mac's output is muted or at volume 0 ([OutputVolume]); separately,
 /// [micMuted] lets the user mute only the microphone while Minerva keeps speaking.
@@ -406,8 +405,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   /// The user came back to Minerva (the Dock, the app switcher, Spotlight) while it is the orb
-  /// because they had gone to another app: the full view comes back. Not for a press on the orb or
-  /// a widget, which activates the app too (a tap on the orb brings the full view back from Dart).
+  /// because they had gone to another app: the full view comes back. Not for a press on the orb,
+  /// which activates the app too (a tap on the orb brings the full view back from Dart).
   private func appActivated() {
     guard userOpen, overlay, overlayReason == "away" else { return }
     if NSEvent.pressedMouseButtons != 0 {
@@ -478,7 +477,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       return
     }
     super.sendEvent(event)
-    // A click on the orb or a widget activates Minerva (once the event is handled): hand the
+    // A click on the orb activates Minerva (once the event is handled): hand the
     // keyboard back.
     if overlay && (event.type == .leftMouseUp || event.type == .rightMouseUp) {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in

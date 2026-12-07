@@ -1021,8 +1021,9 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
 - The audio engine runs only while the window is open, no phone is connected and `MINERVA_NO_MIC` is
   unset; otherwise it is shut down, so macOS shows no mic in use.
 - **Overlay**: a 132 pt round window with the orb, floating above other apps on every Space,
-  on the right edge of the screen, centred vertically, by default; the widgets Minerva pops over
-  other apps keep clear of it. A **click mutes or unmutes only the microphone** (`toggleMicMute`,
+  on the right edge of the screen, centred vertically, by default. Nothing else is drawn over the
+  other apps: there are no floating widgets (removed 2026-12-07 at Jairo's request); a view Minerva
+  shows while the window is the orb brings the full view back. A **click mutes or unmutes only the microphone** (`toggleMicMute`,
   the same as the space bar in the full view, §5; since 2026-12-04, at Jairo's request); a
   **double click opens the full view** (`DesktopWindow.show`, as the menu's "Open Minerva", whatever
   the overlay's reason; a single click waits `kDoubleTapTimeout` to tell them apart). A drag moves
@@ -1037,10 +1038,11 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
 - **Using the Mac**: with the window open, the computer-use worker's first action on the screen (`click`,
   `type_text`, `press_key`, `scroll`, `open`, `screen` of the whole display) turns the
   window into the orb, so it neither covers the app nor takes its keyboard; the Mac keeps listening
-  and speaking. It comes back when the brain shows something (`show`, `html`, `form`, `video`),
-  when the brain calls `minerva_window full` (the user asks for it), or when the user opens
+  and speaking. It comes back at full size when the brain shows something (`show`, `html`, `graph`, `form`,
+  `video`; already as the view starts streaming in, so it is seen building up), also while the
+  window is the orb because the user is in another app ("away"); when the brain calls `minerva_window full` (the user asks for it), or when the user opens
   it from the menu bar, Spotlight or Finder. A worker started (`start_worker`, not `computer_use`) brings Minerva back to its idle
-  screen: the view on screen and any widget over other apps are cleared (on the phone too while it is
+  screen: the view on screen is cleared (on the phone too while it is
   connected) and the window comes back from the orb. `screen` leaves Minerva's own windows out.
 - **Idle cursor**: in the full view, once the mouse has rested 3 s over the panel (no hover, drag or
   press), the cursor hides until it moves again. Dart times it (`IdleCursorHider`,
@@ -1050,8 +1052,8 @@ quit). One window, three states (`MainFlutterWindow.swift`, `lib/app/desktop_win
   cursor on a hit rect and no button down. macOS brings the cursor back at the next movement wherever
   it goes, so nothing has to restore it (a `SystemMouseCursors.none` cursor would stay blank if the
   mouse left through the click-through part of the window, where Flutter gets no event). It only
-  listens: clicks, drags and the other cursors (resize grip, links) are untouched; the orb, the
-  widgets over other apps and the phone are not affected.
+  listens: clicks, drags and the other cursors (resize grip, links) are untouched; the orb and the
+  phone are not affected.
 - The Flutter engine starts headless, before any window is shown. A second launch asks the running
   instance to show its window and exits. App Nap is disabled so routines and the relay keep their timers.
 

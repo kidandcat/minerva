@@ -356,8 +356,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   static const _windowTool = McpTool(
     'minerva_window',
-    'Minerva\'s window. It shrinks to the orb by itself while computer use acts on other apps (show '
-        'and html then pop up as widgets; form and video bring it back). orb: shrink now; full: bring it back.',
+    'Minerva\'s window. It shrinks to the orb by itself while computer use acts on other apps; any '
+        'view you show (show, html, graph, form, video) brings it back. orb: shrink now; full: bring it back.',
     {
       'type': 'object',
       'properties': {
@@ -386,12 +386,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     },
   );
 
-  /// Display tools that put something in front of the user: the window comes back for them,
-  /// but for [_widgetTools] while Minerva works in other apps.
+  /// Display tools that put something in front of the user: the window comes back to full size
+  /// for them, also while Minerva works in other apps.
   static const _showingTools = {'show', 'html', 'graph', 'form', 'video'};
-
-  /// Views that pop up as a widget over the other apps while the window is the orb.
-  static const _widgetTools = {'show', 'html', 'graph'};
 
   /// Minerva's own secrets, which the file and command tools don't touch.
   List<String> get _protectedFiles => [
@@ -431,31 +428,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// The window is the orb because the user went to another app.
   bool _away = false;
-
-  /// Views from this one on (by [DisplayViewEntry.seq]) pop up as a widget: the ones shown
-  /// since the window became the orb.
-  int _widgetFrom = 1 << 62;
-
-  /// The widget the user closed.
-  int? _widgetClosed;
-
-  /// Where the widget goes on the screen (the show and html tools' `at`).
-  String widgetAt = 'top-right';
-
-  static final _atPattern = RegExp(r'"at"\s*:\s*"([a-z-]+)"');
-
-  /// The view to show as a widget over the other apps, or null.
-  DisplayViewEntry? get widgetView {
-    final e = display.current;
-    if (!_usingMac || e == null || e.seq < _widgetFrom || e.seq == _widgetClosed) return null;
-    return e.kind == 'view' || e.kind == 'html' ? e : null;
-  }
-
-  /// The user closed the widget.
-  void closeWidget() {
-    _widgetClosed = display.current?.seq;
-    notifyListeners();
-  }
 
   @override
   void goHome() {
@@ -1937,13 +1909,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (onPhone) {
             phone!.partial(e.name, e.partialJson);
           } else {
-            if (_usingMac && _widgetTools.contains(e.name)) {
-              final at = _atPattern.firstMatch(e.partialJson)?.group(1);
-              if (at != null && at != widgetAt) {
-                widgetAt = at;
-                notifyListeners();
-              }
-            }
+            // A view on its way while the window is the orb: the full view comes back to show it
+            // as it streams in.
+            if (_usingMac && _showingTools.contains(e.name)) unawaited(_useMac(false));
             display.streamPartial(e.name, e.partialJson);
           }
         }
@@ -2235,11 +2203,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       await _useMac(orb);
       return ToolResult(orb ? 'ok: the window is the orb.' : 'ok: the window is back.');
     }
-    if (_showingTools.contains(name) && !(_usingMac && _widgetTools.contains(name))) await _useMac(false);
-    if (_usingMac && _widgetTools.contains(name)) {
-      widgetAt = args['at'] is String ? args['at'] as String : 'top-right';
-      notifyListeners();
-    }
+    if (_showingTools.contains(name)) await _useMac(false);
     if (onPhone) {
       final r = await _onPhoneTool(name, args);
       if (r != null) return r;
@@ -2252,9 +2216,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return ToolResult(text);
   }
 
-  /// The work went to a worker: Minerva goes back to its idle screen. The view on screen (and the
-  /// widget it was over other apps) is cleared, here and on the phone, and the full view comes
-  /// back, as with minerva_window full.
+  /// The work went to a worker: Minerva goes back to its idle screen. The view on screen is
+  /// cleared, here and on the phone, and the full view comes back, as with minerva_window full.
   Future<void> _toIdle() async {
     if (onPhone) await _onPhoneTool('clear', const {});
     display.callTool('clear', const {});
@@ -2286,10 +2249,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (on == _usingMac) return;
     if (on && (onPhone || !window.open)) return;
     _usingMac = on;
-    if (on) {
-      _widgetFrom = display.lastSeq + 1;
-      _widgetClosed = null;
-    }
     debugPrint('window: ${on ? 'orb while using the Mac' : 'back from using the Mac'}');
     if (onPhone) return;
     await window.setOverlay(on, reason: 'computer');
@@ -2298,16 +2257,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   /// The window became the orb because the user went to another app, or came back from it: while
-  /// it is, the views Minerva shows pop up as widgets over that app, as when Minerva works in
-  /// other apps.
+  /// it is, a view Minerva shows brings the full view back, as when Minerva works in other apps.
   void _syncAway() {
     final away = !onPhone && window.overlay && window.reason == 'away';
     if (away == _away) return;
     _away = away;
     if (away && !_usingMac) {
       _usingMac = true;
-      _widgetFrom = display.lastSeq + 1;
-      _widgetClosed = null;
       debugPrint('window: orb while the user is in another app');
     } else if (!away && !window.overlay) {
       _usingMac = false;

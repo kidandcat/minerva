@@ -100,7 +100,7 @@ class MainView extends StatelessWidget {
   /// Size of the corner orb while something is on screen.
   final double compactOrb;
 
-  /// Draws the display (false while it is shown elsewhere, as a widget over other apps).
+  /// Draws the display (false while the full view has become the orb).
   final bool showDisplay;
 
   /// While this view has the keyboard, the space bar (unless the user is typing in a field),

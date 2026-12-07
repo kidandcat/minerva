@@ -110,6 +110,9 @@ void main() {
       expect(t.description, isNotEmpty);
       // Must be JSON-encodable for the model API.
       expect(() => jsonEncode(t.inputSchema), returnsNormally);
+      // No floating widgets: views always show in the full view, so there is no spot to pick.
+      expect((t.inputSchema['properties'] as Map?)?.containsKey('at') ?? false, isFalse, reason: t.name);
+      expect(t.description.toLowerCase(), isNot(contains('widget')), reason: t.name);
     }
   });
 

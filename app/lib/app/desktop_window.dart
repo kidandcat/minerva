@@ -14,7 +14,8 @@ import '../l10n/l10n.dart';
 /// screen, transparent and click-through: the full view is a [panel] on it (see OverlayShell).
 /// While a phone is connected, while Minerva works in other apps of the Mac, or while the user is
 /// in another app (the native side turns the full view into the orb when they go to one), it is
-/// the [overlay]: just the orb on the right edge of the screen, and the widgets Minerva pops.
+/// the [overlay]: just the orb on the right edge of the screen. A view Minerva shows brings the
+/// full view back (but while a phone is connected, which shows it).
 class DesktopWindow extends ChangeNotifier {
   static const _channel = MethodChannel('minerva/window');
 
@@ -46,7 +47,7 @@ class DesktopWindow extends ChangeNotifier {
   Offset? get orb => _orb;
 
   /// The full view's panel is on screen (false once it has become the orb), set by the shell.
-  /// The display is drawn in the panel only while it is; else in Minerva's widgets.
+  /// The display is drawn in the panel only while it is.
   final panelShown = ValueNotifier(true);
 
   /// The user asked for the window (menu bar, Spotlight, Finder) while it is the orb because

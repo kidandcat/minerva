@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
-import '../display/display.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import 'assistant.dart';
@@ -23,9 +22,8 @@ import 'settings.dart';
 ///     orb or the window is opened again;
 ///   - the orb on the right edge, centred vertically, while the window is the overlay (click:
 ///     mute or unmute only the mic, as the space bar in the full view; double click: the full view
-///     back, as the menu's "Open Minerva"; drag: move; right click: Minerva's menu);
-///   - the widget Minerva pops over the other apps while it works in them: the view it showed
-///     last, on its own dark panel.
+///     back, as the menu's "Open Minerva"; drag: move; right click: Minerva's menu). A view
+///     Minerva shows while it is the orb brings the full view back (assistant.dart).
 /// Going to the orb, the panel closes around its own orb and flies with it to the orb's place;
 /// coming back it does the reverse.
 /// Only those take clicks: their rects go to the native side, which lets the rest through.
@@ -65,10 +63,6 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
 
   /// The orb while the user drags it.
   Offset? _orb;
-
-  /// How far the user dragged the widget of [_widgetSeq].
-  Offset _widgetShift = Offset.zero;
-  int? _widgetSeq;
 
   List<Rect> _sentRects = const [];
 
@@ -148,39 +142,6 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
     return (c: Offset(area.right - 12 - size / 2, area.top + 12 + size / 2), r: 0.25 * size);
   }
 
-  /// Where the widget goes for the tools' `at`, clear of the [orb].
-  Rect _widgetRect(String at, Rect usable, Rect screen, Rect orb) {
-    final center = at == 'center';
-    final w = center
-        ? math.min(usable.width * 0.6, 1100.0)
-        : (usable.width * 0.32).clamp(440.0, 640.0).toDouble();
-    final h = center
-        ? math.min(usable.height * 0.72, 800.0)
-        : (usable.height * 0.5).clamp(360.0, 620.0).toDouble();
-    final left = usable.left + _margin, right = usable.right - _margin - w;
-    final top = usable.top + _margin, bottom = usable.bottom - _margin - h;
-    final middle = usable.center.dy - h / 2;
-    final origin = switch (at) {
-      'top-left' => Offset(left, top),
-      'bottom-right' => Offset(right, bottom),
-      'bottom-left' => Offset(left, bottom),
-      'left' => Offset(left, middle),
-      'right' => Offset(right, middle),
-      'center' => Offset(usable.center.dx - w / 2, middle),
-      _ => Offset(right, top),
-    };
-    // Where it would cover the orb, it moves aside to the orb's free side: by default (the orb on
-    // the right edge, in the middle) the right-hand widgets end just left of it.
-    var rect = origin & Size(w, h);
-    final clear = orb.inflate(12);
-    if (rect.overlaps(clear)) {
-      rect = orb.center.dx >= rect.center.dx
-          ? rect.translate(clear.left - rect.right, 0)
-          : rect.translate(clear.right - rect.left, 0);
-    }
-    return _fit(rect.shift(_widgetShift), screen);
-  }
-
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<Assistant?>(
         valueListenable: widget.assistant,
@@ -198,17 +159,10 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
     final panel = _panelRect(usable);
     final orb = _orbRect(usable, screen);
     final t = _morph.value;
-    final view = orbMode && !_window.panelShown.value ? a?.widgetView : null;
-    if (view?.seq != _widgetSeq) {
-      _widgetSeq = view?.seq;
-      _widgetShift = Offset.zero;
-    }
-    final widgetRect = view == null ? null : _widgetRect(a!.widgetAt, usable, screen, orb);
     // Nothing takes clicks halfway.
     _report([
       if (t == 0 && !orbMode && _window.open) panel,
       if (t == 1 && orbMode && a != null) orb,
-      ?widgetRect,
     ]);
     // The morph: the panel's clip closes from its rounded rect to a circle around its orb (shape),
     // then the panel flies so that orb lands on the overlay's orb (flight), and fades into it.
@@ -286,14 +240,6 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                   ),
                 ),
               ),
-              if (widgetRect != null)
-                Positioned.fromRect(
-                  rect: widgetRect,
-                  child: _Widget(
-                    assistant: a!,
-                    onMove: (d) => setState(() => _widgetShift += d),
-                  ),
-                ),
               if (t > 0 && a != null)
                 Positioned.fromRect(
                   rect: orb,
@@ -587,55 +533,4 @@ class OverlayOrb extends StatelessWidget {
       ],
     );
   }
-}
-
-/// A view Minerva popped over the other apps: the display on its own dark panel, with a strip
-/// to move it and close it.
-class _Widget extends StatelessWidget {
-  const _Widget({required this.assistant, required this.onMove});
-
-  final Assistant assistant;
-  final ValueChanged<Offset> onMove;
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-        decoration: BoxDecoration(
-          color: DisplayColors.background,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0x40A87CFF)),
-          boxShadow: const [BoxShadow(color: Color(0xB3000000), blurRadius: 28, offset: Offset(0, 8))],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Column(
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanUpdate: (d) => onMove(d.delta),
-                child: SizedBox(
-                  height: 26,
-                  child: Row(
-                    children: [
-                      const SizedBox(width: 8),
-                      _CloseButton(onTap: assistant.closeWidget),
-                      const Spacer(),
-                    ],
-                  ),
-                ),
-              ),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, box) => RepaintBoundary(
-                    key: assistant.screenKey,
-                    child: DisplayView(
-                      controller: assistant.display,
-                      scale: (box.maxWidth / 900).clamp(0.55, 0.8).toDouble(),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
 }

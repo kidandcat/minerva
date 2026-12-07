@@ -67,21 +67,6 @@ final Map<String, dynamic> _nodeSchema = {
   'required': ['type'],
 };
 
-/// Where a view pops up as a widget while Minerva works in other apps (the window is the orb).
-const Map<String, dynamic> _atSchema = {
-  'type': 'string',
-  'enum': [
-    'top-right',
-    'top-left',
-    'bottom-right',
-    'bottom-left',
-    'left',
-    'right',
-    'center',
-  ],
-  'description': 'Widget spot in other apps (default top-right), clear of what you act on.',
-};
-
 final List<DisplayToolSpec> displayToolSpecs = [
   DisplayToolSpec(
     name: 'show',
@@ -92,7 +77,6 @@ final List<DisplayToolSpec> displayToolSpecs = [
     inputSchema: {
       'type': 'object',
       'properties': {
-        'at': _atSchema,
         'title': {'type': 'string'},
         'subtitle': {'type': 'string'},
         'body': {'type': 'array', 'items': _nodeSchema},
@@ -200,7 +184,6 @@ final List<DisplayToolSpec> displayToolSpecs = [
     inputSchema: {
       'type': 'object',
       'properties': {
-        'at': _atSchema,
         'title': {'type': 'string'},
         'html': {'type': 'string', 'description': 'Body fragment or whole document.'},
         'data': {},
@@ -225,7 +208,6 @@ final List<DisplayToolSpec> displayToolSpecs = [
     inputSchema: {
       'type': 'object',
       'properties': {
-        'at': _atSchema,
         'title': {'type': 'string'},
         'id': {'type': 'string'},
         'layout': {

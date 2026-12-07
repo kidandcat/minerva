@@ -477,8 +477,7 @@ class DisplayController extends ChangeNotifier implements DisplayRuntime {
   String _graph(Map<String, dynamic> args) {
     final Map<String, dynamic> node = {...args, 'type': 'graph'}
       ..remove('title')
-      ..remove('subtitle')
-      ..remove('at');
+      ..remove('subtitle');
     if (!node.containsKey('nodes') && !node.containsKey('steps') && !node.containsKey('frames')) {
       _dropPartial();
       return 'error: graph needs nodes (and edges), or steps with nodes';

@@ -88,7 +88,7 @@ class _MinervaAppState extends State<MinervaApp> {
           debugShowCheckedModeBanner: false,
           theme: minervaTheme(),
           // The window covers the whole screen and is transparent: the app (its navigator, so
-          // dialogs too) lives in the full view's panel, next to the orb and the widgets.
+          // dialogs too) lives in the full view's panel, next to the orb.
           color: Colors.transparent,
           builder: (context, child) => OverlayShell(window: _window, assistant: _assistant, child: child!),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -123,7 +123,7 @@ class HomePage extends StatelessWidget {
               body: MainView(
                 assistant: a,
 
-                // Once the panel has become the orb, the display shows as Minerva's widgets.
+                // Once the panel has become the orb, the display is not drawn (a view brings it back).
                 showDisplay: a.window.panelShown.value,
                 // The space bar mutes the mic only while the full view is open, not as the orb.
                 micKeys: a.ready && a.window.panelShown.value,
