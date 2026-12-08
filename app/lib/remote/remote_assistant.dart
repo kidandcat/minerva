@@ -467,8 +467,16 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   void cancelPin() => _endPinEntry(null);
 
+  /// The phone's mute is the desktop's (one microphone switch for both): a tap on the orb asks
+  /// the host to flip it, and the state it pushes back confirms it.
   @override
-  void toggleMicMute() {}
+  void toggleMicMute() {
+    if (!_hostReady) return;
+    micMuted = !micMuted;
+    presence.micMuted = micMuted;
+    _send({'t': 'mic_mute', 'on': micMuted});
+    notifyListeners();
+  }
 
   @override
   void goHome() {

@@ -82,6 +82,7 @@ class MainView extends StatelessWidget {
     this.compactOrb = 180,
     this.showDisplay = true,
     this.micKeys = false,
+    this.orbTap = false,
     this.background,
   });
 
@@ -109,6 +110,10 @@ class MainView extends StatelessWidget {
   /// There is no mute button.
   final bool micKeys;
 
+  /// A tap on the orb (or on the mic-muted note) mutes or unmutes the microphone without the
+  /// keys: the phone's, which mutes or unmutes the desktop's (the mute is one for both).
+  final bool orbTap;
+
   /// The orb's click area: the middle orb's while nothing is shown, the corner orb's under a view.
   static const orbTapKey = ValueKey('orb-tap');
 
@@ -133,6 +138,7 @@ class MainView extends StatelessWidget {
     }
     final showing = showDisplay && !a.display.isEmpty;
     final showConfirmOwner = a.ready && a.foreignVoice && !a.muted && a.pinPrompt == null;
+    final tapMutes = micKeys || orbTap;
     return _MicMuteKeys(
       enabled: micKeys,
       onToggle: a.toggleMicMute,
@@ -173,7 +179,7 @@ class MainView extends StatelessWidget {
                             child: Stack(
                               children: [
                                 PresenceView(signal: a.presence, compact: true, compactSize: compactOrb),
-                                if (micKeys)
+                                if (tapMutes)
                                   Positioned.fill(child: _OrbTap(key: MainView.orbTapKey, onTap: a.toggleMicMute)),
                               ],
                             ),
@@ -184,7 +190,7 @@ class MainView extends StatelessWidget {
                 ),
                 // A click on the orb mutes or unmutes the mic, as the space bar does: only on the
                 // visible orb (OrbLayout.orbSize, see PresenceView.fullExtent), not around it.
-                if (micKeys && !showing)
+                if (tapMutes && !showing)
                   Center(
                     child: SizedBox.square(
                       dimension: layout.orbSize,
@@ -242,6 +248,7 @@ class MainView extends StatelessWidget {
             jobs: board == null || !showBoard || !layout.showSides,
             onHome: showing ? a.goHome : null,
             micKeys: micKeys,
+            onMicTap: orbTap ? a.toggleMicMute : null,
           ),
         ],
       );
@@ -259,6 +266,7 @@ class StatusBar extends StatelessWidget {
     this.jobs = true,
     this.onHome,
     this.micKeys = false,
+    this.onMicTap,
   });
 
   static const height = 52.0;
@@ -280,6 +288,9 @@ class StatusBar extends StatelessWidget {
 
   /// The space bar unmutes the microphone ([MainView.micKeys]): said in the mic-muted note.
   final bool micKeys;
+
+  /// A tap on the mic-muted note unmutes the microphone (the phone's [MainView.orbTap]).
+  final VoidCallback? onMicTap;
 
   @override
   Widget build(BuildContext context) {
@@ -341,7 +352,7 @@ class StatusBar extends StatelessWidget {
           ],
           // Only the mic is muted (Minerva still speaks); output muted says more and wins.
           if (a.micMuted && !a.muted) ...[
-            _MicMutedNote(narrow: narrow, space: micKeys),
+            _MicMutedNote(narrow: narrow, space: micKeys, onTap: onMicTap),
             const SizedBox(width: 8),
           ],
           ...actions,
@@ -351,32 +362,42 @@ class StatusBar extends StatelessWidget {
   }
 }
 
-/// Says that only the microphone is muted, and how to unmute it. Not a button: the space bar or
-/// ⌘⇧M toggle it.
+/// Says that only the microphone is muted, and how to unmute it. Not a button on the Mac: the
+/// space bar or ⌘⇧M toggle it; on the phone a tap on it (or on the orb) unmutes.
 class _MicMutedNote extends StatelessWidget {
-  const _MicMutedNote({required this.narrow, required this.space});
+  const _MicMutedNote({required this.narrow, required this.space, this.onTap});
 
   final bool narrow;
 
   /// The space bar works here, so the note says so.
   final bool space;
 
+  /// A tap unmutes (null: the note is not a button).
+  final VoidCallback? onTap;
+
   static const _fg = kPresenceMicMutedNote;
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
-    final text = space ? l.micOffSpace : l.micOff;
+    final text = space ? l.micOffSpace : (onTap != null ? l.micOffTap : l.micOff);
     const icon = Icon(Icons.mic_off_rounded, size: 16, color: _fg);
-    if (narrow) return Tooltip(key: StatusBar.micMutedKey, message: text, child: icon);
-    return Row(
+    final Widget note = narrow
+        ? Tooltip(message: text, child: onTap == null ? icon : const Padding(padding: EdgeInsets.all(8), child: icon))
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              icon,
+              const SizedBox(width: 6),
+              Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: _fg)),
+            ],
+          );
+    if (onTap == null) return KeyedSubtree(key: StatusBar.micMutedKey, child: note);
+    return GestureDetector(
       key: StatusBar.micMutedKey,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        icon,
-        const SizedBox(width: 6),
-        Text(text, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: _fg)),
-      ],
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: note,
     );
   }
 }

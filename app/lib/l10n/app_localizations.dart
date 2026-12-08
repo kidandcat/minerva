@@ -194,6 +194,12 @@ abstract class AppLocalizations {
   /// **'Mic muted · space to unmute'**
   String get micOffSpace;
 
+  /// Status bar note on the phone while only the microphone is muted (Minerva still speaks): a tap on it or on the orb unmutes it.
+  ///
+  /// In en, this message translates to:
+  /// **'Mic muted · tap to unmute'**
+  String get micOffTap;
+
   /// Tooltip of the floating orb over the other apps (overlay): a click toggles the mic-only mute, a double click opens the full view, a right click shows the menu.
   ///
   /// In en, this message translates to:
@@ -955,6 +961,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'App info'**
   String get openAppInfo;
+
+  /// Appended on Telegram to the part of an answer already written when the turn was interrupted (for instance by speaking to the Mac).
+  ///
+  /// In en, this message translates to:
+  /// **'(cut short: the answer was interrupted)'**
+  String get telegramInterrupted;
 
   /// Telegram reply to a message Minerva can't read.
   ///

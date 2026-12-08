@@ -610,7 +610,13 @@ final class OutputVolume {
 /// Event channel `minerva/audio_events` (maps):
 ///   {t: "mic", d: Float32List}           echo-cancelled mic audio, 16 kHz mono
 ///   {t: "out", d: Float32List, sr: Int}  audio actually being played (for the presence animation)
-///   {t: "idle"}                          playback queue drained
+///   {t: "idle"}                          playback queue drained (also when what was queued was
+///                                        dropped because the engine stopped under it)
+///
+/// The system stops the engine when the audio configuration changes (a device comes or goes,
+/// its format changes): buffers scheduled then never play back, so their idle would never come
+/// and Minerva would wait for its own voice forever. The engine is then rebuilt on the new
+/// devices, and what was queued is dropped with an idle.
 final class VoiceAudio: NSObject, FlutterStreamHandler {
   private let methods: FlutterMethodChannel
   private let events: FlutterEventChannel
@@ -623,6 +629,9 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
   private var pending = 0
   private var generation = 0
   private var micMuted = false
+  private var playRate: Double = 44100
+  private var configObserver: NSObjectProtocol?
+  private var lastRebuild: Date?
 
   init(messenger: FlutterBinaryMessenger) {
     methods = FlutterMethodChannel(name: "minerva/audio", binaryMessenger: messenger)
@@ -745,6 +754,10 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     try engine.start()
     player.play()
     self.engine = engine
+    self.playRate = playRate
+    configObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+    ) { [weak self] _ in self?.configurationChanged() }
     return "in=\(inFormat.sampleRate)Hz/\(inFormat.channelCount)ch play=\(playRate)Hz"
   }
 
@@ -770,9 +783,24 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
   }
 
   private func play(_ data: Data) {
-    guard let playFormat = playFormat, engine != nil else { return }
+    guard let playFormat = playFormat, let engine = engine else {
+      send(["t": "idle"])
+      return
+    }
     let count = data.count / 4
     if count == 0 { return }
+    if !engine.isRunning {
+      // Stopped under us (and its configuration-change notice not handled yet): a buffer
+      // scheduled now would never play back.
+      do {
+        try engine.start()
+      } catch {
+        NSLog("audio: engine stopped and cannot restart (\(error)); dropping the voice")
+        dropQueued()
+        return
+      }
+    }
+    if !player.isPlaying { player.play() }
     let buf = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(count))!
     buf.frameLength = AVAudioFrameCount(count)
     _ = data.withUnsafeBytes { raw in memcpy(buf.floatChannelData![0], raw.baseAddress!, count * 4) }
@@ -790,6 +818,40 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     }
   }
 
+  /// Forgets what was queued (its completions are ignored) and says the queue is idle.
+  private func dropQueued() {
+    lock.lock()
+    generation += 1
+    pending = 0
+    lock.unlock()
+    send(["t": "idle"])
+  }
+
+  private func configurationChanged() {
+    guard let engine = engine else { return }
+    if engine.isRunning {
+      if !player.isPlaying { player.play() }
+      return
+    }
+    // A rebuild can itself change the configuration: at most one every few seconds.
+    if let last = lastRebuild, Date().timeIntervalSince(last) < 3 {
+      NSLog("audio: engine configuration changed again; dropping the voice, not rebuilding yet")
+      player.stop()
+      dropQueued()
+      return
+    }
+    lastRebuild = Date()
+    NSLog("audio: engine configuration changed (engine stopped); rebuilding it")
+    let rate = playRate
+    shutdown()
+    do {
+      let formats = try start(playRate: rate)
+      NSLog("audio: rebuilt, \(formats)")
+    } catch {
+      NSLog("audio: rebuild failed: \(error)")
+    }
+  }
+
   private func stopPlayback() {
     lock.lock()
     generation += 1
@@ -802,6 +864,10 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
 
   private func shutdown() {
     guard let engine = engine else { return }
+    if let o = configObserver {
+      NotificationCenter.default.removeObserver(o)
+      configObserver = nil
+    }
     lock.lock()
     generation += 1
     pending = 0

@@ -83,6 +83,9 @@ import 'dart:typed_data';
 ///                                                     brain's conversation
 ///                     confirm_owner                   owner tapped the blue-mode fingerprint button
 ///                                                     (triggers host `confirm` flow and exits blue mode)
+///                     mic_mute {on}                   the user tapped the orb on the phone: mutes or
+///                                                     unmutes the microphone (the desktop's space-bar
+///                                                     mute; it also gates the phone's mic)
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, assistant_name?, wake_aliases?,
 ///                          wake_mode?}

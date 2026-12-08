@@ -1352,6 +1352,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
       ..onConfirmOwner = confirmOwner
+      ..onMicMute = setMicMuted
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1578,7 +1579,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Mutes or unmutes only the microphone (does not enter output-muted [muted] mode: TTS,
   /// workers, routines, webhooks and display keep speaking normally).
   void setMicMuted(bool m) {
-    if (m == _micMuted) return;
+    if (m == _micMuted) {
+      // The phone flips its own state at once: if it was stale, it gets the real one back.
+      _pushState();
+      return;
+    }
     debugPrint('mic mute: ${m ? 'on' : 'off'}');
     _micMuted = m;
     presence.micMuted = m;
@@ -1777,6 +1782,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _stopTurn() {
     _logReply(interrupted: true);
+    // What a Telegram turn already wrote goes out, marked as cut short: it was lost before, and
+    // the answer is often all there is (the brain has no other place to put it).
+    if (_telegramTurn) _sendTelegramText(interrupted: true);
     _endTelegramTurn();
     _generation++;
     _pendingTts = 0;
@@ -2016,10 +2024,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   /// Sends what the brain wrote since the last send.
-  void _sendTelegramText() {
+  /// Sends what the brain wrote since the last tool; [interrupted]: the turn was cut short, and
+  /// the chat is told so.
+  void _sendTelegramText({bool interrupted = false}) {
     final text = _telegramText.toString().trim();
     _telegramText.clear();
-    if (text.isNotEmpty) unawaited(telegram?.send(text));
+    if (text.isEmpty) return;
+    unawaited(telegram?.send(interrupted ? '$text\n\n${strings.telegramInterrupted}' : text));
   }
 
   /// "typing…" in the chat while the brain works (it lasts about five seconds each time).

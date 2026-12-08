@@ -90,6 +90,7 @@ Future<_FakeAssistant> _pump(
   double compactOrb = 180,
   bool showDisplay = true,
   bool micKeys = false,
+  bool orbTap = false,
   Widget? leading = const SizedBox(width: 120, height: 34),
   Widget? board,
   List<Widget>? actions,
@@ -111,6 +112,7 @@ Future<_FakeAssistant> _pump(
             compactOrb: compactOrb,
             showDisplay: showDisplay,
             micKeys: micKeys,
+            orbTap: orbTap,
             leading: leading,
             board: board,
             actions: actions ?? [IconButton(onPressed: () {}, icon: const Icon(Icons.tune))],
@@ -514,6 +516,28 @@ void main() {
       expect(a.micMuted, isFalse);
       // The middle of the screen is the view's now, not the orb's.
       await tester.tapAt(const Offset(640, 374));
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('phone (orbTap, no keys): a tap on the orb or on the note unmutes', (tester) async {
+      final a = await _pump(tester, orbTap: true);
+      await space(tester);
+      expect(a.micMuted, isFalse, reason: 'no keys on the phone');
+      expect(_orbTap, findsOneWidget);
+      await tester.tap(_orbTap);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      expect(find.text('Micro silenciado · toca para activarlo'), findsOneWidget);
+      await tester.tap(_micNote);
+      await tester.pump();
+      expect(a.micMuted, isFalse);
+      expect(_micNote, findsNothing);
+      a.toggleMicMute();
+      await tester.pump();
+      await tester.tap(_orbTap);
       await tester.pump();
       expect(a.micMuted, isFalse);
       expect(tester.takeException(), isNull);

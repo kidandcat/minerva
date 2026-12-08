@@ -74,6 +74,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get micOffSpace => 'Micro silenciado · espacio para activarlo';
 
   @override
+  String get micOffTap => 'Micro silenciado · toca para activarlo';
+
+  @override
   String orbOverlayTooltip(String name) {
     return 'Clic: silenciar o activar el micro · Doble clic: abrir $name · Clic derecho: menú';
   }
@@ -510,6 +513,9 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get openAppInfo => 'Info de la app';
+
+  @override
+  String get telegramInterrupted => '(cortado: la respuesta se interrumpió)';
 
   @override
   String get telegramUnsupported =>

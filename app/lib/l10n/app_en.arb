@@ -84,6 +84,10 @@
   "@micOffSpace": {
     "description": "Status bar note on the Mac while only the microphone is muted (Minerva still speaks): the space bar unmutes it."
   },
+  "micOffTap": "Mic muted · tap to unmute",
+  "@micOffTap": {
+    "description": "Status bar note on the phone while only the microphone is muted (Minerva still speaks): a tap on it or on the orb unmutes it."
+  },
   "orbOverlayTooltip": "Click: mute or unmute the mic · Double-click: open {name} · Right-click: menu",
   "@orbOverlayTooltip": {
     "description": "Tooltip of the floating orb over the other apps (overlay): a click toggles the mic-only mute, a double click opens the full view, a right click shows the menu.",
@@ -571,6 +575,10 @@
   "openAppInfo": "App info",
   "@openAppInfo": {
     "description": "Button: open Minerva's app info in the phone's settings."
+  },
+  "telegramInterrupted": "(cut short: the answer was interrupted)",
+  "@telegramInterrupted": {
+    "description": "Appended on Telegram to the part of an answer already written when the turn was interrupted (for instance by speaking to the Mac)."
   },
   "telegramUnsupported": "I can't take stickers or locations here yet. Write it to me, please.",
   "@telegramUnsupported": {

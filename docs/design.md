@@ -949,6 +949,7 @@ works on the desktop; it uses the phone when the user asks for something there.
     control's setup, when it changes), `result{id,text,error,png?,jpeg?}`, `idle{n}`, `event{text}`,
     `home` (the user tapped the home button: the desktop clears its display and log too),
     `confirm_owner` (the user tapped the blue-mode fingerprint button on the phone to verify identity and exit blue mode),
+    `mic_mute{on}` (a tap on the phone's orb or mic-muted note: the desktop's own mic mute, `setMicMuted`),
     `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
     `set{brain?,workers?,computer?,brain_fallbacks?,worker_fallbacks?,computer_fallbacks?,language?,assistant_name?,wake_aliases?,wake_mode?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
@@ -1198,6 +1199,10 @@ own (`app/lib/telegram/`).
   but may not be looked at. Nothing sent there is repeated when the sound comes back. Without a token
   and chat, what Minerva would say is held (`[muted: …]`) and told briefly when the sound comes back
   (an `[unmuted]` turn).
+- **Interrupted turns**: a Telegram turn cut short (the user speaks to the Mac, stop, a new voice turn)
+  still sends what it had written since the last tool, followed by "(cut short: the answer was
+  interrupted)" (`telegramInterrupted`). Before 2026-12-08 `_stopTurn` dropped it, so a long answer
+  written for a muted notice vanished when Jairo spoke at the Mac.
 - **Voice at the same time**: a Telegram answer has nothing to talk over, so speech starting does not
   barge in; a real utterance stops it and the voice takes over.
 
@@ -1255,6 +1260,17 @@ barge-in.
     output unit fails to initialize (`-10875`).
   - The voice-processed input reports 9 channels at 48 kHz on an M1 Pro; channel 0 is the processed
     mic. Resample to 16 kHz for VAD/STT.
+  - Gotcha: the system **stops the engine** on a configuration change (output device, sample rate,
+    another app taking the voice-processing unit…). Buffers scheduled with `.dataPlayedBack` then
+    never complete and `player.play()` on a stopped engine is a silent no-op, so the playback `idle`
+    never came: on 2026-12-08 `audio.isPlaying` stayed true from 10:28 to 12:11, `busy` with it, and
+    every Telegram message, worker report and webhook waited in `_drainNotices` (Jairo: "Minerva
+    doesn't answer on Telegram") until the phone joined and `audio.stop()` cleared it. Now
+    `VoiceAudio` observes `AVAudioEngineConfigurationChange` (rebuilds the engine and drops the
+    queue with an `idle`; a second change within 3 s only drops), `play` restarts a stopped engine
+    (or drops with an `idle`), and `NativeAudio` keeps a **watchdog**: `idleGrace` (5 s) after the
+    queued voice should have ended with no `idle`, it logs `audio: no idle from the engine…`, takes
+    it as idle and stops the native player.
 - **Voice barge-in.** The mic is always listening. If the VAD sees 0.3 s of continuous speech while
   the assistant is thinking or speaking: stop playback, drop queued sentences, send the stream-json
   `interrupt`. The new utterance becomes the next turn. Partial answers stay on the display.
@@ -1273,7 +1289,11 @@ barge-in.
   bar / orb context menu (`Mute microphone`). All of them are the same toggle (`toggleMicMute`).
   There is no mute button (removed on 2026-12-04 at Jairo's request; the space bar is back, as
   before cce2e87). The keys and the full view's orb click are off while the window is the orb and
-  on the phone (`MainView.micKeys` = `ready && panelShown`); key repeats and the space bar with
+  on the phone (`MainView.micKeys` = `ready && panelShown`). **On the phone** the mute is the same
+  one (it also drops the phone's mic): a tap on its orb or on the "Micro silenciado · toca para
+  activarlo" note (`MainView.orbTap`, `micOffTap`) sends `mic_mute{on}` and the desktop applies it
+  (before 2026-12-08 the phone's `toggleMicMute` did nothing, so a mute from the Mac's space bar
+  could not be undone from the phone); key repeats and the space bar with
   modifiers are ignored
   (`_MicMuteKeys`, a `HardwareKeyboard` handler that never claims focus). Unlike output muting, mic mute (`micMuted`)
   only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`

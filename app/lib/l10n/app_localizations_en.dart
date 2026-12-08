@@ -73,6 +73,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get micOffSpace => 'Mic muted · space to unmute';
 
   @override
+  String get micOffTap => 'Mic muted · tap to unmute';
+
+  @override
   String orbOverlayTooltip(String name) {
     return 'Click: mute or unmute the mic · Double-click: open $name · Right-click: menu';
   }
@@ -504,6 +507,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get openAppInfo => 'App info';
+
+  @override
+  String get telegramInterrupted => '(cut short: the answer was interrupted)';
 
   @override
   String get telegramUnsupported =>

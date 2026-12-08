@@ -62,6 +62,10 @@ class PhoneHost extends ChangeNotifier {
   /// The user tapped the blue-mode fingerprint button on the phone to confirm they are the owner.
   void Function()? onConfirmOwner;
 
+  /// The user muted or unmuted the microphone from the phone (a tap on the orb): the same mute as
+  /// the desktop's space bar.
+  void Function(bool on)? onMicMute;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -143,6 +147,8 @@ class PhoneHost extends ChangeNotifier {
         if (active) onSettings?.call(m);
       case 'confirm_owner':
         if (active) onConfirmOwner?.call();
+      case 'mic_mute':
+        if (active) onMicMute?.call(m['on'] == true);
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }
