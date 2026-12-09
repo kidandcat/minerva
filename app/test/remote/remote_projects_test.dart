@@ -151,27 +151,34 @@ void main() {
     expect(find.text('EN CURSO'), findsOneWidget);
     expect(find.text('WORKERS RECIENTES'), findsOneWidget);
     expect(find.text('PROYECTOS'), findsOneWidget);
-    expect(find.byType(ProjectCard), findsNWidgets(3));
+    // 2 running workers in 'minerva' get 2 individual cards, plus idle 'sparkden' and 'oshimeku'.
+    expect(find.byType(ProjectCard), findsNWidgets(4));
     expect(find.byType(AdHocWorkerCard), findsNWidgets(2));
 
     double top(Finder f) => tester.getTopLeft(f).dy;
     final inProgress = top(find.text('EN CURSO'));
-    final running = top(find.byKey(const ValueKey('p:minerva')));
+    final running7 = top(find.byKey(const ValueKey('p:minerva:7')));
+    final running6 = top(find.byKey(const ValueKey('p:minerva:6')));
     final adHoc = top(find.byKey(const ValueKey('w:9')));
     final recent = top(find.text('WORKERS RECIENTES'));
     final finished = top(find.byKey(const ValueKey('w:4')));
     final projects = top(find.text('PROYECTOS'));
     final oshimeku = top(find.byKey(const ValueKey('p:oshimeku')));
     final sparkden = top(find.byKey(const ValueKey('p:sparkden')));
-    expect(inProgress, lessThan(running));
-    expect(running, lessThan(adHoc));
+    expect(inProgress, lessThan(running7));
+    expect(running7, lessThan(running6));
+    expect(running6, lessThan(adHoc));
     expect(adHoc, lessThan(recent));
     expect(recent, lessThan(finished));
     expect(finished, lessThan(projects));
     expect(projects, lessThan(sparkden));
     expect(sparkden, lessThan(oshimeku));
-    // The running project's card: its worker's progress and the other one that runs there.
+    // Both running workers in the same project show their own title, progress, model and elapsed time.
+    expect(find.text('Phone projects'), findsOneWidget);
     expect(find.text('step 7'), findsOneWidget);
+    expect(find.text('Usage rings'), findsOneWidget);
+    expect(find.text('step 6'), findsOneWidget);
+    expect(find.textContaining('+1 más'), findsNothing);
     expect(find.text('Released 2.6.0'), findsOneWidget);
 
     // A board where nothing runs has no in-progress section.

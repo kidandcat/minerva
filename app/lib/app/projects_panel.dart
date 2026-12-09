@@ -28,16 +28,37 @@ class ProjectsPanel extends StatefulWidget {
 
   final Workers workers;
 
-  /// Distributes [projects] across one column (at [ProjectDensity.full] when all fit) or two
-  /// columns (stepping from [ProjectDensity.full] down to [ProjectDensity.line] until all fit,
-  /// else capping at two columns of [ProjectDensity.line] plus [overflow]).
+  /// Expands any project with multiple running workers into one card per running worker so each
+  /// active worker shows its own elapsed time, model, title and progress.
+  static List<ProjectInfo> expand(List<ProjectInfo> projects) => [
+        for (final p in projects)
+          if (p.runningWorkers.length > 1)
+            for (final w in p.runningWorkers)
+              ProjectInfo(
+                name: p.name,
+                summary: p.summary,
+                status: p.status,
+                statusUpdated: p.statusUpdated,
+                modified: p.modified,
+                worker: w,
+                runningWorkers: [w],
+              )
+          else
+            p,
+      ];
+
+  /// Distributes [projects] (expanding multi-worker projects into one card per running worker)
+  /// across one column (at [ProjectDensity.full] when all fit) or two columns (stepping from
+  /// [ProjectDensity.full] down to [ProjectDensity.line] until all fit, else capping at two
+  /// columns of [ProjectDensity.line] plus [overflow]).
   static ProjectsBoardLayout layout(
     List<ProjectInfo> projects,
     double height,
     TextScaler scaler, {
     bool twoColumns = true,
   }) {
-    if (projects.isEmpty || height <= 0) {
+    final cards = expand(projects);
+    if (cards.isEmpty || height <= 0) {
       return (density: ProjectDensity.full, left: const [], right: const [], overflow: 0);
     }
 
@@ -62,8 +83,8 @@ class ProjectsPanel extends StatefulWidget {
       return n;
     }
 
-    if (colHeight(projects, ProjectDensity.full) <= height) {
-      return (density: ProjectDensity.full, left: projects, right: const [], overflow: 0);
+    if (colHeight(cards, ProjectDensity.full) <= height) {
+      return (density: ProjectDensity.full, left: cards, right: const [], overflow: 0);
     }
 
     if (twoColumns) {
@@ -71,10 +92,10 @@ class ProjectsPanel extends StatefulWidget {
         int? bestK;
         var bestDiff = double.infinity;
         var bestLeftHeavier = false;
-        for (var k = 1; k < projects.length; k++) {
-          final leftH = colHeight(projects.sublist(0, k), d);
+        for (var k = 1; k < cards.length; k++) {
+          final leftH = colHeight(cards.sublist(0, k), d);
           if (leftH > height) break;
-          final rightH = colHeight(projects.sublist(k), d);
+          final rightH = colHeight(cards.sublist(k), d);
           if (rightH > height) continue;
           final diff = (leftH - rightH).abs();
           final leftHeavier = leftH >= rightH;
@@ -87,8 +108,8 @@ class ProjectsPanel extends StatefulWidget {
         if (bestK != null) {
           return (
             density: d,
-            left: projects.sublist(0, bestK),
-            right: projects.sublist(bestK),
+            left: cards.sublist(0, bestK),
+            right: cards.sublist(bestK),
             overflow: 0,
           );
         }
@@ -97,35 +118,35 @@ class ProjectsPanel extends StatefulWidget {
 
     const d = ProjectDensity.line;
     if (!twoColumns) {
-      final fitAll = fittingCount(projects, d, height);
-      if (fitAll >= projects.length) {
-        return (density: d, left: projects, right: const [], overflow: 0);
+      final fitAll = fittingCount(cards, d, height);
+      if (fitAll >= cards.length) {
+        return (density: d, left: cards, right: const [], overflow: 0);
       }
-      final count = math.max(1, fittingCount(projects, d, height - d.gap - ProjectCard.moreExtent(scaler)));
+      final count = math.max(1, fittingCount(cards, d, height - d.gap - ProjectCard.moreExtent(scaler)));
       return (
         density: d,
-        left: projects.sublist(0, count),
+        left: cards.sublist(0, count),
         right: const [],
-        overflow: projects.length - count,
+        overflow: cards.length - count,
       );
     }
 
-    final leftCount = math.max(1, fittingCount(projects, d, height));
-    final rem = projects.sublist(leftCount);
+    final leftCount = math.max(1, fittingCount(cards, d, height));
+    final rem = cards.sublist(leftCount);
     if (rem.isEmpty) {
-      return (density: d, left: projects.sublist(0, leftCount), right: const [], overflow: 0);
+      return (density: d, left: cards.sublist(0, leftCount), right: const [], overflow: 0);
     }
     final rightFitAll = fittingCount(rem, d, height);
     if (rightFitAll >= rem.length) {
-      return (density: d, left: projects.sublist(0, leftCount), right: rem, overflow: 0);
+      return (density: d, left: cards.sublist(0, leftCount), right: rem, overflow: 0);
     }
     final rightRoom = height - d.gap - ProjectCard.moreExtent(scaler);
     final rightCount = fittingCount(rem, d, rightRoom);
     return (
       density: d,
-      left: projects.sublist(0, leftCount),
+      left: cards.sublist(0, leftCount),
       right: rem.sublist(0, rightCount),
-      overflow: projects.length - leftCount - rightCount,
+      overflow: cards.length - leftCount - rightCount,
     );
   }
 
@@ -256,7 +277,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
               for (final (i, p) in items.indexed) ...[
                 if (i > 0) SizedBox(height: density.gap),
                 ProjectCard(
-                  key: ValueKey(p.name),
+                  key: ProjectCard.keyFor(p),
                   project: p,
                   density: ProjectCard.densityOf(p, density),
                   now: now,
@@ -363,17 +384,19 @@ class ProjectCard extends StatelessWidget {
   /// Height of the "+N more" line at the bottom of a truncated column.
   static double moreExtent(TextScaler scaler) => (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
 
+  /// Unique widget key for a project or individual running-worker card.
+  static ValueKey<String> keyFor(ProjectInfo p) {
+    final active = _activeWorker(p);
+    return ValueKey(active != null ? '${p.name}#${active.id}' : p.name);
+  }
+
   static WorkerInfo? _activeWorker(ProjectInfo p) {
     if (p.runningWorkers.isNotEmpty) return p.runningWorkers.first;
     final w = p.worker;
     return w != null && w.running ? w : null;
   }
 
-  static int _runningCount(ProjectInfo p) =>
-      p.runningWorkers.isNotEmpty ? p.runningWorkers.length : ((p.worker?.running ?? false) ? 1 : 0);
-
-  static bool _hasActiveMeta(WorkerInfo active, int runningCount) =>
-      (active.model?.isNotEmpty ?? false) || runningCount > 1;
+  static bool _hasActiveMeta(WorkerInfo active) => active.model?.isNotEmpty ?? false;
 
   /// The most [p]'s card can take up at [density].
   static double extent(ProjectInfo p, ProjectDensity density, TextScaler scaler) {
@@ -384,7 +407,7 @@ class ProjectCard extends StatelessWidget {
     final row1 = math.max(name, math.max(_icon, small));
     final active = _activeWorker(p);
     if (active != null) {
-      final hasMeta = _hasActiveMeta(active, _runningCount(p));
+      final hasMeta = _hasActiveMeta(active);
       return box +
           switch (density) {
             ProjectDensity.full => row1 +
@@ -409,7 +432,6 @@ class ProjectCard extends StatelessWidget {
     final p = project;
     final w = p.worker;
     final active = _activeWorker(p);
-    final runningCount = _runningCount(p);
     final l = AppLocalizations.of(context);
     final t = Theme.of(context).textTheme;
     final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
@@ -467,11 +489,7 @@ class ProjectCard extends StatelessWidget {
     final List<Widget> children;
     if (active != null) {
       final latest = active.question != null ? l.workerAsks(active.question!) : active.latest ?? l.workerStarting;
-      final metaParts = [
-        if (active.model != null && active.model!.isNotEmpty) active.model!,
-        if (runningCount > 1) l.workersMore(runningCount - 1),
-      ];
-      final meta = metaParts.join(' · ');
+      final meta = active.model ?? '';
       children = switch (density) {
         ProjectDensity.full => [
             header,

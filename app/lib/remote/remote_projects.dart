@@ -57,7 +57,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
           final b = a.projects;
           final now = DateTime.now();
           final note = !a.ready ? a.linkNote : (!b.known ? l.projectsUnknown : '');
-          final runningProjects = b.runningProjects;
+          final runningProjects = ProjectsPanel.expand(b.runningProjects);
           final runningAdHoc = b.runningAdHoc;
           final finishedAdHoc = b.finishedAdHoc;
           final idle = b.idleProjects;
@@ -85,7 +85,16 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                   live: true,
                 ),
                 for (final p in runningProjects)
-                  gap(ProjectCard(key: ValueKey('p:${p.name}'), project: p, density: ProjectDensity.full, now: now)),
+                  gap(ProjectCard(
+                    key: ValueKey(
+                      p.runningWorkers.isNotEmpty
+                          ? 'p:${p.name}:${p.runningWorkers.first.id}'
+                          : (p.worker != null ? 'p:${p.name}:${p.worker!.id}' : 'p:${p.name}'),
+                    ),
+                    project: p,
+                    density: ProjectDensity.full,
+                    now: now,
+                  )),
                 for (final w in runningAdHoc)
                   gap(AdHocWorkerCard(
                       key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),

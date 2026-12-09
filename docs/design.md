@@ -1600,11 +1600,12 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
       (`project_status`, else distilled from the latest finished worker's result/progress, else the
       README's first line). In `full` (~56 px, 8 apart) and `snug` (~50 px, 6 apart) the status
       sits on its own line; in `line` (~30 px, 4 apart) it follows `name · status` on the same row.
-    - Active project: when one or more workers run in the project, its card gets an amber border and
-      integrates the active worker info directly — in `full` (~113 px): spinner + elapsed time,
-      worker title (with a screen icon for `computer_use`), fading 2-line progress note, model, and
-      `+N más` if multiple workers run in that project; in `snug` (~68 px): header, 1-line title +
-      model, and 1-line fading progress note. Active project cards never go below `snug`.
+    - Active project: each running worker gets its own individual card with an amber border
+      (`ProjectsPanel.expand` on both desktop and phone, so multiple concurrent workers in the same
+      project are never collapsed into `+N más`) showing its own spinner + elapsed time, worker title
+      (with a screen icon for `computer_use`), fading 2-line progress note, and model in `full`
+      (~113 px), or header + 1-line title/model + 1-line fading progress note in `snug` (~68 px).
+      Active worker cards never go below `snug`.
     - Card heights are calculated from fixed font sizes and line heights (times text scale, rounded
       up per paragraph); widget tests check rendered cards are never taller at scales 1.0 and 1.3
       and never overlap the orb.

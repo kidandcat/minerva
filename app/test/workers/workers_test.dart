@@ -426,39 +426,40 @@ void main() {
     List<ProjectInfo> verifyProjectCards(WidgetTester tester, Size size) {
       final box = tester.getRect(find.byType(ProjectsPanel));
       final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectsPanel)));
-      final board = workers.projectsBoard(limit: 60);
+      final board = ProjectsPanel.expand(workers.projectsBoard(limit: 60));
       final orb = OrbLayout.of(size);
       final visible = <ProjectInfo>[];
       final orbCenter = Offset(size.width / 2, size.height / 2);
       final orbRadius = orb.orbSize / 2;
 
       for (final p in board) {
-        final finder = find.byKey(ValueKey(p.name));
+        final key = ProjectCard.keyFor(p);
+        final finder = find.byKey(key);
         if (finder.evaluate().isEmpty) continue;
         visible.add(p);
         final rect = tester.getRect(finder);
-        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${p.name} cut off vertically');
-        expect(rect.left, greaterThanOrEqualTo(0), reason: '${p.name} left overflow');
-        expect(rect.right, lessThanOrEqualTo(size.width), reason: '${p.name} right overflow');
+        expect(rect.bottom, lessThanOrEqualTo(box.bottom - 12), reason: '${key.value} cut off vertically');
+        expect(rect.left, greaterThanOrEqualTo(0), reason: '${key.value} left overflow');
+        expect(rect.right, lessThanOrEqualTo(size.width), reason: '${key.value} right overflow');
         // Never intrudes into the visible orb circle (with slight tolerance for corners only outside side columns).
         final inLeft = rect.right <= orb.columnWidth + 0.01;
         final inRight = rect.left >= size.width - orb.columnWidth - 0.01;
-        expect(inLeft || inRight, isTrue, reason: '${p.name} outside side columns');
+        expect(inLeft || inRight, isTrue, reason: '${key.value} outside side columns');
         expect(
           rect.right <= orbCenter.dx - orbRadius || rect.left >= orbCenter.dx + orbRadius,
           isTrue,
-          reason: '${p.name} overlaps orb horizontally',
+          reason: '${key.value} overlaps orb horizontally',
         );
         final density = tester.widget<ProjectCard>(finder).density;
         expect(rect.height, lessThanOrEqualTo(ProjectCard.extent(p, density, scaler) + 0.01),
-            reason: '${p.name} at $density taller than counted');
+            reason: '${key.value} at $density taller than counted');
       }
-      expect(visible.map((p) => p.name), board.take(visible.length).map((p) => p.name));
+      expect(visible.map(ProjectCard.keyFor), board.take(visible.length).map(ProjectCard.keyFor));
       return visible;
     }
 
-    ProjectDensity densityOf(WidgetTester tester, String name) =>
-        tester.widget<ProjectCard>(find.byKey(ValueKey(name))).density;
+    ProjectDensity densityOf(WidgetTester tester, ProjectInfo p) =>
+        tester.widget<ProjectCard>(find.byKey(ProjectCard.keyFor(p))).density;
 
     Finder text(String s) => find.textContaining(s, findRichText: true);
 
@@ -478,9 +479,9 @@ void main() {
       expect(visible, hasLength(4));
       final orb = OrbLayout.of(const Size(1512, 930));
       for (final p in visible) {
-        final rect = tester.getRect(find.byKey(ValueKey(p.name)));
+        final rect = tester.getRect(find.byKey(ProjectCard.keyFor(p)));
         expect(rect.right, lessThanOrEqualTo(orb.columnWidth + 0.01));
-        expect(densityOf(tester, p.name), ProjectDensity.full);
+        expect(densityOf(tester, p), ProjectDensity.full);
       }
       expect(find.text('Esperando confirmación del cliente.'), findsOneWidget);
       expect(find.text('Hecho: 1 cosas terminadas correctamente.'), findsOneWidget);
@@ -499,10 +500,10 @@ void main() {
       var leftCount = 0;
       var rightCount = 0;
       for (final p in visible) {
-        final rect = tester.getRect(find.byKey(ValueKey(p.name)));
+        final rect = tester.getRect(find.byKey(ProjectCard.keyFor(p)));
         if (rect.right <= orb.columnWidth + 0.01) leftCount++;
         if (rect.left >= size.width - orb.columnWidth - 0.01) rightCount++;
-        expect(densityOf(tester, p.name), ProjectDensity.full);
+        expect(densityOf(tester, p), ProjectDensity.full);
       }
       expect(leftCount, greaterThan(0));
       expect(rightCount, greaterThan(0));
@@ -511,15 +512,23 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('active project card integrates worker model, progress, elapsed time and extra count', (tester) async {
+    testWidgets('multiple running workers in the same project each render on their own individual card',
+        (tester) async {
       manyProjects(5, runningCount: 1, runningWorkersOnFirst: 2);
       await panel(tester, const Size(1512, 930));
 
-      verifyProjectCards(tester, const Size(1512, 930));
+      final visible = verifyProjectCards(tester, const Size(1512, 930));
+      // 1 project with 2 running workers (2 cards) + 4 idle projects = 6 cards.
+      expect(visible, hasLength(6));
+      expect(find.byType(ProjectCard), findsNWidgets(6));
+      expect(find.text('proyecto-00'), findsNWidgets(2));
       expect(find.text('Construir la web 0-1'), findsOneWidget);
       expect(find.text('Maquetando la portada 0-1.'), findsOneWidget);
-      expect(find.text('Claude · Opus 5.5 · +1 más'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('Construir la web 0-0'), findsOneWidget);
+      expect(find.text('Maquetando la portada 0-0.'), findsOneWidget);
+      expect(find.text('Claude · Opus 5.5'), findsNWidgets(2));
+      expect(find.textContaining('+1 más'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -531,8 +540,8 @@ void main() {
 
       final visible = verifyProjectCards(tester, size);
       expect(visible.length, lessThan(28));
-      expect(densityOf(tester, 'proyecto-00'), ProjectDensity.snug);
-      expect(densityOf(tester, visible.last.name), ProjectDensity.line);
+      expect(densityOf(tester, visible.first), ProjectDensity.snug);
+      expect(densityOf(tester, visible.last), ProjectDensity.line);
       expect(text('Maquetando la portada 0-0.'), findsOneWidget);
       expect(find.text('+${28 - visible.length} más'), findsOneWidget);
       final moreRect = tester.getRect(find.text('+${28 - visible.length} más'));
@@ -551,7 +560,8 @@ void main() {
       await panel(tester, size);
 
       final visible = verifyProjectCards(tester, size);
-      expect(visible, hasLength(19));
+      // 19 projects with 2 running workers on the first = 20 individual cards.
+      expect(visible, hasLength(20));
       expect(find.byType(AdHocWorkerCard), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
