@@ -1271,6 +1271,18 @@ barge-in.
     (or drops with an `idle`), and `NativeAudio` keeps a **watchdog**: `idleGrace` (5 s) after the
     queued voice should have ended with no `idle`, it logs `audio: no idle from the engine…`, takes
     it as idle and stops the native player.
+- **Adaptive ambient noise floor (`NoiseFloorGate`, `lib/voice/noise_floor.dart`).** Placed in the
+  live mic pipeline right before Silero VAD (`Listener.vadThreshold = 0.55`, `endSilence = 0.4 s`,
+  `minSpeechDuration = 0.25 s`, `maxSpeechDuration = 30 s`; applies identically to Mac and Android
+  mic streams). Continuously estimates background RMS on non-speech frames (`!vad.isDetected()`,
+  frozen while speaking so AGC gain dips never corrupt it) using a rolling 20th-percentile window
+  (48 frames ≈ 1.5 s) plus asymmetric EMA (`downAlpha = 0.12` fast drop when the room gets quiet,
+  `upAlpha = 0.08` slow rise on sustained room noise), clamped to `[0.0015, 0.035]` so quiet rooms
+  capture soft speech and constant loud noise/music never makes Minerva deaf. Frames below the
+  hysteresis thresholds (`openRatio = 2.2` / `minOpenMargin = 0.0035`, `closeRatio = 1.45` /
+  `minCloseMargin = 0.0018`) hold open for `hangoverFrames = 4` (~128 ms) to preserve word endings
+  and then fade smoothly to zero so steady room noise closes utterances promptly instead of holding
+  Silero VAD open (raw audio stays in `history` for `preRoll`).
 - **Voice barge-in.** The mic is always listening. If the VAD sees 0.3 s of continuous speech while
   the assistant is thinking or speaking: stop playback, drop queued sentences, send the stream-json
   `interrupt`. The new utterance becomes the next turn. Partial answers stay on the display.

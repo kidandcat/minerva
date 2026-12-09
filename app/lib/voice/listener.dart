@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 
+import 'noise_floor.dart';
 import 'wake_word.dart';
 
 /// Something the listener heard.
@@ -62,6 +63,7 @@ class Listener {
     this._aliasHotwords,
   );
 
+  static const double vadThreshold = 0.55;
   static const double endSilence = 0.4;
   static const double bargeInSeconds = 0.3;
 
@@ -729,7 +731,7 @@ class Listener {
       final vadConfig = so.VadModelConfig(
         sileroVad: so.SileroVadModelConfig(
           model: vadModel,
-          threshold: 0.5,
+          threshold: vadThreshold,
           minSilenceDuration: endSilence,
           minSpeechDuration: 0.25,
           maxSpeechDuration: 30,
@@ -841,6 +843,7 @@ class Listener {
       var speechRun = 0;
       var announced = false;
       var vadOnly = false;
+      final noiseGate = NoiseFloorGate();
       // The latest audio fed to the VAD, for [preRoll]; [fed] counts the samples since its last
       // reset, as its segments' start does.
       final history = Float32List(32 * 16000);
@@ -953,6 +956,7 @@ class Listener {
             if (announced) out.send('dropped');
             buf = Float32List(0);
             vad.reset();
+            noiseGate.resetGate();
             fed = 0;
             speechRun = 0;
             announced = false;
@@ -966,6 +970,7 @@ class Listener {
             if (announced) out.send('dropped');
             buf = Float32List(0);
             vad.reset();
+            noiseGate.resetGate();
             fed = 0;
             speechRun = 0;
             announced = false;
@@ -975,13 +980,14 @@ class Listener {
           if (buf.isNotEmpty) {
             final padded = Float32List(win)..setAll(0, buf);
             remember(padded);
-            vad.acceptWaveform(padded);
+            vad.acceptWaveform(noiseGate.process(padded, speechActive: vad.isDetected()));
             buf = Float32List(0);
           }
           vad.flush();
           drain(flushed: true);
           if (announced) out.send('dropped');
           vad.reset();
+          noiseGate.resetGate();
           fed = 0;
           speechRun = 0;
           announced = false;
@@ -992,6 +998,7 @@ class Listener {
           if (announced) out.send('dropped');
           buf = Float32List(0);
           vad.reset();
+          noiseGate.resetGate();
           fed = 0;
           speechRun = 0;
           announced = false;
@@ -1007,7 +1014,7 @@ class Listener {
         while (merged.length - i >= win) {
           final w = Float32List.sublistView(merged, i, i + win);
           if (!vadOnly) remember(w);
-          vad.acceptWaveform(w);
+          vad.acceptWaveform(noiseGate.process(w, speechActive: vad.isDetected()));
           i += win;
           if (vad.isDetected()) {
             speechRun++;

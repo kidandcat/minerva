@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -233,6 +234,39 @@ void main() {
       listener.setVadOnly(false);
       await listener.flush().timeout(const Duration(seconds: 10));
       expect(flushedEvents.whereType<Utterance>(), isEmpty, reason: 'muted speech must not leak after unmute');
+
+      // Adaptive noise floor: calibrates on steady background noise, captures speech on top,
+      // and closes the utterance naturally without flush() even while background noise continues.
+      flushedEvents.clear();
+      final rng = Random(42);
+      Float32List steadyNoise(int count, double rms) {
+        final buf = Float32List(count);
+        for (var i = 0; i < count; i++) {
+          buf[i] = (rng.nextDouble() * 2 - 1) * rms * 1.7320508;
+        }
+        return buf;
+      }
+
+      // 2.5 s of steady background noise (0.015 RMS) calibrates the ambient floor without triggering STT.
+      final warmupNoise = steadyNoise(40000, 0.015);
+      for (var i = 0; i < warmupNoise.length; i += 512) {
+        final stop = i + 512 < warmupNoise.length ? i + 512 : warmupNoise.length;
+        listener.add(Float32List.sublistView(warmupNoise, i, stop));
+      }
+      // Speech mixed on top of the same steady background noise, followed by 1.2 s of continuing noise.
+      final noisyFuture = listener.events.where((e) => e is Utterance).cast<Utterance>().first;
+      final noisySpeech = Float32List(rawCut.length + 19200);
+      final bgAfter = steadyNoise(noisySpeech.length, 0.015);
+      for (var i = 0; i < noisySpeech.length; i++) {
+        noisySpeech[i] = bgAfter[i] + (i < rawCut.length ? rawCut[i] : 0.0);
+      }
+      for (var i = 0; i < noisySpeech.length; i += 512) {
+        final stop = i + 512 < noisySpeech.length ? i + 512 : noisySpeech.length;
+        listener.add(Float32List.sublistView(noisySpeech, i, stop));
+      }
+      final noisyUtterance = await noisyFuture.timeout(const Duration(seconds: 10));
+      expect(noisyUtterance.text.toLowerCase(), contains('hora'));
+      listener.reset();
 
       // Live switch to English (unloads Spanish specialist, keeps Parakeet v3 + Minerva hotword).
       await listener.setLanguage('en');
