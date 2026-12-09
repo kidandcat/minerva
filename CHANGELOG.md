@@ -5,6 +5,25 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-09
+
+### Changed
+
+- **Polite voice behavior while mic is muted (Mac and phone)**: while muted (amber orb, output
+  still audible), Minerva runs Silero VAD only—without running STT or dispatching commands—so it
+  waits for silence before speaking ready replies or notices, and pauses playback if someone starts
+  speaking instead of cancelling the turn, resuming automatically after 0.6 s of silence.
+- **Individual cards for concurrent project workers (Mac and phone)**: when a project has multiple
+  workers running at the same time, each running worker renders on its own card with its own
+  elapsed time, model, title, and progress note instead of collapsing behind `+N más`.
+
+### Fixed
+
+- **Flush in-progress speech on mic mute (Mac and phone)**: muting the microphone (space bar,
+  `⌘⇧M`, orb click/tap, or menu) now flushes any utterance currently buffered in the VAD instead of
+  resetting and discarding it, preserving armed wake-word and barge-in state for that utterance and
+  sending nothing on silence.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added
@@ -160,7 +179,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/kidandcat/minerva/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/kidandcat/minerva/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/kidandcat/minerva/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kidandcat/minerva/compare/v1.0.0...v1.1.0
