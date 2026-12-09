@@ -5,22 +5,82 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-09
+
+### Added
+
+- **Richer display views and auto-fit**: views that do not fit shrink smoothly (down to 62%) before
+  clipping. Added six display node types (`steps`, `checklist`, `callout`, `code`, `chart`, and
+  `metric`), sparklines in `stats`, and bulleted/numbered lists in `text`.
+- **Direct-to-project webhooks and deterministic filters**: webhooks can route directly to a project
+  worker (`project`), filter payloads on host with JSON Pointer rules before waking any LLM
+  (0 tokens), and dry-run payloads with the `test` action. Webhook workers run with restricted tools
+  and secret-file isolation.
+- **Silent routines**: routines support a `check_script` pre-check (skipping the LLM at 0 tokens
+  when there is nothing to report) and `routine_no_update` so project routine workers can finish
+  quietly without interrupting voice chat.
+- **Workers can ask the user**: background workers can pause and ask a question with `ask_user`,
+  which the brain passes along and answers through `message_worker`; worker cards indicate when a
+  worker is waiting for an answer.
+- **Blue-mode fingerprint button (Mac and phone)**: one-tap "It's me" / fingerprint button while in
+  automatic wake-word blue mode to confirm the owner via biometrics/PIN and restore owner level 3.
+
 ### Changed
 
-- The worker cards at the right of the orb get denser the same way: full cards while they fit, then
-  two-line cards (title, status icon and time, then the project and the latest note on one line), then
-  one-line rows, so 16–27 workers fit instead of 4. A running worker's card always keeps its two lines.
-- The mouse cursor hides after resting 3 seconds over Minerva's full view and comes back as soon as
-  it moves. Clicks, the orb and other apps are not affected.
-- The orb no longer draws three fixed rings (the gyroscope orbits with comets) around the shell: they
-  looked like background workers that did not exist. Only real workers get a ring now.
+- **Orb click toggles mic-only mute**: clicking the central orb, corner orb, or floating overlay orb
+  toggles mic-only mute (double-clicking the floating orb opens the full view). Tapping the orb or
+  the mic-muted note on the phone now toggles desktop mic mute as well. Mic-muted state uses an
+  amber tint; red is reserved for output muted.
+- **Floating widgets removed**: showing a view while minimized to the floating orb brings back the
+  full window instead of floating widget panels; dropped the `at` parameter from `show`, `html`, and
+  `graph`.
 
-- The project cards at the left of the orb get denser when there are many: full cards while they fit,
-  then two-line cards (name, status and time, one line of what is going on), then one-line rows, so
-  10–25 projects fit instead of 6. A running worker's card always keeps its two lines.
-- Idle compaction runs after 4 quiet minutes instead of 5, so `/compact` reads the conversation while
-  Anthropic's 5-minute prompt cache is still warm instead of paying a full cold read. When something is
-  still going on it retries every 5 s until 15 s before the cache expires, then waits for new activity.
+### Fixed
+
+- **Telegram stall and interrupted turns**: native macOS audio now recovers from
+  `AVAudioEngineConfigurationChange` and adds a Dart playback-idle watchdog so a stopped engine can
+  no longer leave `isPlaying` stuck and hold Telegram messages or notices. Interrupted Telegram
+  turns now send their partial reply instead of dropping it.
+- **Phone mode voice checks**: fixed false blue-orb wake-word activations and spurious fingerprint
+  prompts while using phone mode.
+- **Display layout**: fixed grid-card badges overlapping titles, natural table column widths and
+  markdown rendering in cells, chip/button overflow on phone screens, and equal-height `stats` rows.
+
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- **Graph display node and tool**: `graph` renders layered (dagre), tree, and force-directed
+  diagrams with ports, highlights, and animated steps.
+- **Dedicated computer-use worker and background input**: computer use runs as its own worker with a
+  configurable model, can be delegated to by plain workers, and posts clicks/keys/scrolls to
+  background apps without stealing focus.
+- **Deferred tool loading**: Claude and Antigravity load core tools upfront and the rest on demand,
+  cutting per-turn input tokens significantly.
+- **Phone projects and workers page**: view projects and running workers directly from the phone
+  remote.
+- **Settings and voice**: configurable assistant name, wake-word aliases, and wake mode in Settings;
+  language-aware local STT with wake-word hotword boosting; `vault_save` tool; Telegram video,
+  video note, and animation support; Home button in the status bar.
+
+### Changed
+
+- **Mic-only mute**: space bar (while the full view is open), `⌘⇧M`, and the menu bar toggle
+  mic-only mute while Minerva keeps speaking.
+- **Denser project and worker cards**: cards step down from full cards to two-line cards and
+  one-line rows as more projects/workers are added (running workers keep two lines).
+- **Orb and cursor**: cursor hides after 3 s resting over the full view; fixed gyroscope orbits
+  removed from the orb so only running workers draw rings.
+- **Idle compaction**: runs after 4 quiet minutes (while Anthropic's 5-minute prompt cache is still
+  warm) with retries when busy.
+- **Smaller tool images**: screen captures and snapshots sent as ≤1024 px JPEG.
+
+### Fixed
+
+- Fixed main-thread hangs on very large command output with bounded output capture and single-pass
+  Aho-Corasick secret scrubbing.
+- Fixed Chrome `SIGTRAP` crashes during background computer use, `html` CSP blocking inline styles,
+  `vault_request` cast error, usage projection edge cases, and Antigravity image reading.
 
 ## [1.1.0] - 2026-11-30
 
@@ -100,6 +160,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/kidandcat/minerva/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/kidandcat/minerva/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/kidandcat/minerva/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/kidandcat/minerva/releases/tag/v1.0.0
