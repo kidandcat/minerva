@@ -81,6 +81,7 @@ class PhoneHost extends ChangeNotifier {
   // Voice.
   int _sent = 0;
   bool playing = false;
+  bool paused = false;
 
   // Display calls waiting for the phone's result.
   int _nextId = 0;
@@ -99,6 +100,7 @@ class PhoneHost extends ChangeNotifier {
         if (m['up'] == true) {
           _sent = 0;
           playing = false;
+          paused = false;
           link.send({'t': 'hello', 'rate': playRate});
         } else if (active) {
           _leave();
@@ -130,6 +132,7 @@ class PhoneHost extends ChangeNotifier {
         final n = (m['n'] as num?)?.toInt() ?? 0;
         if (playing && n >= _sent) {
           playing = false;
+          paused = false;
           onIdle?.call();
         }
       case 'event':
@@ -161,6 +164,7 @@ class PhoneHost extends ChangeNotifier {
   void _leave() {
     active = false;
     playing = false;
+    paused = false;
     control = null;
     for (final c in _pending.values) {
       c.complete(null);
@@ -180,8 +184,21 @@ class PhoneHost extends ChangeNotifier {
     link.sendAudio(RemoteProtocol.kindVoice, samples);
   }
 
+  void pauseVoice() {
+    if (!active || !playing || paused) return;
+    paused = true;
+    link.send({'t': 'pause'});
+  }
+
+  void resumeVoice() {
+    if (!active || !paused) return;
+    paused = false;
+    link.send({'t': 'resume'});
+  }
+
   void stopVoice() {
     playing = false;
+    paused = false;
     if (active) link.send({'t': 'stop'});
   }
 

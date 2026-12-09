@@ -208,6 +208,32 @@ void main() {
       final streamed = await nextUtterance.timeout(const Duration(seconds: 10));
       expect(WakeWord.strip(streamed.text), '');
 
+      // VAD-only mode (mic muted) detects speech start and end without running STT or emitting Utterance.
+      flushedEvents.clear();
+      listener.setVadOnly(true);
+      final vadClip = Float32List(noTrail.length + 16000)..setAll(0, noTrail);
+      for (var i = 0; i < vadClip.length; i += 512) {
+        final stop = i + 512 < vadClip.length ? i + 512 : vadClip.length;
+        listener.add(Float32List.sublistView(vadClip, i, stop));
+      }
+      await listener.events
+          .where((e) => e is SpeechDropped)
+          .first
+          .timeout(const Duration(seconds: 10));
+      expect(flushedEvents.whereType<SpeechStarted>(), isNotEmpty);
+      expect(flushedEvents.whereType<SpeechDropped>(), isNotEmpty);
+      expect(flushedEvents.whereType<Utterance>(), isEmpty, reason: 'VAD-only mode must never emit Utterance');
+
+      // Leaving VAD-only mode drops any mid-sentence muted speech so it is never transcribed on unmute.
+      flushedEvents.clear();
+      for (var i = 0; i < noTrail.length; i += 512) {
+        final stop = i + 512 < noTrail.length ? i + 512 : noTrail.length;
+        listener.add(Float32List.sublistView(noTrail, i, stop));
+      }
+      listener.setVadOnly(false);
+      await listener.flush().timeout(const Duration(seconds: 10));
+      expect(flushedEvents.whereType<Utterance>(), isEmpty, reason: 'muted speech must not leak after unmute');
+
       // Live switch to English (unloads Spanish specialist, keeps Parakeet v3 + Minerva hotword).
       await listener.setLanguage('en');
       expect(listener.language, 'en');

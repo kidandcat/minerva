@@ -67,7 +67,7 @@ void main() {
     expect(got, [false, true]);
   });
 
-  test('phone sends prior mic audio before mic_mute{on: true} and drops subsequent mic audio while muted', () {
+  test('phone orders prior mic audio before mic_mute{on: true} and keeps streaming for VAD without orb energy', () {
     final r = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
     addTearDown(r.dispose);
     final events = <String>[];
@@ -79,22 +79,51 @@ void main() {
 
     r.handleMessage({'t': 'hello'});
 
-    // Speech audio captured before tapping mute is sent first.
-    r.handleMicForTest(Float32List(512));
-    // Tapping mute sends mic_mute{on: true} strictly after the prior audio frames.
+    final loud = Float32List(512)..fillRange(0, 512, 0.5);
+    // Speech audio captured before tapping mute is sent first (and drives presence energy).
+    r.handleMicForTest(loud);
+    expect(r.presence.level, greaterThan(0));
+    // Tapping mute sends mic_mute{on: true} strictly after prior audio and clears presence energy.
     r.toggleMicMute();
-    // Audio captured after tapping mute is not sent.
-    r.handleMicForTest(Float32List(512));
-    // Unmuting resumes sending audio after mic_mute{on: false}.
+    expect(r.presence.level, 0);
+    // Audio captured after tapping mute still travels strictly after mic_mute{on: true} for desktop
+    // VAD-only polite listening, without pulsing the muted orb.
+    r.handleMicForTest(loud);
+    expect(r.presence.level, 0);
+    // Unmuting resumes normal listening after mic_mute{on: false}.
     r.toggleMicMute();
-    r.handleMicForTest(Float32List(256));
+    r.handleMicForTest(Float32List(256)..fillRange(0, 256, 0.5));
+    expect(r.presence.level, greaterThan(0));
 
     expect(events, [
       'audio:512',
       'msg:mic_mute:true',
+      'audio:512',
       'msg:mic_mute:false',
       'audio:256',
     ]);
+  });
+
+  test('PhoneHost pauseVoice/resumeVoice tracks paused state and RemoteAssistant forwards pause/resume', () async {
+    final host = PhoneHost(relay: 'ws://127.0.0.1:1', key: 'k' * 43, playRate: 24000, log: DisplayLog());
+    addTearDown(host.close);
+
+    host.handleMessage({'t': 'hello', 'w': 360, 'h': 740, 'platform': 'android'});
+    host.sendVoice(Float32List(64));
+    expect(host.playing, isTrue);
+    expect(host.paused, isFalse);
+
+    host.pauseVoice();
+    expect(host.playing, isTrue);
+    expect(host.paused, isTrue);
+
+    host.resumeVoice();
+    expect(host.playing, isTrue);
+    expect(host.paused, isFalse);
+
+    host.stopVoice();
+    expect(host.playing, isFalse);
+    expect(host.paused, isFalse);
   });
 
   test('phone mic_mute{on: true} flushes in-progress speech on the desktop Assistant', () async {

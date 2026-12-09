@@ -40,8 +40,10 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     @Volatile private var running = false
 
     private val queue = LinkedBlockingQueue<FloatArray>()
+    private val pauseLock = Object()
     @Volatile private var generation = 0
     @Volatile private var playing = false
+    @Volatile private var paused = false
 
     /** When what was written to the track so far will have been heard (elapsedRealtime, ms). */
     @Volatile private var playEndsAt = 0L
@@ -119,11 +121,25 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         }
     }
 
+    private fun waitWhilePaused() {
+        synchronized(pauseLock) {
+            while (paused && running) {
+                try {
+                    pauseLock.wait(50)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
+
     private fun playLoop() {
         while (running) {
+            waitWhilePaused()
+            if (!running) break
             val samples = queue.poll(30, TimeUnit.MILLISECONDS)
             if (samples == null) {
-                if (playing && queue.isEmpty() && SystemClock.elapsedRealtime() >= playEndsAt) {
+                if (playing && !paused && queue.isEmpty() && SystemClock.elapsedRealtime() >= playEndsAt) {
                     playing = false
                     emit(mapOf("t" to "idle"))
                 }
@@ -132,8 +148,10 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             val gen = generation
             val t = track ?: continue
             var offset = 0
-            // Small slices, so a stop() takes effect at once.
+            // Small slices, so a stop() or pause() takes effect at once.
             while (offset < samples.size && running && gen == generation) {
+                waitWhilePaused()
+                if (!running || gen != generation) break
                 val n = minOf(PLAY_SLICE, samples.size - offset)
                 val slice = samples.copyOfRange(offset, offset + n)
                 val written = t.write(slice, 0, n, AudioTrack.WRITE_BLOCKING)
@@ -153,8 +171,31 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         queue.offer(samples)
     }
 
+    /** Pauses playback without discarding queued audio so [resume] continues where it left off. */
+    fun pause() {
+        synchronized(pauseLock) {
+            if (paused || !playing) return
+            paused = true
+            track?.pause()
+        }
+    }
+
+    /** Resumes playback paused by [pause]. */
+    fun resume() {
+        synchronized(pauseLock) {
+            if (!paused) return
+            paused = false
+            track?.play()
+            pauseLock.notifyAll()
+        }
+    }
+
     /** Drops everything queued or playing (barge-in). */
     fun stop() {
+        synchronized(pauseLock) {
+            paused = false
+            pauseLock.notifyAll()
+        }
         generation++
         queue.clear()
         track?.let {
@@ -169,6 +210,10 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
 
     @Synchronized
     fun release() {
+        synchronized(pauseLock) {
+            paused = false
+            pauseLock.notifyAll()
+        }
         running = false
         micThread?.join(500)
         playThread?.join(500)

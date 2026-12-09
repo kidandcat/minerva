@@ -23,12 +23,14 @@ class NativeAudio {
   final _idle = StreamController<void>.broadcast();
   StreamSubscription<dynamic>? _sub;
   bool _playing = false;
+  bool _paused = false;
   bool _running = false;
   bool _micMuted = false;
   int _playRate = 44100;
 
   /// When what was queued should have finished playing, and the check after it.
   DateTime _playsUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _remaining = Duration.zero;
   Timer? _watchdog;
 
   /// Echo-cancelled mic audio, 16 kHz mono.
@@ -41,6 +43,9 @@ class NativeAudio {
   Stream<void> get idle => _idle.stream;
 
   bool get isPlaying => _playing;
+
+  /// Playback is paused without discarding queued audio ([pause] / [resume]).
+  bool get isPaused => _paused;
 
   /// The engine is on: the Mac's mic is open and its speaker plays.
   bool get running => _running;
@@ -55,9 +60,11 @@ class NativeAudio {
         case 'mic':
           if (!_micMuted) _mic.add(m['d'] as Float32List);
         case 'out':
-          _out.add((m['d'] as Float32List, m['sr'] as int));
+          if (!_paused) _out.add((m['d'] as Float32List, m['sr'] as int));
         case 'idle':
           _playing = false;
+          _paused = false;
+          _remaining = Duration.zero;
           _watchdog?.cancel();
           _idle.add(null);
       }
@@ -82,6 +89,8 @@ class NativeAudio {
   Future<void> shutdown() async {
     _running = false;
     _playing = false;
+    _paused = false;
+    _remaining = Duration.zero;
     _watchdog?.cancel();
     await _methods.invokeMethod('shutdown');
   }
@@ -94,27 +103,72 @@ class NativeAudio {
       return;
     }
     _playing = true;
-    final now = DateTime.now();
-    final from = _playsUntil.isAfter(now) ? _playsUntil : now;
-    _playsUntil = from.add(Duration(microseconds: samples.length * Duration.microsecondsPerSecond ~/ _playRate));
-    _watchdog?.cancel();
-    _watchdog = Timer(_playsUntil.difference(now) + idleGrace, _noIdle);
+    final dur = Duration(microseconds: samples.length * Duration.microsecondsPerSecond ~/ _playRate);
+    if (_paused) {
+      _remaining += dur;
+    } else {
+      final now = DateTime.now();
+      final from = _playsUntil.isAfter(now) ? _playsUntil : now;
+      _playsUntil = from.add(dur);
+      _watchdog?.cancel();
+      _watchdog = Timer(_playsUntil.difference(now) + idleGrace, _noIdle);
+    }
     await _methods.invokeMethod('play', samples);
+  }
+
+  /// Pauses playback without discarding queued audio so [resume] continues where it left off.
+  Future<void> pause() async {
+    if (_paused || !_playing) return;
+    _paused = true;
+    _watchdog?.cancel();
+    final now = DateTime.now();
+    _remaining = _playsUntil.isAfter(now) ? _playsUntil.difference(now) : Duration.zero;
+    if (!_running) return;
+    try {
+      await _methods.invokeMethod('pause');
+    } on MissingPluginException {
+      // Tests or platforms without a native pause handler.
+    }
+  }
+
+  /// Resumes playback paused by [pause].
+  Future<void> resume() async {
+    if (!_paused) return;
+    _paused = false;
+    if (_playing) {
+      final now = DateTime.now();
+      _playsUntil = now.add(_remaining);
+      _remaining = Duration.zero;
+      _watchdog?.cancel();
+      _watchdog = Timer(_playsUntil.difference(now) + idleGrace, _noIdle);
+    } else {
+      _remaining = Duration.zero;
+    }
+    if (!_running) return;
+    try {
+      await _methods.invokeMethod('resume');
+    } on MissingPluginException {
+      // Tests or platforms without a native resume handler.
+    }
   }
 
   /// The engine never said the queue drained: it is idle all the same, and what it may still
   /// hold is dropped.
   void _noIdle() {
-    if (!_playing) return;
+    if (!_playing || _paused) return;
     debugPrint('audio: no idle from the engine ${idleGrace.inSeconds}s after its voice should have ended; '
         'taking it as idle');
     _playing = false;
+    _paused = false;
+    _remaining = Duration.zero;
     _idle.add(null);
     if (_running) unawaited(_methods.invokeMethod('stop').catchError((Object _) {}));
   }
 
   Future<void> stop() async {
     _playing = false;
+    _paused = false;
+    _remaining = Duration.zero;
     _watchdog?.cancel();
     _playsUntil = DateTime.fromMillisecondsSinceEpoch(0);
     if (!_running) {

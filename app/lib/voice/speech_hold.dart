@@ -4,11 +4,12 @@ import 'dart:async';
 /// text and the language it is spoken in (null: the brain's).
 typedef HeldSentence = ({int generation, String text, String? lang});
 
-/// With the wake word mode on, other people are talking around the Mac: Minerva does not start
-/// talking over them. A reply that is ready while somebody speaks waits until they stop (and
-/// [silence] goes by without anyone starting again), [cap] at most, and is then spoken in order
-/// ([release]). Only the start waits: once her voice is out, sentences go straight to it, and
-/// talking over it stops it as before (`WakeWord.interrupts`).
+/// With the wake word mode on or the microphone muted, other people may be talking around the Mac:
+/// Minerva does not start talking over them. A reply that is ready while somebody speaks waits
+/// until they stop (and [silence] goes by without anyone starting again) — [cap] at most unless
+/// held uncapped (mic muted) — and is then spoken in order ([release]). Only the start waits:
+/// once her voice is out, sentences go straight to it, and talking over it either stops it
+/// (`WakeWord.interrupts`) or pauses and resumes it while the mic is muted.
 class SpeechHold {
   SpeechHold({
     required this.release,
@@ -25,22 +26,24 @@ class SpeechHold {
   Timer? _silenceTimer;
   Timer? _capTimer;
 
-  /// Whether a sentence ready to be spoken must wait: the wake word mode is on, somebody is
-  /// speaking and Minerva is not (nor is the turn answered on Telegram).
+  /// Whether a sentence ready to be spoken must wait: wake word mode or mic-muted polite mode is
+  /// on, somebody is speaking and Minerva is not (nor is the turn answered on Telegram).
   static bool waits({
     required bool wakeActive,
+    bool micMuted = false,
     required bool userSpeaking,
     required bool speaking,
     required bool telegram,
   }) =>
-      wakeActive && userSpeaking && !speaking && !telegram;
+      (wakeActive || micMuted) && userSpeaking && !speaking && !telegram;
 
   /// Some sentence is waiting.
   bool get holding => _sentences.isNotEmpty;
 
-  /// Holds a sentence (after those already held). The first one starts the [cap].
-  void add(int generation, String text, {String? lang}) {
-    if (_sentences.isEmpty) _capTimer = Timer(cap, _release);
+  /// Holds a sentence (after those already held). When [capped] is true (default), the first one
+  /// starts the [cap] timer; when false (mic muted), Minerva waits for genuine silence.
+  void add(int generation, String text, {String? lang, bool capped = true}) {
+    if (_sentences.isEmpty && capped) _capTimer = Timer(cap, _release);
     _sentences.add((generation: generation, text: text, lang: lang));
   }
 
@@ -56,6 +59,9 @@ class SpeechHold {
     _silenceTimer?.cancel();
     _silenceTimer = Timer(silence, _release);
   }
+
+  /// Releases everything held right away (e.g. when unmuting the microphone).
+  void flush() => _release();
 
   /// Drops what is held (the turn was stopped or another one began).
   void clear() {

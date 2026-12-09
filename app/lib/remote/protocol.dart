@@ -22,6 +22,8 @@ import 'dart:typed_data';
 ///                                                     blue mode is active due to another voice; voice
 ///                                                     {c, n}: how sure the last judged utterance
 ///                                                     was the owner's, 0..1, n its sequence)
+///                     pause                           pause queued voice without dropping it (mic-muted barge-in)
+///                     resume                          resume voice paused by pause
 ///                     stop                            drop the queued voice (barge-in)
 ///                     reset                           clear the display (before a replay)
 ///                     tool {id?, name, args}          run a display tool; reply when id is set

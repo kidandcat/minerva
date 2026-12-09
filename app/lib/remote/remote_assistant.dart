@@ -263,6 +263,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _cueN = n.toInt();
         }
         notifyListeners();
+      case 'pause':
+        unawaited(audio.pause());
+        presence.reset();
+      case 'resume':
+        unawaited(audio.resume());
       case 'stop':
         unawaited(audio.stop());
       case 'reset':
@@ -606,9 +611,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void handleMicForTest(Float32List samples) => _onMic(samples);
 
   void _onMic(Float32List samples) {
-    if (muted || micMuted) return;
-    if (!audio.isPlaying) presence.addAudio(samples, 16000);
+    if (muted) return;
+    if (!micMuted && !audio.isPlaying) presence.addAudio(samples, 16000);
     if (!_hostReady) return;
+    // Keep sending echo-cancelled mic frames while micMuted so the desktop's VAD-only
+    // listener can pause/wait politely without transcribing commands.
     onSendAudioForTest?.call(RemoteProtocol.kindMic, samples);
     link.sendAudio(RemoteProtocol.kindMic, samples);
   }

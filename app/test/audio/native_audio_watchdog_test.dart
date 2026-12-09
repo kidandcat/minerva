@@ -82,4 +82,44 @@ void main() {
     expect(idles, hasLength(2));
     await audio.shutdown();
   });
+
+  test('pause suspends the idle watchdog and output stream; resume restores playback to idle', () async {
+    final audio = NativeAudio(idleGrace: const Duration(milliseconds: 50));
+    final idles = <void>[];
+    final outs = <(Float32List, int)>[];
+    final subIdle = audio.idle.listen(idles.add);
+    final subOut = audio.output.listen(outs.add);
+    addTearDown(subIdle.cancel);
+    addTearDown(subOut.cancel);
+    await audio.start(playRate: 1000);
+
+    await audio.play(voice(100));
+    expect(audio.isPlaying, isTrue);
+    expect(audio.isPaused, isFalse);
+
+    await audio.pause();
+    expect(audio.isPlaying, isTrue);
+    expect(audio.isPaused, isTrue);
+    expect(calls, contains('pause'));
+
+    // Output frames while paused are suppressed; waiting well past play+grace does not trip watchdog.
+    sink!.success({'t': 'out', 'd': Float32List.fromList([0.5]), 'sr': 1000});
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(outs, isEmpty);
+    expect(idles, isEmpty);
+    expect(audio.isPlaying, isTrue);
+    expect(audio.isPaused, isTrue);
+
+    // Resuming restores playback and normal idle completion.
+    await audio.resume();
+    expect(audio.isPaused, isFalse);
+    expect(calls, contains('resume'));
+    sink!.success({'t': 'out', 'd': Float32List.fromList([0.5]), 'sr': 1000});
+    sink!.success({'t': 'idle'});
+    await pumpEventQueue();
+    expect(outs, hasLength(1));
+    expect(idles, hasLength(1));
+    expect(audio.isPlaying, isFalse);
+    await audio.shutdown();
+  });
 }

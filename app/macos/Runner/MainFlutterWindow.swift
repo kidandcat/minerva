@@ -604,6 +604,8 @@ final class OutputVolume {
 /// Method channel `minerva/audio`:
 ///   start({playRate})   -> String (formats)  starts the engine
 ///   play(Float32List)   schedules mono samples at playRate
+///   pause()             pauses playback without discarding queued audio
+///   resume()            resumes playback paused by pause()
 ///   stop()              drops everything queued/playing
 ///   setMicMuted(bool)   mutes/unmutes mic capture while keeping playback running
 ///   shutdown()          stops the engine and releases the mic (start again to resume)
@@ -627,6 +629,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
   private var playFormat: AVAudioFormat?
   private let lock = NSLock()
   private var pending = 0
+  private var paused = false
   private var generation = 0
   private var micMuted = false
   private var playRate: Double = 44100
@@ -673,6 +676,12 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
         return
       }
       play(data.data)
+      result(nil)
+    case "pause":
+      pausePlayback()
+      result(nil)
+    case "resume":
+      resumePlayback()
       result(nil)
     case "stop":
       stopPlayback()
@@ -745,7 +754,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
 
     // What is actually being played, for the presence animation.
     player.installTap(onBus: 0, bufferSize: 2048, format: playFormat) { [weak self] buf, _ in
-      guard let self = self, self.isPlaying, let ch = buf.floatChannelData else { return }
+      guard let self = self, self.isPlaying, !self.isPaused, let ch = buf.floatChannelData else { return }
       let data = Data(bytes: ch[0], count: Int(buf.frameLength) * 4)
       self.send(["t": "out", "d": FlutterStandardTypedData(float32: data), "sr": Int(playRate)])
     }
@@ -765,6 +774,12 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     lock.lock()
     defer { lock.unlock() }
     return pending > 0
+  }
+
+  private var isPaused: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return paused
   }
 
   private var isMicMuted: Bool {
@@ -800,7 +815,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
         return
       }
     }
-    if !player.isPlaying { player.play() }
+    if !isPaused && !player.isPlaying { player.play() }
     let buf = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(count))!
     buf.frameLength = AVAudioFrameCount(count)
     _ = data.withUnsafeBytes { raw in memcpy(buf.floatChannelData![0], raw.baseAddress!, count * 4) }
@@ -813,9 +828,37 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
       self.lock.lock()
       if gen == self.generation { self.pending -= 1 }
       let idle = gen == self.generation && self.pending == 0
+      if idle { self.paused = false }
       self.lock.unlock()
       if idle { self.send(["t": "idle"]) }
     }
+  }
+
+  private func pausePlayback() {
+    lock.lock()
+    let active = pending > 0
+    if active { paused = true }
+    lock.unlock()
+    if active { player.pause() }
+  }
+
+  private func resumePlayback() {
+    lock.lock()
+    let wasPaused = paused
+    let hasPending = pending > 0
+    paused = false
+    lock.unlock()
+    guard wasPaused, hasPending, let engine = engine else { return }
+    if !engine.isRunning {
+      do {
+        try engine.start()
+      } catch {
+        NSLog("audio: engine stopped and cannot restart on resume (\(error)); dropping the voice")
+        dropQueued()
+        return
+      }
+    }
+    if !player.isPlaying { player.play() }
   }
 
   /// Forgets what was queued (its completions are ignored) and says the queue is idle.
@@ -823,6 +866,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     lock.lock()
     generation += 1
     pending = 0
+    paused = false
     lock.unlock()
     send(["t": "idle"])
   }
@@ -830,7 +874,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
   private func configurationChanged() {
     guard let engine = engine else { return }
     if engine.isRunning {
-      if !player.isPlaying { player.play() }
+      if !isPaused && !player.isPlaying { player.play() }
       return
     }
     // A rebuild can itself change the configuration: at most one every few seconds.
@@ -856,6 +900,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     lock.lock()
     generation += 1
     pending = 0
+    paused = false
     lock.unlock()
     player.stop()
     player.play()
@@ -871,6 +916,7 @@ final class VoiceAudio: NSObject, FlutterStreamHandler {
     lock.lock()
     generation += 1
     pending = 0
+    paused = false
     lock.unlock()
     player.stop()
     player.removeTap(onBus: 0)

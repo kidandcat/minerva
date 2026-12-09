@@ -561,6 +561,12 @@ class Listener {
   /// Drop buffered audio and any half-detected speech (used when switching audio sources).
   void reset() => _send.send('reset');
 
+  /// When true, the isolate still runs Silero VAD and emits [SpeechStarted] / [SpeechDropped]
+  /// so Minerva knows when somebody is talking in the room, without running STT or speaker
+  /// identification (used while the microphone is muted). Leaving VAD-only mode resets the VAD
+  /// so speech captured while muted is never transcribed.
+  void setVadOnly(bool vadOnly) => _send.send(['vad_only', vadOnly]);
+
   /// Ends the utterance in progress now (as if silence followed) so it is still transcribed, and
   /// resolves once any flushed events have been queued on [events].
   Future<void> flush() {
@@ -834,6 +840,7 @@ class Listener {
       var buf = Float32List(0);
       var speechRun = 0;
       var announced = false;
+      var vadOnly = false;
       // The latest audio fed to the VAD, for [preRoll]; [fed] counts the samples since its last
       // reset, as its segments' start does.
       final history = Float32List(32 * 16000);
@@ -861,6 +868,13 @@ class Listener {
           final front = vad.front();
           final seg = front.samples;
           vad.pop();
+          if (vadOnly) {
+            if (announced && !vad.isDetected()) {
+              announced = false;
+              out.send('dropped');
+            }
+            continue;
+          }
           announced = false;
           final s = speaker;
           final id = s != null && seg.length >= voiceMinSeconds * 16000 ? nextVoice++ : null;
@@ -933,8 +947,31 @@ class Listener {
               .catchError((Object e) => out.send({'id': id, 'error': '$e'}));
           return;
         }
+        if (m is List && m.first == 'vad_only') {
+          final next = m[1] == true;
+          if (vadOnly && !next) {
+            if (announced) out.send('dropped');
+            buf = Float32List(0);
+            vad.reset();
+            fed = 0;
+            speechRun = 0;
+            announced = false;
+          }
+          vadOnly = next;
+          return;
+        }
         if (m is List && m.first == 'flush') {
           final id = m[1] as int;
+          if (vadOnly) {
+            if (announced) out.send('dropped');
+            buf = Float32List(0);
+            vad.reset();
+            fed = 0;
+            speechRun = 0;
+            announced = false;
+            out.send({'flush': id});
+            return;
+          }
           if (buf.isNotEmpty) {
             final padded = Float32List(win)..setAll(0, buf);
             remember(padded);
@@ -969,7 +1006,7 @@ class Listener {
         var i = 0;
         while (merged.length - i >= win) {
           final w = Float32List.sublistView(merged, i, i + win);
-          remember(w);
+          if (!vadOnly) remember(w);
           vad.acceptWaveform(w);
           i += win;
           if (vad.isDetected()) {
@@ -980,6 +1017,10 @@ class Listener {
             }
           } else {
             speechRun = 0;
+            if (vadOnly && announced) {
+              announced = false;
+              out.send('dropped');
+            }
           }
           drain();
         }
@@ -1075,12 +1116,17 @@ class _InOrder {
       if (q is _Waiting) {
         if (!q.done) break;
         _out.add(q.utterance);
+        _queue.removeAt(0);
       } else if (q is Completer<void>) {
+        _queue.removeAt(0);
         if (!q.isCompleted) q.complete();
+        // Yield one microtask so flush() continuations run before any post-flush events.
+        if (_queue.isNotEmpty) scheduleMicrotask(_emit);
+        break;
       } else {
         _out.add(q as HeardEvent);
+        _queue.removeAt(0);
       }
-      _queue.removeAt(0);
     }
     _timer?.cancel();
     _timer = _queue.isEmpty ? null : Timer(voiceTimeout, giveUp);

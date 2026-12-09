@@ -12,6 +12,7 @@ import 'package:minerva/presence/presence.dart';
 import 'package:minerva/telegram/telegram.dart';
 import 'package:minerva/voice/listener.dart';
 import 'package:minerva/voice/model_store.dart';
+import 'package:minerva/voice/speaker.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -142,6 +143,10 @@ void main() {
 
     final assistant = Assistant(models: ModelStore());
     addTearDown(assistant.dispose);
+    final vadModes = <bool>[];
+    final forwardedMic = <Float32List>[];
+    assistant.setVadOnlyForTest = vadModes.add;
+    assistant.addListenerAudioForTest = forwardedMic.add;
     var notifications = 0;
     assistant.addListener(() => notifications++);
 
@@ -152,16 +157,23 @@ void main() {
     await pumpEventQueue();
     expect(assistant.micMuted, isTrue);
     expect(assistant.presence.micMuted, isTrue);
-    expect(assistant.audio.micMuted, isTrue);
+    expect(assistant.audio.micMuted, isFalse, reason: 'capture stays open for VAD-only polite listening');
     expect(assistant.muted, isFalse, reason: 'mic mute must never trigger output [muted] mode');
     expect(assistant.presence.muted, isFalse);
     expect(
       Telegram.turnTag(telegram: false, muted: assistant.muted, reachable: true, phone: '', mutedNote: '[muted]'),
       '',
     );
-    expect(audioCalls, [('setMicMuted', true)]);
+    expect(audioCalls, isEmpty);
+    expect(vadModes, [true]);
     expect(windowCalls, [('setMicMuted', true)]);
     expect(notifications, 1);
+
+    // Mic audio still reaches the listener (for VAD) while muted, without driving orb energy.
+    final loud = Float32List(512)..fillRange(0, 512, 0.5);
+    assistant.handleMicForTest(loud);
+    expect(forwardedMic, hasLength(1));
+    expect(assistant.presence.level, 0);
 
     // Calling setMicMuted(true) again is a no-op.
     assistant.setMicMuted(true);
@@ -172,7 +184,7 @@ void main() {
     expect(assistant.micMuted, isFalse);
     expect(assistant.presence.micMuted, isFalse);
     expect(assistant.audio.micMuted, isFalse);
-    expect(audioCalls.last, ('setMicMuted', false));
+    expect(vadModes, [true, false]);
     expect(windowCalls.last, ('setMicMuted', false));
     expect(notifications, 2);
   });
@@ -371,6 +383,232 @@ void main() {
       // Subsequent speech after unmute still works normally.
       assistant.handleHeardForTest(utterance('Minerva gracias'));
       expect(asked, ['qué tiempo hace', 'gracias']);
+    });
+  });
+
+  group('Assistant polite speech while micMuted', () {
+    const silence = Duration(milliseconds: 35);
+
+    Utterance utterance(String text, {double seconds = 1.2}) {
+      final now = DateTime.now();
+      return Utterance(text, seconds, now, now);
+    }
+
+    Future<(Assistant, List<String>)> startAudioAssistant() async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final audioCalls = <String>[];
+      messenger.setMockMethodCallHandler(audioChannel, (call) async {
+        audioCalls.add(call.method);
+        if (call.method == 'start') return 'in=48000Hz/1ch play=1000Hz';
+        return null;
+      });
+      messenger.setMockStreamHandler(
+        audioEvents,
+        MockStreamHandler.inline(onListen: (args, events) {}, onCancel: (args) {}),
+      );
+      messenger.setMockMethodCallHandler(windowChannel, (call) async => null);
+
+      final assistant = Assistant(models: ModelStore(), speechSilence: silence);
+      addTearDown(() async {
+        await assistant.audio.shutdown();
+        assistant.dispose();
+      });
+      await assistant.audio.start(playRate: 1000);
+      return (assistant, audioCalls);
+    }
+
+    test('waits before speaking while someone is talking in micMuted, then speaks after silence', () async {
+      final (assistant, _) = await startAudioAssistant();
+      final spoken = <String>[];
+      final asked = <String>[];
+      final vadModes = <bool>[];
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+      assistant.askForTest = asked.add;
+      assistant.setVadOnlyForTest = vadModes.add;
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+      expect(vadModes, [true]);
+
+      // Somebody starts talking in the room (VAD-only SpeechStarted).
+      assistant.handleHeardForTest(SpeechStarted());
+      expect(assistant.userSpeakingForTest, isTrue);
+
+      // Minerva has a reply/notice ready to speak: must hold it until silence.
+      assistant.sayForTest('El worker terminó.');
+      assistant.sayForTest('Todo está listo.');
+      expect(spoken, isEmpty);
+      expect(assistant.speechHoldingForTest, isTrue);
+      expect(assistant.busy, isTrue);
+
+      // Speech ends, then someone speaks again before silence elapses: timer resets.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence ~/ 2);
+      expect(spoken, isEmpty);
+      assistant.handleHeardForTest(SpeechStarted());
+      await Future<void>.delayed(silence * 2);
+      expect(spoken, isEmpty);
+
+      // Genuine silence returns: Minerva speaks both sentences in order.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence * 2);
+      expect(spoken, ['El worker terminó.', 'Todo está listo.']);
+      expect(assistant.speechHoldingForTest, isFalse);
+      expect(asked, isEmpty, reason: 'no commands may be dispatched while micMuted');
+    });
+
+    test('pauses playback immediately on barge-in in micMuted, queues incoming TTS, and resumes after silence', () async {
+      final (assistant, audioCalls) = await startAudioAssistant();
+      final spoken = <String>[];
+      final asked = <String>[];
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+
+      // Minerva starts speaking a two-sentence reply.
+      final gen = assistant.generationForTest;
+      assistant.sayForTest('Primera frase.');
+      assistant.sayForTest('Segunda frase.');
+      expect(spoken, ['Primera frase.', 'Segunda frase.']);
+
+      // First sentence finishes TTS and starts playing.
+      assistant.handleSpeechForTest(Speech(gen, 'Primera frase.', Float32List(200)));
+      await pumpEventQueue();
+      expect(assistant.audio.isPlaying, isTrue);
+      expect(assistant.audio.isPaused, isFalse);
+      expect(audioCalls.where((c) => c == 'play'), hasLength(1));
+
+      // Somebody starts talking over Minerva while micMuted: pause immediately without cancelling!
+      assistant.handleHeardForTest(SpeechStarted());
+      await pumpEventQueue();
+      expect(assistant.speechPausedForTest, isTrue);
+      expect(assistant.audio.isPaused, isTrue);
+      expect(assistant.generationForTest, gen, reason: 'reply must not be cancelled or discarded');
+      expect(audioCalls, contains('pause'));
+      expect(audioCalls, isNot(contains('stop')));
+
+      // Second sentence finishes TTS while paused: queued instead of played over the speaker.
+      assistant.handleSpeechForTest(Speech(gen, 'Segunda frase.', Float32List(200)));
+      await pumpEventQueue();
+      expect(audioCalls.where((c) => c == 'play'), hasLength(1));
+
+      // Person finishes talking, pauses briefly, then speaks again: still paused.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence ~/ 2);
+      expect(assistant.speechPausedForTest, isTrue);
+      assistant.handleHeardForTest(SpeechStarted());
+      await Future<void>.delayed(silence * 2);
+      expect(assistant.speechPausedForTest, isTrue);
+      expect(audioCalls, isNot(contains('resume')));
+
+      // Person finally stops talking and silence elapses: resumes player and plays queued chunk 2.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence * 2);
+      expect(assistant.speechPausedForTest, isFalse);
+      expect(assistant.audio.isPaused, isFalse);
+      expect(audioCalls, contains('resume'));
+      expect(audioCalls.where((c) => c == 'play'), hasLength(2));
+      expect(audioCalls.indexOf('resume'), lessThan(audioCalls.lastIndexOf('play')));
+      expect(asked, isEmpty);
+    });
+
+    test('pauses TTS chunk arriving after someone starts talking mid-synthesis in micMuted', () async {
+      final (assistant, audioCalls) = await startAudioAssistant();
+      assistant.speakForTest = (gen, text, lang) {};
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+
+      final gen = assistant.generationForTest;
+      assistant.sayForTest('Aviso importante.');
+      // Speech starts while TTS is still synthesizing (before audio.play).
+      assistant.handleHeardForTest(SpeechStarted());
+      expect(assistant.speechPausedForTest, isTrue);
+
+      assistant.handleSpeechForTest(Speech(gen, 'Aviso importante.', Float32List(150)));
+      await pumpEventQueue();
+      expect(audioCalls.where((c) => c == 'play'), isEmpty);
+
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence * 2);
+      expect(assistant.speechPausedForTest, isFalse);
+      expect(audioCalls.where((c) => c == 'play'), hasLength(1));
+    });
+
+    test('never dispatches commands in micMuted even if an Utterance event arrives after flush', () async {
+      final (assistant, _) = await startAudioAssistant();
+      final asked = <String>[];
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.handleHeardForTest(utterance('apaga las luces'));
+      assistant.handleHeardForTest(SpeechDropped());
+      await pumpEventQueue();
+
+      expect(asked, isEmpty);
+      expect(assistant.lastHeard, isEmpty);
+      expect(assistant.userSpeakingForTest, isFalse);
+    });
+
+    test('unmuting while paused resumes playback immediately and exits VAD-only mode', () async {
+      final (assistant, audioCalls) = await startAudioAssistant();
+      final vadModes = <bool>[];
+      assistant.speakForTest = (gen, text, lang) {};
+      assistant.setVadOnlyForTest = vadModes.add;
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+
+      final gen = assistant.generationForTest;
+      assistant.sayForTest('Mensaje pausado.');
+      assistant.handleSpeechForTest(Speech(gen, 'Mensaje pausado.', Float32List(200)));
+      await pumpEventQueue();
+
+      assistant.handleHeardForTest(SpeechStarted());
+      await pumpEventQueue();
+      expect(assistant.speechPausedForTest, isTrue);
+      expect(audioCalls, contains('pause'));
+
+      assistant.setMicMuted(false);
+      await pumpEventQueue();
+      expect(assistant.micMuted, isFalse);
+      expect(assistant.speechPausedForTest, isFalse);
+      expect(vadModes, [true, false]);
+      expect(audioCalls, contains('resume'));
+    });
+
+    test('normal barge-in when micMuted is false still stops playback and accepts the user command', () async {
+      final (assistant, audioCalls) = await startAudioAssistant();
+      final asked = <String>[];
+      assistant.speakForTest = (gen, text, lang) {};
+      assistant.askForTest = asked.add;
+
+      final gen = assistant.generationForTest;
+      assistant.sayForTest('Respuesta larga.');
+      assistant.handleSpeechForTest(Speech(gen, 'Respuesta larga.', Float32List(200)));
+      await pumpEventQueue();
+      expect(assistant.audio.isPlaying, isTrue);
+
+      // Unmuted barge-in stops playback, increments generation, and listens to the command.
+      assistant.handleHeardForTest(SpeechStarted());
+      await pumpEventQueue();
+      expect(assistant.speechPausedForTest, isFalse);
+      expect(assistant.generationForTest, greaterThan(gen));
+      expect(audioCalls, contains('stop'));
+      expect(audioCalls, isNot(contains('pause')));
+
+      assistant.handleHeardForTest(utterance('cambia el tema'));
+      expect(asked, ['cambia el tema']);
     });
   });
 }

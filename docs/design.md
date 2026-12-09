@@ -1296,16 +1296,25 @@ barge-in.
   could not be undone from the phone); key repeats and the space bar with
   modifiers are ignored
   (`_MicMuteKeys`, a `HardwareKeyboard` handler that never claims focus). Unlike output muting, mic mute (`micMuted`)
-  only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`
-  and drops tap frames on macOS, `RemoteAssistant._onMic` stops sending phone mic frames, and `Assistant`
-  ignores subsequent mic audio) while **flushing any utterance already in progress** (`Listener.flush()`
+  stops accepting voice commands while **flushing any utterance already in progress** (`Listener.flush()`
   pads any trailing sub-frame samples, runs `vad.flush()`, transcribes active speech immediately without
   waiting for the 0.4 s end silence, and delivers the resulting `Utterance` to `_onHeard` before resetting
-  wake-word state; if no speech was in progress, nothing is sent). On the phone, prior mic frames travel
+  wake-word state; if no speech was in progress, nothing is sent). Immediately after the flush, `Listener.setVadOnly(true)`
+  switches the background isolate to **VAD-only polite mode** (echo-cancelled mic capture keeps running on
+  Mac and phone without pulsing the amber orb, running Silero VAD only — zero STT, zero speaker ID, zero
+  commands dispatched — and emitting `SpeechStarted` / `SpeechDropped`). On the phone, prior mic frames travel
   ahead of `mic_mute{on: true}` over the ordered link so tapping the orb mid-sentence flushes the phone's
-  utterance on the desktop too. Minerva **keeps speaking normally** via TTS — worker reports, routines,
-  webhooks and display turns still play aloud (useful when running two Minervas side by side so one does
-  not hear the other). The space bar again (or `⌘⇧M`, or a click on the orb) resumes listening immediately.
+  utterance before VAD-only mode starts. Minerva **keeps speaking politely** via TTS (worker reports,
+  routines, webhooks and display turns still play aloud):
+  - **Wait before speaking:** if somebody is already talking in the room when a reply or notice is ready,
+    `_drainNotices` and `SpeechHold` (uncapped while `micMuted`) hold it until 0.6 s of silence returns.
+  - **Pause & resume on interruption:** if somebody starts speaking while Minerva is playing in `micMuted`
+    mode, she **pauses immediately** (`AVAudioPlayerNode.pause()` on macOS, `AudioTrack.pause()` on Android
+    via `pause`/`resume` protocol messages, suspending `NativeAudio`'s idle watchdog and queuing any
+    incoming TTS chunks in `_pausedAudio`) without cancelling the turn, waits for 0.6 s of silence, and
+    **resumes right where she left off** (leaving normal `micMuted == false` barge-in unchanged).
+  The space bar again (or `⌘⇧M`, or a click on the orb) exits VAD-only mode (dropping any buffered muted
+  speech so it is never transcribed), resumes any paused playback, and resumes normal listening immediately.
 - **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
   Minerva, so she is muted:
   - She doesn't listen and doesn't speak.

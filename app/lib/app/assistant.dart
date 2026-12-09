@@ -79,8 +79,11 @@ import 'settings.dart';
 /// Display tool calls arrive through the embedded MCP server; partial tool input streams into
 /// the [DisplayController] while the brain is still writing it.
 class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings {
-  Assistant({required this.models, DesktopWindow? window})
-      : window = window ?? DesktopWindow();
+  Assistant({
+    required this.models,
+    DesktopWindow? window,
+    this.speechSilence = const Duration(milliseconds: 600),
+  }) : window = window ?? DesktopWindow();
 
   final ModelStore models;
 
@@ -192,15 +195,51 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @visibleForTesting
   Future<void> Function()? flushListenerForTest;
 
+  /// Replaced in tests to observe listener VAD-only mode switches without ONNX models.
+  @visibleForTesting
+  void Function(bool vadOnly)? setVadOnlyForTest;
+
+  /// Replaced in tests to observe mic chunks forwarded to the listener.
+  @visibleForTesting
+  void Function(Float32List samples)? addListenerAudioForTest;
+
   /// Replaced in tests to capture turns sent to the brain without starting a CLI session.
   @visibleForTesting
   void Function(String text)? askForTest;
+
+  /// Replaced in tests to intercept TTS requests without starting the Supertonic isolate.
+  @visibleForTesting
+  void Function(int generation, String text, String? lang)? speakForTest;
 
   @visibleForTesting
   void handleHeardForTest(HeardEvent e) => _onHeard(e);
 
   @visibleForTesting
+  void handleMicForTest(Float32List samples) => _onMic(samples);
+
+  @visibleForTesting
+  void handlePhoneMicForTest(Float32List samples) => _onPhoneMic(samples);
+
+  @visibleForTesting
+  void sayForTest(String text, {String? lang}) => _say(text, lang: lang);
+
+  @visibleForTesting
+  void handleSpeechForTest(Speech s) => _onSpeech(s);
+
+  @visibleForTesting
+  void onAudioIdleForTest() => _onAudioIdle();
+
+  @visibleForTesting
   bool get userSpeakingForTest => _userSpeaking;
+
+  @visibleForTesting
+  bool get speechPausedForTest => _speechPaused;
+
+  @visibleForTesting
+  bool get speechHoldingForTest => _speechHold.holding;
+
+  @visibleForTesting
+  int get generationForTest => _generation;
 
 
   /// The PIN that confirms where there is no fingerprint: a salted hash in
@@ -499,9 +538,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   DateTime? _turnSpeechEnd;
   Float32List? _earcon;
 
-  /// With the wake word mode on, a reply ready while somebody speaks waits for them to stop
-  /// before Minerva starts talking (see [SpeechHold]).
-  late final _speechHold = SpeechHold(release: _sayHeld);
+  final Duration speechSilence;
+
+  /// With the wake word mode on or the mic muted, a reply ready while somebody speaks waits
+  /// for them to stop before Minerva starts talking (see [SpeechHold]).
+  late final _speechHold = SpeechHold(release: _sayHeld, silence: speechSilence);
+
+  /// While [micMuted], Minerva pauses playback instead of cancelling her reply when somebody
+  /// starts speaking; any TTS chunks that finish meanwhile queue here and resume after silence.
+  bool _speechPaused = false;
+  final _pausedAudio = <Float32List>[];
+  Timer? _resumeTimer;
 
   /// Status lines ([activity]) are spoken too, so nobody has to read them: after
   /// [statusDelay] (a status replaced sooner is skipped), only while the voice is silent, and
@@ -518,7 +565,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// The voice is playing, on the phone while it is connected, else on the Mac.
   bool get _playing => onPhone ? phone!.playing : audio.isPlaying;
 
-  bool get speaking => _pendingTts > 0 || _playing;
+  bool get speaking => _pendingTts > 0 || _playing || _speechPaused || _pausedAudio.isNotEmpty;
   bool get busy => (ready && _brain.busy) || speaking || _speechHold.holding;
 
   Future<void> start() async {
@@ -691,6 +738,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         aliasHotwords: hw.aliases,
       );
       _listenerReady = true;
+      if (_micMuted) _listener.setVadOnly(true);
       if (langDir == null && models.hasLanguageStt(lang)) unawaited(_syncListenerLanguage());
       final tools = brainTools(providers);
       DisplayMcpServer server({bool loader = false}) => DisplayMcpServer(
@@ -1385,6 +1433,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     // The Mac goes quiet: its voice stops, its mic is released, the phone takes over, and the
     // window shrinks to the orb.
+    _clearPause();
+    _userSpeaking = false;
     unawaited(audio.stop());
     _usingMac = false;
     unawaited(window.setOverlay(true));
@@ -1406,6 +1456,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _projectsSoon?.cancel();
     _projectsSoon = null;
     unawaited(window.setOverlay(false));
+    _clearPause();
+    _userSpeaking = false;
     _syncAudio();
     _syncOutput();
     _listener.reset();
@@ -1441,11 +1493,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onPhoneMic(Float32List samples) {
-    if (_muted || _micMuted) return;
-    _listener.add(samples);
+    if (_muted) return;
+    final hook = addListenerAudioForTest;
+    if (hook != null) {
+      hook(samples);
+    } else if (_listenerReady) {
+      _listener.add(samples);
+    }
   }
 
   void _onAudioIdle() {
+    if (_speechPaused && _pausedAudio.isEmpty && _pendingTts == 0 && !(ready && _brain.busy)) {
+      _clearPause();
+    }
     _updatePresence();
     _drainNotices();
   }
@@ -1586,7 +1646,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     debugPrint('mute: ${m ? 'on' : 'off'} (Mac output ${window.outputSilent ? 'silent' : 'audible'})');
     _muted = m;
     presence.muted = m;
-    if (m && (_listenerReady || flushListenerForTest != null)) unawaited(_flushListener());
+    if (m) {
+      if (_speechPaused) {
+        _clearPause();
+        _stopAudio();
+      }
+      if (_listenerReady || flushListenerForTest != null) unawaited(_flushListener());
+    }
     _updatePresence();
     if (!m) _drainNotices();
     notifyListeners();
@@ -1599,11 +1665,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return Future.value();
   }
 
+  void _setListenerVadOnly(bool vadOnly) {
+    final hook = setVadOnlyForTest;
+    if (hook != null) {
+      hook(vadOnly);
+      return;
+    }
+    if (_listenerReady) _listener.setVadOnly(vadOnly);
+  }
+
   /// Mutes or unmutes only the microphone (does not enter output-muted [muted] mode: TTS,
   /// workers, routines, webhooks and display keep speaking normally).
   ///
   /// When muting while speech is in progress, any audio buffered in the VAD is flushed and sent
   /// through STT instead of being discarded; if nothing was being said, nothing is sent.
+  /// Afterwards the mic stays open for VAD only (no STT, no commands) so Minerva waits for
+  /// silence before speaking and pauses/resumes if someone talks over her.
   void setMicMuted(bool m) {
     if (m == _micMuted) {
       // The phone flips its own state at once: if it was stale, it gets the real one back.
@@ -1613,14 +1690,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     debugPrint('mic mute: ${m ? 'on' : 'off'}');
     _micMuted = m;
     presence.micMuted = m;
-    unawaited(audio.setMicMuted(m));
+    // Keep echo-cancelled capture running for VAD-only polite mode; only the menu bar UI
+    // reflects mic mute.
     unawaited(window.setMicMuted(m));
     if (m) {
-      if (!_playing) presence.reset();
+      if (!_playing || _speechPaused) presence.reset();
       if (_listenerReady || flushListenerForTest != null) {
         _flushingMic++;
-        unawaited(_flushMicMute());
+        final flush = _flushListener();
+        // Queued strictly after flush in the listener isolate: subsequent frames run VAD only.
+        _setListenerVadOnly(true);
+        unawaited(_flushMicMute(flush));
       } else {
+        _setListenerVadOnly(true);
         _wake.reset();
         if (_userSpeaking) {
           _userSpeaking = false;
@@ -1630,14 +1712,24 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         }
         _drainNotices();
       }
+    } else {
+      _setListenerVadOnly(false);
+      if (_flushingMic == 0) {
+        if (_userSpeaking) _userSpeaking = false;
+        if (_speechPaused) _resumeSpeech();
+        if (_speechHold.holding) {
+          wakeActive ? _speechHold.userStopped() : _speechHold.flush();
+        }
+        _drainNotices();
+      }
     }
     _updatePresence();
     notifyListeners();
   }
 
-  Future<void> _flushMicMute() async {
+  Future<void> _flushMicMute(Future<void> flush) async {
     try {
-      await _flushListener();
+      await flush;
     } finally {
       _flushingMic--;
       if (!_disposed && _flushingMic == 0) {
@@ -1669,14 +1761,38 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onMic(Float32List samples) {
-    if (_muted || _micMuted || onPhone) return;
-    _listener.add(samples);
-    if (!audio.isPlaying) presence.addAudio(samples, 16000);
+    if (_muted || onPhone) return;
+    final hook = addListenerAudioForTest;
+    if (hook != null) {
+      hook(samples);
+    } else if (_listenerReady) {
+      _listener.add(samples);
+    }
+    if (!_micMuted && !audio.isPlaying) presence.addAudio(samples, 16000);
   }
 
   void _onHeard(HeardEvent e) {
     if (_micMuted && _flushingMic == 0) {
-      if (_userSpeaking) _heardNothing();
+      switch (e) {
+        case SpeechStarted():
+          _userSpeaking = true;
+          _speechHold.userStarted();
+          _resumeTimer?.cancel();
+          _resumeTimer = null;
+          if (speaking && !_telegramTurn) _pauseSpeech();
+          _updatePresence();
+          notifyListeners();
+        case SpeechDropped():
+        case Utterance():
+          // Mic is muted: never dispatch commands, only track end of room speech so held or
+          // paused speech can proceed once silence returns.
+          _userSpeaking = false;
+          _speechHold.userStopped();
+          _scheduleResumeIfPaused();
+          _updatePresence();
+          _drainNotices();
+          notifyListeners();
+      }
       return;
     }
     switch (e) {
@@ -1829,6 +1945,49 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _stopTurn();
   }
 
+  void _pauseSpeech() {
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
+    if (_speechPaused) return;
+    debugPrint('voice: mic muted, pausing playback while somebody is talking');
+    _speechPaused = true;
+    _pauseAudio();
+    presence.reset();
+  }
+
+  void _scheduleResumeIfPaused() {
+    if (!_speechPaused || _userSpeaking) return;
+    _resumeTimer?.cancel();
+    _resumeTimer = Timer(speechSilence, _resumeSpeech);
+  }
+
+  void _resumeSpeech() {
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
+    if (!_speechPaused) return;
+    debugPrint('voice: silence, resuming paused playback (${_pausedAudio.length} queued chunk(s))');
+    _speechPaused = false;
+    _resumeAudio();
+    if (_pausedAudio.isNotEmpty) {
+      final queued = List<Float32List>.of(_pausedAudio);
+      _pausedAudio.clear();
+      _firstAudioAt ??= DateTime.now();
+      for (final samples in queued) {
+        _play(samples);
+      }
+    }
+    _updatePresence();
+    _drainNotices();
+    notifyListeners();
+  }
+
+  void _clearPause() {
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
+    _speechPaused = false;
+    _pausedAudio.clear();
+  }
+
   void _stopTurn() {
     _logReply(interrupted: true);
     // What a Telegram turn already wrote goes out, marked as cut short: it was lost before, and
@@ -1839,8 +1998,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _pendingTts = 0;
     _sentence.clear();
     _speechHold.clear();
+    _clearPause();
     _stopAudio();
-    _brain.interrupt();
+    if (ready) _brain.interrupt();
     display.cancelPartial();
     phone?.cancelPartial();
     _setActivity('');
@@ -1883,6 +2043,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _pendingTts = 0;
     _sentence.clear();
     _speechHold.clear();
+    _clearPause();
     _firstAudioAt = null;
     _telegramTurn = written;
     _telegramText.clear();
@@ -2128,9 +2289,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (_muted) return _hold(text);
     if (_speechHold.holding ||
         SpeechHold.waits(
-            wakeActive: wakeActive, userSpeaking: _userSpeaking, speaking: speaking, telegram: _telegramTurn)) {
+          wakeActive: wakeActive,
+          micMuted: _micMuted,
+          userSpeaking: _userSpeaking,
+          speaking: speaking,
+          telegram: _telegramTurn,
+        )) {
       if (!_speechHold.holding) debugPrint('voice: somebody is talking, the reply waits for silence');
-      _speechHold.add(_generation, text, lang: lang);
+      _speechHold.add(_generation, text, lang: lang, capped: !_micMuted);
       return _updatePresence();
     }
     _speak(text, lang: lang);
@@ -2139,7 +2305,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _speak(String text, {String? lang}) {
     _spokenStatus = '';
     _pendingTts++;
-    _speaker.say(_generation, text, lang: lang);
+    final hook = speakForTest;
+    if (hook != null) {
+      hook(_generation, text, lang);
+    } else {
+      _speaker.say(_generation, text, lang: lang);
+    }
     _updatePresence();
   }
 
@@ -2384,6 +2555,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     if (s.generation != _generation) return; // interrupted turn
     _pendingTts = math.max(0, _pendingTts - 1);
+    if (_speechPaused) {
+      _pausedAudio.add(s.samples);
+      _updatePresence();
+      return;
+    }
+    if (_micMuted && _userSpeaking && !_telegramTurn) {
+      // Somebody started talking while TTS was synthesizing.
+      _speechPaused = true;
+      _pausedAudio.add(s.samples);
+      _updatePresence();
+      return;
+    }
     if (_firstAudioAt == null) {
       _firstAudioAt = DateTime.now();
       final end = _turnSpeechEnd;
@@ -2398,6 +2581,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       phone!.sendVoice(samples);
     } else {
       unawaited(audio.play(samples));
+    }
+  }
+
+  void _pauseAudio() {
+    if (onPhone) {
+      phone!.pauseVoice();
+    } else {
+      unawaited(audio.pause());
+    }
+  }
+
+  void _resumeAudio() {
+    if (onPhone) {
+      phone!.resumeVoice();
+    } else {
+      unawaited(audio.resume());
     }
   }
 
@@ -2473,7 +2672,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Nothing of the reply is queued, waiting or playing, the user is not talking and the mic is not muted.
   bool get _statusQuiet =>
-      ready && _pendingTts == 0 && !_playing && !_userSpeaking && !_muted && !_speechHold.holding;
+      ready && _pendingTts == 0 && !_playing && !_speechPaused && !_userSpeaking && !_muted && !_speechHold.holding;
 
   /// "Thinking…" → "Thinking." (as [Speaker] cleans it, to match its audio).
   static String _statusSpeech(String status) {
@@ -2501,10 +2700,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _updatePresence() {
     if (!ready) return;
     final mode = presenceModeFor(
-      playing: _playing,
-      pendingTts: _pendingTts > 0,
+      playing: _playing && !_speechPaused,
+      pendingTts: _pendingTts > 0 && !_speechPaused,
       firstAudioReady: _firstAudioAt != null,
-      brainBusy: _brain.busy || _speechHold.holding,
+      brainBusy: _brain.busy || _speechHold.holding || _speechPaused,
       muted: _muted,
       micMuted: _micMuted,
     );
@@ -2524,6 +2723,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _projectsSoon?.cancel();
     _projectsTick?.cancel();
     _speechHold.clear();
+    _clearPause();
     _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();

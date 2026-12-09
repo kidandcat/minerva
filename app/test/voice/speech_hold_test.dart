@@ -3,8 +3,24 @@ import 'package:minerva/voice/speech_hold.dart';
 
 void main() {
   group('waits', () {
-    test('only with the wake word mode, somebody talking and her voice not out yet', () {
+    test('only with the wake word mode or mic muted, somebody talking and her voice not out yet', () {
       expect(SpeechHold.waits(wakeActive: true, userSpeaking: true, speaking: false, telegram: false), isTrue);
+      expect(
+        SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: true, speaking: false, telegram: false),
+        isTrue,
+      );
+      expect(
+        SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: false, speaking: false, telegram: false),
+        isFalse,
+      );
+      expect(
+        SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: true, speaking: true, telegram: false),
+        isFalse,
+      );
+      expect(
+        SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: true, speaking: false, telegram: true),
+        isFalse,
+      );
     });
 
     test('not without the wake word mode, nor when nobody talks', () {
@@ -88,6 +104,26 @@ void main() {
       hold.userStopped();
       await Future<void>.delayed(silence * 2);
       expect(released, isEmpty);
+    });
+
+    test('uncapped hold (mic muted) waits past cap until silence returns or flush is called', () async {
+      hold.add(2, 'Espero.', capped: false);
+      await Future<void>.delayed(cap * 1.5);
+      expect(released, isEmpty, reason: 'uncapped hold must not interrupt ongoing speech');
+      expect(hold.holding, isTrue);
+
+      hold.userStopped();
+      await Future<void>.delayed(silence * 2);
+      expect(released, hasLength(1));
+      expect(released.single.map((s) => s.text), ['Espero.']);
+
+      // flush() releases immediately without waiting for silence.
+      released.clear();
+      hold.add(3, 'Ahora.', capped: false);
+      hold.flush();
+      expect(released, hasLength(1));
+      expect(released.single.map((s) => s.text), ['Ahora.']);
+      expect(hold.holding, isFalse);
     });
   });
 }

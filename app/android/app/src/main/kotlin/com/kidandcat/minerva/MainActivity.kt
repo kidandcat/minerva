@@ -57,6 +57,14 @@ class MainActivity : FlutterActivity() {
                     if (samples != null) voice.play(samples)
                     result.success(null)
                 }
+                "pause" -> {
+                    voice.pause()
+                    result.success(null)
+                }
+                "resume" -> {
+                    voice.resume()
+                    result.success(null)
+                }
                 "stop" -> {
                     voice.stop()
                     result.success(null)
