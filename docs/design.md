@@ -1306,12 +1306,13 @@ barge-in.
   ahead of `mic_mute{on: true}` over the ordered link so tapping the orb mid-sentence flushes the phone's
   utterance before VAD-only mode starts. Minerva **keeps speaking politely** via TTS (worker reports,
   routines, webhooks and display turns still play aloud):
-  - **Wait before speaking:** if somebody is already talking in the room when a reply or notice is ready,
-    `_drainNotices` and `SpeechHold` (uncapped while `micMuted`) hold it until 0.6 s of silence returns.
+  - **Wait before speaking:** if somebody is talking (or spoke within the last 1.8 s) in the room when a
+    reply or notice is ready, `_drainNotices` and `SpeechHold` (uncapped while `micMuted`) hold it until
+    1.8 s (`mutedSpeechSilence`) of silence returns (normal unmuted wake-word mode stays at 0.6 s).
   - **Pause & resume on interruption:** if somebody starts speaking while Minerva is playing in `micMuted`
     mode, she **pauses immediately** (`AVAudioPlayerNode.pause()` on macOS, `AudioTrack.pause()` on Android
     via `pause`/`resume` protocol messages, suspending `NativeAudio`'s idle watchdog and queuing any
-    incoming TTS chunks in `_pausedAudio`) without cancelling the turn, waits for 0.6 s of silence, and
+    incoming TTS chunks in `_pausedAudio`) without cancelling the turn, waits for 1.8 s of silence, and
     **resumes right where she left off** (leaving normal `micMuted == false` barge-in unchanged).
   The space bar again (or `⌘⇧M`, or a click on the orb) exits VAD-only mode (dropping any buffered muted
   speech so it is never transcribed), resumes any paused playback, and resumes normal listening immediately.

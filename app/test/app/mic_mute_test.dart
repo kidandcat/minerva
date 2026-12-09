@@ -387,7 +387,8 @@ void main() {
   });
 
   group('Assistant polite speech while micMuted', () {
-    const silence = Duration(milliseconds: 35);
+    const normalSilence = Duration(milliseconds: 30);
+    const silence = Duration(milliseconds: 110);
 
     Utterance utterance(String text, {double seconds = 1.2}) {
       final now = DateTime.now();
@@ -408,7 +409,11 @@ void main() {
       );
       messenger.setMockMethodCallHandler(windowChannel, (call) async => null);
 
-      final assistant = Assistant(models: ModelStore(), speechSilence: silence);
+      final assistant = Assistant(
+        models: ModelStore(),
+        speechSilence: normalSilence,
+        mutedSpeechSilence: silence,
+      );
       addTearDown(() async {
         await assistant.audio.shutdown();
         assistant.dispose();
@@ -416,6 +421,13 @@ void main() {
       await assistant.audio.start(playRate: 1000);
       return (assistant, audioCalls);
     }
+
+    test('default silence durations keep 600 ms unmuted and use 1800 ms while micMuted', () {
+      final assistant = Assistant(models: ModelStore());
+      addTearDown(assistant.dispose);
+      expect(assistant.speechSilence, const Duration(milliseconds: 600));
+      expect(assistant.mutedSpeechSilence, const Duration(milliseconds: 1800));
+    });
 
     test('waits before speaking while someone is talking in micMuted, then speaks after silence', () async {
       final (assistant, _) = await startAudioAssistant();
@@ -450,12 +462,46 @@ void main() {
       await Future<void>.delayed(silence * 2);
       expect(spoken, isEmpty);
 
-      // Genuine silence returns: Minerva speaks both sentences in order.
+      // Genuine silence returns: must wait past normalSilence and speak after mutedSpeechSilence.
       assistant.handleHeardForTest(SpeechDropped());
-      await Future<void>.delayed(silence * 2);
+      await Future<void>.delayed(normalSilence * 2);
+      expect(spoken, isEmpty, reason: 'micMuted must wait mutedSpeechSilence, not normalSilence');
+      await Future<void>.delayed(silence);
       expect(spoken, ['El worker terminó.', 'Todo está listo.']);
       expect(assistant.speechHoldingForTest, isFalse);
       expect(asked, isEmpty, reason: 'no commands may be dispatched while micMuted');
+    });
+
+    test('waits for remaining muted silence when a reply becomes ready right after someone pauses', () async {
+      final (assistant, _) = await startAudioAssistant();
+      final spoken = <String>[];
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+      assistant.flushListenerForTest = () async {};
+
+      assistant.setMicMuted(true);
+      await pumpEventQueue();
+
+      // Someone talks and pauses; SpeechDropped arrives before the reply is ready.
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(normalSilence);
+
+      // Reply becomes ready during the pause: must still wait the rest of mutedSpeechSilence.
+      assistant.sayForTest('Resumen listo.');
+      expect(spoken, isEmpty);
+      expect(assistant.speechHoldingForTest, isTrue);
+
+      // Speaker resumes talking during the pause: cancels timer and waits again.
+      assistant.handleHeardForTest(SpeechStarted());
+      await Future<void>.delayed(silence * 2);
+      expect(spoken, isEmpty);
+
+      // Genuine silence after the speaker finishes: Minerva finally speaks.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(normalSilence * 2);
+      expect(spoken, isEmpty);
+      await Future<void>.delayed(silence);
+      expect(spoken, ['Resumen listo.']);
     });
 
     test('pauses playback immediately on barge-in in micMuted, queues incoming TTS, and resumes after silence', () async {
@@ -505,9 +551,12 @@ void main() {
       expect(assistant.speechPausedForTest, isTrue);
       expect(audioCalls, isNot(contains('resume')));
 
-      // Person finally stops talking and silence elapses: resumes player and plays queued chunk 2.
+      // Person finally stops talking: must stay paused past normalSilence, then resume after mutedSpeechSilence.
       assistant.handleHeardForTest(SpeechDropped());
-      await Future<void>.delayed(silence * 2);
+      await Future<void>.delayed(normalSilence * 2);
+      expect(assistant.speechPausedForTest, isTrue, reason: 'resume must wait mutedSpeechSilence, not normalSilence');
+      expect(audioCalls, isNot(contains('resume')));
+      await Future<void>.delayed(silence);
       expect(assistant.speechPausedForTest, isFalse);
       expect(assistant.audio.isPaused, isFalse);
       expect(audioCalls, contains('resume'));
@@ -609,6 +658,23 @@ void main() {
 
       assistant.handleHeardForTest(utterance('cambia el tema'));
       expect(asked, ['cambia el tema']);
+    });
+
+    test('wake-word mode when micMuted is false still uses normal speechSilence (unchanged)', () async {
+      final (assistant, _) = await startAudioAssistant();
+      final spoken = <String>[];
+      assistant.wakeMode = WakeMode.on;
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.sayForTest('Respuesta normal.');
+      expect(spoken, isEmpty);
+      expect(assistant.speechHoldingForTest, isTrue);
+
+      assistant.handleHeardForTest(SpeechDropped());
+      // Should release after normalSilence (well before mutedSpeechSilence).
+      await Future<void>.delayed(normalSilence * 2);
+      expect(spoken, ['Respuesta normal.']);
     });
   });
 }

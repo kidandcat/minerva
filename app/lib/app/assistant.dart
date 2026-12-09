@@ -83,6 +83,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     required this.models,
     DesktopWindow? window,
     this.speechSilence = const Duration(milliseconds: 600),
+    this.mutedSpeechSilence = const Duration(milliseconds: 1800),
   }) : window = window ?? DesktopWindow();
 
   final ModelStore models;
@@ -539,16 +540,32 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Float32List? _earcon;
 
   final Duration speechSilence;
+  final Duration mutedSpeechSilence;
 
   /// With the wake word mode on or the mic muted, a reply ready while somebody speaks waits
   /// for them to stop before Minerva starts talking (see [SpeechHold]).
-  late final _speechHold = SpeechHold(release: _sayHeld, silence: speechSilence);
+  late final _speechHold = SpeechHold(
+    release: _sayHeld,
+    silence: speechSilence,
+    mutedSilence: mutedSpeechSilence,
+  );
 
   /// While [micMuted], Minerva pauses playback instead of cancelling her reply when somebody
   /// starts speaking; any TTS chunks that finish meanwhile queue here and resume after silence.
   bool _speechPaused = false;
   final _pausedAudio = <Float32List>[];
   Timer? _resumeTimer;
+  DateTime? _lastMutedSpeechEnd;
+
+  /// Remaining silence required after the last detected room voice while [micMuted], or null if
+  /// not muted or enough silence has already elapsed.
+  Duration? get _mutedSilenceRemaining {
+    if (!_micMuted) return null;
+    final ended = _lastMutedSpeechEnd;
+    if (ended == null) return null;
+    final left = mutedSpeechSilence - DateTime.now().difference(ended);
+    return left > Duration.zero ? left : null;
+  }
 
   /// Status lines ([activity]) are spoken too, so nobody has to read them: after
   /// [statusDelay] (a status replaced sooner is skipped), only while the voice is silent, and
@@ -1694,6 +1711,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     // reflects mic mute.
     unawaited(window.setMicMuted(m));
     if (m) {
+      _lastMutedSpeechEnd = null;
       if (!_playing || _speechPaused) presence.reset();
       if (_listenerReady || flushListenerForTest != null) {
         _flushingMic++;
@@ -1708,11 +1726,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           _userSpeaking = false;
           _barged = false;
           _carry = '';
-          _speechHold.userStopped();
+          _speechHold.userStopped(muted: true);
         }
         _drainNotices();
       }
     } else {
+      _lastMutedSpeechEnd = null;
       _setListenerVadOnly(false);
       if (_flushingMic == 0) {
         if (_userSpeaking) _userSpeaking = false;
@@ -1776,6 +1795,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       switch (e) {
         case SpeechStarted():
           _userSpeaking = true;
+          _lastMutedSpeechEnd = null;
           _speechHold.userStarted();
           _resumeTimer?.cancel();
           _resumeTimer = null;
@@ -1787,7 +1807,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           // Mic is muted: never dispatch commands, only track end of room speech so held or
           // paused speech can proceed once silence returns.
           _userSpeaking = false;
-          _speechHold.userStopped();
+          _lastMutedSpeechEnd = DateTime.now();
+          _speechHold.userStopped(muted: true);
           _scheduleResumeIfPaused();
           _updatePresence();
           _drainNotices();
@@ -1808,7 +1829,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _heardNothing();
       case Utterance():
         _userSpeaking = false;
-        _speechHold.userStopped();
+        _speechHold.userStopped(muted: _micMuted);
         final wasBargeIn = _barged;
         _barged = false;
         // Not what is heard over Minerva's own voice (it may carry its echo).
@@ -1927,7 +1948,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// and whatever waited for the silence (notices, the status line) goes on.
   void _heardNothing() {
     _userSpeaking = false;
-    _speechHold.userStopped();
+    _speechHold.userStopped(muted: _micMuted);
     _barged = false;
     _carry = '';
     _updatePresence();
@@ -1958,7 +1979,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _scheduleResumeIfPaused() {
     if (!_speechPaused || _userSpeaking) return;
     _resumeTimer?.cancel();
-    _resumeTimer = Timer(speechSilence, _resumeSpeech);
+    _resumeTimer = Timer(mutedSpeechSilence, _resumeSpeech);
   }
 
   void _resumeSpeech() {
@@ -2287,16 +2308,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _say(String text, {String? lang}) {
     if (Speaker.cleanForSpeech(text).isEmpty) return;
     if (_muted) return _hold(text);
+    final mutedWait = _mutedSilenceRemaining;
     if (_speechHold.holding ||
         SpeechHold.waits(
           wakeActive: wakeActive,
           micMuted: _micMuted,
           userSpeaking: _userSpeaking,
+          recentlySpoke: mutedWait != null,
           speaking: speaking,
           telegram: _telegramTurn,
         )) {
-      if (!_speechHold.holding) debugPrint('voice: somebody is talking, the reply waits for silence');
+      final wasHolding = _speechHold.holding;
+      if (!wasHolding) debugPrint('voice: somebody is talking, the reply waits for silence');
       _speechHold.add(_generation, text, lang: lang, capped: !_micMuted);
+      if (!wasHolding && !_userSpeaking && mutedWait != null) {
+        _speechHold.userStopped(wait: mutedWait);
+      }
       return _updatePresence();
     }
     _speak(text, lang: lang);
@@ -2672,7 +2699,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Nothing of the reply is queued, waiting or playing, the user is not talking and the mic is not muted.
   bool get _statusQuiet =>
-      ready && _pendingTts == 0 && !_playing && !_speechPaused && !_userSpeaking && !_muted && !_speechHold.holding;
+      ready &&
+      _pendingTts == 0 &&
+      !_playing &&
+      !_speechPaused &&
+      !_userSpeaking &&
+      _mutedSilenceRemaining == null &&
+      !_muted &&
+      !_speechHold.holding;
 
   /// "Thinking…" → "Thinking." (as [Speaker] cleans it, to match its audio).
   static String _statusSpeech(String status) {

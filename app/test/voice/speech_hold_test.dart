@@ -14,6 +14,28 @@ void main() {
         isFalse,
       );
       expect(
+        SpeechHold.waits(
+          wakeActive: false,
+          micMuted: true,
+          userSpeaking: false,
+          recentlySpoke: true,
+          speaking: false,
+          telegram: false,
+        ),
+        isTrue,
+      );
+      expect(
+        SpeechHold.waits(
+          wakeActive: true,
+          micMuted: false,
+          userSpeaking: false,
+          recentlySpoke: true,
+          speaking: false,
+          telegram: false,
+        ),
+        isFalse,
+      );
+      expect(
         SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: true, speaking: true, telegram: false),
         isFalse,
       );
@@ -34,15 +56,24 @@ void main() {
     });
   });
 
+  group('defaults', () {
+    test('uses 600 ms for normal wake-word silence and 1800 ms for mic-muted silence', () {
+      final hold = SpeechHold(release: (_) {});
+      expect(hold.silence, const Duration(milliseconds: 600));
+      expect(hold.mutedSilence, const Duration(milliseconds: 1800));
+    });
+  });
+
   group('hold', () {
     const silence = Duration(milliseconds: 40);
+    const mutedSilence = Duration(milliseconds: 140);
     const cap = Duration(milliseconds: 400);
     late List<List<HeldSentence>> released;
     late SpeechHold hold;
 
     setUp(() {
       released = [];
-      hold = SpeechHold(release: released.add, silence: silence, cap: cap);
+      hold = SpeechHold(release: released.add, silence: silence, mutedSilence: mutedSilence, cap: cap);
     });
 
     tearDown(() => hold.clear());
@@ -112,10 +143,21 @@ void main() {
       expect(released, isEmpty, reason: 'uncapped hold must not interrupt ongoing speech');
       expect(hold.holding, isTrue);
 
-      hold.userStopped();
+      hold.userStopped(muted: true);
+      // Must still be waiting past the normal wake-word silence window.
       await Future<void>.delayed(silence * 2);
+      expect(released, isEmpty, reason: 'mic-muted hold must wait mutedSilence, not normal silence');
+      await Future<void>.delayed(mutedSilence);
       expect(released, hasLength(1));
       expect(released.single.map((s) => s.text), ['Espero.']);
+
+      // Explicit remaining wait overrides mutedSilence.
+      released.clear();
+      hold.add(2, 'Poco.', capped: false);
+      hold.userStopped(wait: const Duration(milliseconds: 30));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(released, hasLength(1));
+      expect(released.single.map((s) => s.text), ['Poco.']);
 
       // flush() releases immediately without waiting for silence.
       released.clear();
