@@ -14,7 +14,7 @@ sealed class HeardEvent {}
 /// The user has been talking continuously for [bargeInSeconds]: enough to interrupt the assistant.
 class SpeechStarted extends HeardEvent {}
 
-/// Speech announced with [SpeechStarted] was thrown away ([Listener.reset]): no [Utterance] follows.
+/// Speech announced with [SpeechStarted] ended without a segment ([Listener.reset] or empty [Listener.flush]): no [Utterance] follows.
 class SpeechDropped extends HeardEvent {}
 
 /// A finished utterance (end of turn after [endSilence] of silence) and its transcript (empty
@@ -54,6 +54,7 @@ class Listener {
     this._transcripts,
     this._langReplies,
     this._hwReplies,
+    this._flushReplies,
     this._speakerReplies,
     this._inOrder,
     this._language,
@@ -101,6 +102,8 @@ class Listener {
   int _nextLang = 0;
   final Map<int, Completer<void>> _hwReplies;
   int _nextHw = 0;
+  final Map<int, Completer<void>> _flushReplies;
+  int _nextFlush = 0;
   final StreamController<Map<Object?, Object?>> _speakerReplies;
   String _language;
   List<String> _hotwords;
@@ -440,6 +443,7 @@ class Listener {
     final transcripts = <int, Completer<String>>{};
     final langReplies = <int, Completer<void>>{};
     final hwReplies = <int, Completer<void>>{};
+    final flushReplies = <int, Completer<void>>{};
     final speakerReplies = StreamController<Map<Object?, Object?>>.broadcast();
     final inOrder = _InOrder(ctrl);
     rx.listen((m) {
@@ -465,6 +469,10 @@ class Listener {
         } else {
           c?.complete();
         }
+      } else if (m is Map && m.containsKey('flush')) {
+        // [flush]: completes in order, after any flushed utterance (and its voice) is emitted.
+        final c = flushReplies.remove(m['flush'] as int);
+        if (c != null) inOrder.done(c);
       } else if (m is Map) {
         // A recording's transcript ([transcribe]).
         final c = transcripts.remove(m['id'] as int);
@@ -494,6 +502,7 @@ class Listener {
       transcripts,
       langReplies,
       hwReplies,
+      flushReplies,
       speakerReplies,
       inOrder,
       language,
@@ -549,11 +558,17 @@ class Listener {
   void add(Float32List samples) =>
       _send.send(TransferableTypedData.fromList([samples]));
 
-  /// Drop buffered audio and any half-detected speech (used when the mic is muted).
+  /// Drop buffered audio and any half-detected speech (used when switching audio sources).
   void reset() => _send.send('reset');
 
-  /// Ends the utterance in progress now (as if silence followed) so it is still transcribed.
-  void flush() => _send.send('flush');
+  /// Ends the utterance in progress now (as if silence followed) so it is still transcribed, and
+  /// resolves once any flushed events have been queued on [events].
+  Future<void> flush() {
+    final id = _nextFlush++;
+    final c = _flushReplies[id] = Completer<void>();
+    _send.send(['flush', id]);
+    return c.future;
+  }
 
   /// The transcript of recorded audio ([samples]: 16 kHz mono, any length), empty when there is no
   /// speech in it. Its own VAD cuts it into utterances, as for the mic, so long audio fits the
@@ -581,6 +596,10 @@ class Listener {
       c.completeError(StateError('the listener stopped'));
     }
     _hwReplies.clear();
+    for (final c in _flushReplies.values) {
+      if (!c.isCompleted) c.complete();
+    }
+    _flushReplies.clear();
     unawaited(_speakerReplies.close());
   }
 
@@ -836,7 +855,7 @@ class Listener {
         return out..setAll(s.start - from, s.samples);
       }
 
-      void drain() {
+      void drain({bool flushed = false}) {
         while (!vad.isEmpty()) {
           final closedAt = DateTime.now();
           final front = vad.front();
@@ -847,9 +866,11 @@ class Listener {
           final id = s != null && seg.length >= voiceMinSeconds * 16000 ? nextVoice++ : null;
           if (id != null) s!.send([id, TransferableTypedData.fromList([seg])]);
           final text = recognize(withPreRoll(front), seconds: seg.length / 16000);
-          final speechEnd = closedAt.subtract(
-            Duration(milliseconds: (endSilence * 1000).round()),
-          );
+          final speechEnd = flushed
+              ? closedAt
+              : closedAt.subtract(
+                  Duration(milliseconds: (endSilence * 1000).round()),
+                );
           final sttDone = DateTime.now();
           out.send([
             text,
@@ -912,14 +933,22 @@ class Listener {
               .catchError((Object e) => out.send({'id': id, 'error': '$e'}));
           return;
         }
-        if (m == 'flush') {
+        if (m is List && m.first == 'flush') {
+          final id = m[1] as int;
+          if (buf.isNotEmpty) {
+            final padded = Float32List(win)..setAll(0, buf);
+            remember(padded);
+            vad.acceptWaveform(padded);
+            buf = Float32List(0);
+          }
           vad.flush();
-          drain();
-          buf = Float32List(0);
+          drain(flushed: true);
+          if (announced) out.send('dropped');
           vad.reset();
           fed = 0;
           speechRun = 0;
           announced = false;
+          out.send({'flush': id});
           return;
         }
         if (m == 'reset') {
@@ -984,6 +1013,12 @@ class _InOrder {
     _emit();
   }
 
+  /// Completes [c] once every preceding event (including waiting utterances) has been emitted.
+  void done(Completer<void> c) {
+    _queue.add(c);
+    _emit();
+  }
+
   /// A transcript from the listener isolate ([m]: text, seconds, speech end, STT done); [id]: the
   /// number its voice comes with, null when it has none.
   void utterance(List<Object?> m, int? id) {
@@ -1026,7 +1061,13 @@ class _InOrder {
     _emit();
   }
 
-  void dispose() => _timer?.cancel();
+  void dispose() {
+    _timer?.cancel();
+    for (final q in _queue) {
+      if (q is Completer<void> && !q.isCompleted) q.complete();
+    }
+    _queue.clear();
+  }
 
   void _emit() {
     while (_queue.isNotEmpty) {
@@ -1034,6 +1075,8 @@ class _InOrder {
       if (q is _Waiting) {
         if (!q.done) break;
         _out.add(q.utterance);
+      } else if (q is Completer<void>) {
+        if (!q.isCompleted) q.complete();
       } else {
         _out.add(q as HeardEvent);
       }

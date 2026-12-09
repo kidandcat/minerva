@@ -1297,10 +1297,15 @@ barge-in.
   modifiers are ignored
   (`_MicMuteKeys`, a `HardwareKeyboard` handler that never claims focus). Unlike output muting, mic mute (`micMuted`)
   only stops microphone capture (`VoiceAudio.setMicMuted` sets `AVAudioInputNode.isVoiceProcessingInputMuted`
-  and drops tap frames, and `Assistant` resets VAD/wake-word and ignores mic audio): Minerva
-  **keeps speaking normally** via TTS — worker reports, routines, webhooks and display turns
-  still play aloud (useful when running two Minervas side by side so one does not hear the
-  other). The space bar again (or `⌘⇧M`, or a click on the orb) resumes listening immediately.
+  and drops tap frames on macOS, `RemoteAssistant._onMic` stops sending phone mic frames, and `Assistant`
+  ignores subsequent mic audio) while **flushing any utterance already in progress** (`Listener.flush()`
+  pads any trailing sub-frame samples, runs `vad.flush()`, transcribes active speech immediately without
+  waiting for the 0.4 s end silence, and delivers the resulting `Utterance` to `_onHeard` before resetting
+  wake-word state; if no speech was in progress, nothing is sent). On the phone, prior mic frames travel
+  ahead of `mic_mute{on: true}` over the ordered link so tapping the orb mid-sentence flushes the phone's
+  utterance on the desktop too. Minerva **keeps speaking normally** via TTS — worker reports, routines,
+  webhooks and display turns still play aloud (useful when running two Minervas side by side so one does
+  not hear the other). The space bar again (or `⌘⇧M`, or a click on the orb) resumes listening immediately.
 - **Muting = the Mac's volume**: while the Mac's output is muted or at volume 0, nobody can hear
   Minerva, so she is muted:
   - She doesn't listen and doesn't speak.

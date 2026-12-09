@@ -1,12 +1,16 @@
 import 'dart:typed_data';
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant.dart';
 import 'package:minerva/app/desktop_window.dart';
+import 'package:minerva/app/settings.dart';
 import 'package:minerva/audio/native_audio.dart';
 import 'package:minerva/presence/presence.dart';
 import 'package:minerva/telegram/telegram.dart';
+import 'package:minerva/voice/listener.dart';
 import 'package:minerva/voice/model_store.dart';
 
 void main() {
@@ -218,5 +222,155 @@ void main() {
       ),
       PresenceMode.speaking,
     );
+  });
+
+  group('Assistant mic mute flushes in-progress speech', () {
+    Utterance utterance(String text, {double seconds = 1.2}) {
+      final now = DateTime.now();
+      return Utterance(text, seconds, now, now);
+    }
+
+    test('flushes and sends speech in progress instead of discarding it, while staying muted', () async {
+      final assistant = Assistant(models: ModelStore());
+      addTearDown(assistant.dispose);
+      final asked = <String>[];
+      var flushes = 0;
+      final flushDone = Completer<void>();
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () {
+        flushes++;
+        return flushDone.future;
+      };
+
+      // User starts speaking and presses mute before VAD silence closes the utterance.
+      assistant.handleHeardForTest(SpeechStarted());
+      expect(assistant.userSpeakingForTest, isTrue);
+
+      assistant.toggleMicMute();
+      expect(assistant.micMuted, isTrue);
+      expect(flushes, 1);
+      expect(assistant.userSpeakingForTest, isTrue, reason: 'wait for the flushed utterance before clearing');
+
+      // The flushed utterance arrives from the listener isolate while micMuted is already true.
+      assistant.handleHeardForTest(utterance('dime qué hora es'));
+      flushDone.complete();
+      await pumpEventQueue();
+
+      expect(asked, ['dime qué hora es']);
+      expect(assistant.lastHeard, 'dime qué hora es');
+      expect(assistant.micMuted, isTrue);
+      expect(assistant.userSpeakingForTest, isFalse);
+
+      // Events arriving after the flush completed while still muted are ignored.
+      assistant.handleHeardForTest(utterance('ruido posterior'));
+      expect(asked, ['dime qué hora es']);
+    });
+
+    test('muting during silence flushes cleanly without sending anything empty', () async {
+      final assistant = Assistant(models: ModelStore());
+      addTearDown(assistant.dispose);
+      final asked = <String>[];
+      var flushes = 0;
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () async {
+        flushes++;
+      };
+
+      assistant.toggleMicMute();
+      await pumpEventQueue();
+
+      expect(assistant.micMuted, isTrue);
+      expect(flushes, 1);
+      expect(asked, isEmpty);
+      expect(assistant.userSpeakingForTest, isFalse);
+    });
+
+    test('muting after SpeechStarted with no intelligible speech clears speaking state and sends nothing', () async {
+      final assistant = Assistant(models: ModelStore());
+      addTearDown(assistant.dispose);
+      final asked = <String>[];
+      final flushDone = Completer<void>();
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () => flushDone.future;
+
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.toggleMicMute();
+      expect(assistant.userSpeakingForTest, isTrue);
+
+      // Listener emits SpeechDropped (or empty utterance) and finishes flushing.
+      assistant.handleHeardForTest(SpeechDropped());
+      flushDone.complete();
+      await pumpEventQueue();
+
+      expect(asked, isEmpty);
+      expect(assistant.userSpeakingForTest, isFalse);
+      expect(assistant.micMuted, isTrue);
+    });
+
+    test('wake-word mode preserves armed wake word for the flushed utterance, then resets it', () async {
+      final assistant = Assistant(models: ModelStore())..wakeMode = WakeMode.on;
+      addTearDown(assistant.dispose);
+      final asked = <String>[];
+      var flushCompleter = Completer<void>();
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () => flushCompleter.future;
+
+      // User said "Minerva" earlier (arming wake word), then spoke a command and hit mute.
+      assistant.handleHeardForTest(utterance('Minerva', seconds: 0.6));
+      expect(asked, isEmpty);
+
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.toggleMicMute();
+      assistant.handleHeardForTest(utterance('pon un temporizador de cinco minutos'));
+      flushCompleter.complete();
+      await pumpEventQueue();
+
+      expect(asked, ['pon un temporizador de cinco minutos']);
+
+      // Unmute, say "Minerva" alone and hit mute before anything follows: must not chime or stay armed.
+      assistant.toggleMicMute();
+      flushCompleter = Completer<void>();
+      final cuesBefore = assistant.presence.cueSeq;
+      assistant.toggleMicMute();
+      assistant.handleHeardForTest(utterance('Minerva', seconds: 0.6));
+      flushCompleter.complete();
+      await pumpEventQueue();
+
+      expect(asked, ['pon un temporizador de cinco minutos']);
+      expect(assistant.presence.cueSeq, cuesBefore);
+      // Unmuting afterwards does not accept an un-prefixed phrase (wake word was reset).
+      assistant.toggleMicMute();
+      assistant.handleHeardForTest(utterance('hola a todos'));
+      expect(asked, ['pon un temporizador de cinco minutos']);
+    });
+
+    test('unmuting before the mute flush finishes keeps both the flushed utterance and unmuted state', () async {
+      final assistant = Assistant(models: ModelStore())..wakeMode = WakeMode.on;
+      addTearDown(assistant.dispose);
+      final asked = <String>[];
+      final flushDone = Completer<void>();
+      assistant.askForTest = asked.add;
+      assistant.flushListenerForTest = () => flushDone.future;
+
+      assistant.handleHeardForTest(SpeechStarted());
+      assistant.toggleMicMute();
+      expect(assistant.micMuted, isTrue);
+
+      // Immediately unmute while the flush is still transcribing.
+      assistant.toggleMicMute();
+      expect(assistant.micMuted, isFalse);
+
+      // Flushed utterance arrives, then flush completes.
+      assistant.handleHeardForTest(utterance('Minerva qué tiempo hace'));
+      flushDone.complete();
+      await pumpEventQueue();
+
+      expect(asked, ['qué tiempo hace']);
+      expect(assistant.micMuted, isFalse);
+
+      // Subsequent speech after unmute still works normally.
+      assistant.handleHeardForTest(utterance('Minerva gracias'));
+      expect(asked, ['qué tiempo hace', 'gracias']);
+    });
   });
 }

@@ -188,6 +188,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @visibleForTesting
   int get turnLevelForTest => _turnLevel;
 
+  /// Replaced in tests to observe listener flushes without starting ONNX models.
+  @visibleForTesting
+  Future<void> Function()? flushListenerForTest;
+
+  /// Replaced in tests to capture turns sent to the brain without starting a CLI session.
+  @visibleForTesting
+  void Function(String text)? askForTest;
+
+  @visibleForTesting
+  void handleHeardForTest(HeardEvent e) => _onHeard(e);
+
+  @visibleForTesting
+  bool get userSpeakingForTest => _userSpeaking;
+
 
   /// The PIN that confirms where there is no fingerprint: a salted hash in
   /// `<data dir>/voice_pin.json`, read at launch (set it with tool/voice_pin.dart).
@@ -276,6 +290,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   late final Listener _listener;
   bool _listenerReady = false;
+  int _flushingMic = 0;
+  bool _disposed = false;
   int _langSyncSeq = 0;
   int _hwSyncSeq = 0;
   late final Speaker _speaker;
@@ -503,7 +519,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   bool get _playing => onPhone ? phone!.playing : audio.isPlaying;
 
   bool get speaking => _pendingTts > 0 || _playing;
-  bool get busy => _brain.busy || speaking || _speechHold.holding;
+  bool get busy => (ready && _brain.busy) || speaking || _speechHold.holding;
 
   Future<void> start() async {
     try {
@@ -1570,14 +1586,24 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     debugPrint('mute: ${m ? 'on' : 'off'} (Mac output ${window.outputSilent ? 'silent' : 'audible'})');
     _muted = m;
     presence.muted = m;
-    if (m) _listener.flush();
+    if (m && (_listenerReady || flushListenerForTest != null)) unawaited(_flushListener());
     _updatePresence();
     if (!m) _drainNotices();
     notifyListeners();
   }
 
+  Future<void> _flushListener() {
+    final hook = flushListenerForTest;
+    if (hook != null) return hook();
+    if (_listenerReady) return _listener.flush();
+    return Future.value();
+  }
+
   /// Mutes or unmutes only the microphone (does not enter output-muted [muted] mode: TTS,
   /// workers, routines, webhooks and display keep speaking normally).
+  ///
+  /// When muting while speech is in progress, any audio buffered in the VAD is flushed and sent
+  /// through STT instead of being discarded; if nothing was being said, nothing is sent.
   void setMicMuted(bool m) {
     if (m == _micMuted) {
       // The phone flips its own state at once: if it was stale, it gets the real one back.
@@ -1590,19 +1616,38 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     unawaited(audio.setMicMuted(m));
     unawaited(window.setMicMuted(m));
     if (m) {
-      _wake.reset();
-      if (_listenerReady) _listener.reset();
-      if (_userSpeaking) {
-        _userSpeaking = false;
-        _barged = false;
-        _carry = '';
-        _speechHold.userStopped();
-      }
       if (!_playing) presence.reset();
-      _drainNotices();
+      if (_listenerReady || flushListenerForTest != null) {
+        _flushingMic++;
+        unawaited(_flushMicMute());
+      } else {
+        _wake.reset();
+        if (_userSpeaking) {
+          _userSpeaking = false;
+          _barged = false;
+          _carry = '';
+          _speechHold.userStopped();
+        }
+        _drainNotices();
+      }
     }
     _updatePresence();
     notifyListeners();
+  }
+
+  Future<void> _flushMicMute() async {
+    try {
+      await _flushListener();
+    } finally {
+      _flushingMic--;
+      if (!_disposed && _flushingMic == 0) {
+        if (_micMuted) {
+          _wake.reset();
+          if (_userSpeaking) _heardNothing();
+        }
+        _drainNotices();
+      }
+    }
   }
 
   @override
@@ -1630,7 +1675,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onHeard(HeardEvent e) {
-    if (_micMuted) {
+    if (_micMuted && _flushingMic == 0) {
       if (_userSpeaking) _heardNothing();
       return;
     }
@@ -1678,7 +1723,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (busy && !wasBargeIn) _stopTurn();
           if (rest.isEmpty && said.isNotEmpty) {
             debugPrint('wake word: "$said", the next utterance is for $assistantName');
-            _wakeCue();
+            if (_micMuted) {
+              _wake.reset();
+            } else {
+              _wakeCue();
+            }
             return _heardNothing();
           }
           said = rest;
@@ -1805,6 +1854,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// [level]: what the turn may do (see `voice_levels.dart`; 3 but for voice turns and routines a
   /// speaker below level 3 created), [speaker]: who said it, for a voice turn ([_speakerTag]).
   void _ask(String text, {bool telegram = false, bool notice = false, int level = 3, String? speaker}) {
+    final testAsk = askForTest;
+    if (testAsk != null) {
+      testAsk(text);
+      return;
+    }
     final event = text.startsWith('[display]') || text.startsWith('[page]') || text.startsWith('[worker') ||
         text.startsWith('[routine') || text.startsWith('[webhook') || text.startsWith('[unmuted]') ||
         text.startsWith('[mcp]');
@@ -1985,7 +2039,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _drainNotices() {
-    if (!ready || busy || _userSpeaking || _held != null) return;
+    if (!ready || busy || _userSpeaking || _flushingMic > 0 || _held != null) return;
     if (_telegramInbox.isNotEmpty) {
       _turnSpeechEnd = null;
       _ask(_telegramInbox.removeAt(0), telegram: true);
@@ -2362,6 +2416,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// in what is transcribed, and the echo canceller keeps it out of what comes next.
   void _wakeCue() {
     presence.cue();
+    if (!ready) return;
     final b = _beep ??= _makeBeep(_speaker.sampleRate);
     if (!_playing) _play(b);
   }
@@ -2458,6 +2513,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   @override
   void dispose() {
+    _disposed = true;
     for (final s in _subs) {
       s.cancel();
     }

@@ -137,6 +137,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @visibleForTesting
   void Function(Map<String, Object?>)? onSendForTest;
 
+  /// Captures outgoing audio frames in tests.
+  @visibleForTesting
+  void Function(int kind, Float32List samples)? onSendAudioForTest;
+
   void _send(Map<String, Object?> m) {
     onSendForTest?.call(m);
     link.send(m);
@@ -242,6 +246,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.muted = muted;
         micMuted = m['mic_muted'] == true;
         presence.micMuted = micMuted;
+        if ((muted || micMuted) && !audio.isPlaying) presence.reset();
         wakeActive = m['wake'] == true;
         presence.wake = wakeActive;
         foreignVoice = m.containsKey('foreign') ? m['foreign'] == true : (wakeActive && wakeMode == WakeMode.auto);
@@ -474,6 +479,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (!_hostReady) return;
     micMuted = !micMuted;
     presence.micMuted = micMuted;
+    if (micMuted && !audio.isPlaying) presence.reset();
     _send({'t': 'mic_mute', 'on': micMuted});
     notifyListeners();
   }
@@ -595,9 +601,15 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     unawaited(audio.play(a.$2));
   }
 
+  /// Feeds mic samples as if they came from the phone's microphone.
+  @visibleForTesting
+  void handleMicForTest(Float32List samples) => _onMic(samples);
+
   void _onMic(Float32List samples) {
+    if (muted || micMuted) return;
     if (!audio.isPlaying) presence.addAudio(samples, 16000);
     if (!_hostReady) return;
+    onSendAudioForTest?.call(RemoteProtocol.kindMic, samples);
     link.sendAudio(RemoteProtocol.kindMic, samples);
   }
 

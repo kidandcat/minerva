@@ -171,10 +171,40 @@ void main() {
       // Silence must stay empty (no hotword hallucination).
       expect(await listener.transcribe(Float32List(16000)), isEmpty);
 
+      // Streaming mic path (add + flush) picks up speech cut off without trailing silence
+      // and delivers the Utterance before flush() completes.
+      final aiffCut = '${tmp.path}/cut.aiff';
+      final cutRes = await Process.run('say', ['-v', 'Mónica', '-o', aiffCut, 'Dime qué hora es']);
+      expect(cutRes.exitCode, 0, reason: '${cutRes.stderr}');
+      final rawCut = await AudioFile.decode(aiffCut);
+      // Trim trailing silence so VAD has NOT seen endSilence (0.4 s) yet when flush() runs.
+      var end = rawCut.length;
+      while (end > 0 && rawCut[end - 1].abs() < 0.02) {
+        end--;
+      }
+      final noTrail = Float32List(3200 + end)..setAll(3200, Float32List.sublistView(rawCut, 0, end));
+      final flushedEvents = <HeardEvent>[];
+      final sub = listener.events.listen(flushedEvents.add);
+      addTearDown(sub.cancel);
+      for (var i = 0; i < noTrail.length; i += 512) {
+        final stop = i + 512 < noTrail.length ? i + 512 : noTrail.length;
+        listener.add(Float32List.sublistView(noTrail, i, stop));
+      }
+      await listener.flush().timeout(const Duration(seconds: 10));
+      final flushedUtterances = flushedEvents.whereType<Utterance>().toList();
+      expect(flushedUtterances, hasLength(1));
+      expect(flushedUtterances.single.text.toLowerCase(), contains('hora'));
+
+      // Flushing pure silence emits nothing.
+      flushedEvents.clear();
+      listener.add(Float32List(8000));
+      await listener.flush().timeout(const Duration(seconds: 10));
+      expect(flushedEvents.whereType<Utterance>(), isEmpty);
+
       // Streaming mic path (add + flush) also picks up "Minerva" cleanly in Spanish mode.
       final nextUtterance = listener.events.where((e) => e is Utterance).cast<Utterance>().first;
       listener.add(minerva);
-      listener.flush();
+      await listener.flush().timeout(const Duration(seconds: 10));
       final streamed = await nextUtterance.timeout(const Duration(seconds: 10));
       expect(WakeWord.strip(streamed.text), '');
 
