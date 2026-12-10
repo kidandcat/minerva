@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,8 +5,6 @@ import 'package:intl/intl.dart';
 
 import '../app/main_view.dart';
 import '../app/pin_pad.dart';
-import '../app/projects_panel.dart';
-import '../app/workers_panel.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage.dart';
@@ -30,7 +27,7 @@ class RemoteHostSession {
 ///
 /// Shows every Minerva's interactive orb simultaneously in a clean split screen (2-up stack/side,
 /// 2×2 grid for 3–4, scrollable 2-column grid for 5+), with clear per-orb mic/speaking state,
-/// individual mute & solo controls, unified scrollable Limits and Projects pages, and automatic
+/// individual mute & solo controls, per-host Projects & Settings, unified scrollable Limits page, and automatic
 /// full-screen display focus (with a one-tap return to the multi-orb grid) whenever a Minerva
 /// shows a view (`show`/`html`/`graph`/`form`/`video`).
 class RemoteMultiView extends StatelessWidget {
@@ -45,7 +42,6 @@ class RemoteMultiView extends StatelessWidget {
 
   static const backToOrbsKey = ValueKey('multi-back-to-orbs');
   static const limitsButtonKey = ValueKey('multi-limits-button');
-  static const projectsButtonKey = ValueKey('multi-projects-button');
   static const hostsButtonKey = ValueKey('multi-hosts-button');
 
   static ValueKey<String> tileKey(String id) => ValueKey('multi-tile-$id');
@@ -54,6 +50,7 @@ class RemoteMultiView extends StatelessWidget {
   static ValueKey<String> micButtonKey(String id) => ValueKey('multi-mic-$id');
   static ValueKey<String> soloButtonKey(String id) => ValueKey('multi-solo-$id');
   static ValueKey<String> openViewKey(String id) => ValueKey('multi-open-view-$id');
+  static ValueKey<String> hostProjectsButtonKey(String id) => ValueKey('multi-projects-$id');
 
   final List<RemoteHostSession> sessions;
   final String? focusedDisplayHostId;
@@ -89,14 +86,6 @@ class RemoteMultiView extends StatelessWidget {
             );
           }
 
-          final totalRunning = sessions.fold<int>(
-            0,
-            (sum, s) =>
-                sum +
-                (s.assistant.ready
-                    ? (s.assistant.projects.known ? s.assistant.projects.runningCount : s.assistant.backgroundJobs)
-                    : 0),
-          );
           final unmutedReadyCount = sessions.where((s) => s.assistant.ready && !s.assistant.micMuted && !s.assistant.muted).length;
 
           return Column(
@@ -111,7 +100,6 @@ class RemoteMultiView extends StatelessWidget {
               ),
               _MultiBottomBar(
                 sessions: sessions,
-                totalRunning: totalRunning,
                 onOpenHosts: onOpenHosts,
               ),
             ],
@@ -466,32 +454,29 @@ class _HostOrbTile extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (a.ready && running > 0)
-                  InkWell(
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => RemoteProjectsPage(assistant: a, title: session.config.name),
-                      ),
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: kPresenceWorkerAccent.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: kPresenceWorkerAccent.withValues(alpha: 0.55)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.bolt, size: 12, color: kPresenceWorkerAccent),
-                          const SizedBox(width: 2),
-                          Text('$running',
-                              style: t.labelSmall?.copyWith(color: kPresenceWorkerAccent, fontWeight: FontWeight.w700)),
-                        ],
-                      ),
+                IconButton(
+                  key: RemoteMultiView.hostProjectsButtonKey(session.config.id),
+                  tooltip: l.projectsPage,
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                  iconSize: 18,
+                  icon: Badge(
+                    isLabelVisible: a.ready && running > 0,
+                    backgroundColor: kPresenceWorkerAccent,
+                    textColor: Colors.black,
+                    label: Text('$running'),
+                    child: Icon(
+                      Icons.folder_outlined,
+                      color: a.ready && running > 0 ? kPresenceWorkerAccent : Colors.white54,
                     ),
                   ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => RemoteProjectsPage(assistant: a, title: session.config.name),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -581,12 +566,10 @@ class _ConnectionDot extends StatelessWidget {
 class _MultiBottomBar extends StatelessWidget {
   const _MultiBottomBar({
     required this.sessions,
-    required this.totalRunning,
     required this.onOpenHosts,
   });
 
   final List<RemoteHostSession> sessions;
-  final int totalRunning;
   final VoidCallback onOpenHosts;
 
   @override
@@ -614,35 +597,6 @@ class _MultiBottomBar extends StatelessWidget {
               icon: const Icon(Icons.donut_large, size: 18, color: Colors.white70),
               label: Text(
                 l.remoteMultiLimits,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-            ),
-          ),
-          Flexible(
-            child: TextButton.icon(
-              key: RemoteMultiView.projectsButtonKey,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(0, 40),
-              ),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => RemoteMultiProjectsPage(sessions: sessions)),
-              ),
-              icon: Badge(
-                isLabelVisible: totalRunning > 0,
-                backgroundColor: kPresenceWorkerAccent,
-                textColor: Colors.black,
-                label: Text('$totalRunning'),
-                child: Icon(
-                  Icons.folder_outlined,
-                  size: 18,
-                  color: totalRunning > 0 ? kPresenceWorkerAccent : Colors.white70,
-                ),
-              ),
-              label: Text(
-                l.projectsPage,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Colors.white70, fontSize: 13),
@@ -927,129 +881,6 @@ class _ProviderUsageSection extends StatelessWidget {
   }
 }
 
-/// Scrollable projects and workers page with one clearly labeled section per configured Minerva.
-class RemoteMultiProjectsPage extends StatefulWidget {
-  const RemoteMultiProjectsPage({super.key, required this.sessions});
-
-  final List<RemoteHostSession> sessions;
-
-  @override
-  State<RemoteMultiProjectsPage> createState() => _RemoteMultiProjectsPageState();
-}
-
-class _RemoteMultiProjectsPageState extends State<RemoteMultiProjectsPage> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (widget.sessions.any((s) => s.assistant.projects.runningCount > 0)) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final listenables = <Listenable>[for (final s in widget.sessions) ...[s.assistant, s.assistant.projects]];
-    return Scaffold(
-      appBar: AppBar(title: Text(l.projectsPage), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
-      body: ListenableBuilder(
-        listenable: Listenable.merge(listenables),
-        builder: (context, _) {
-          final now = DateTime.now();
-          final t = Theme.of(context).textTheme;
-          return ListView(
-            padding: const EdgeInsets.only(bottom: 24),
-            children: [
-              for (final (i, s) in widget.sessions.indexed) ...[
-                if (i > 0) const Divider(height: 24, color: Colors.white12),
-                _hostProjectsSection(context, l, t, s, now),
-              ],
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _hostProjectsSection(
-    BuildContext context,
-    AppLocalizations l,
-    TextTheme t,
-    RemoteHostSession s,
-    DateTime now,
-  ) {
-    final a = s.assistant;
-    final b = a.projects;
-    final note = !a.ready ? a.linkNote : (!b.known ? l.projectsUnknown : '');
-    final runningProjects = ProjectsPanel.expand(b.runningProjects);
-    final runningAdHoc = b.runningAdHoc;
-    final finishedAdHoc = b.finishedAdHoc;
-    final idle = b.idleProjects;
-    final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty;
-    Widget gap(Widget child) => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: child);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-          child: Row(
-            children: [
-              _ConnectionDot(ready: a.ready, hasError: a.error != null),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  s.config.name,
-                  style: t.titleMedium?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (b.runningCount > 0)
-                Text(
-                  '${b.runningCount}',
-                  style: t.labelMedium?.copyWith(color: kPresenceWorkerAccent, fontWeight: FontWeight.w700),
-                ),
-            ],
-          ),
-        ),
-        if (note.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-            child: Text(note, style: t.bodySmall?.copyWith(color: kAccent)),
-          ),
-        if (empty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-            child: Text(l.projectsNone, style: t.bodySmall?.copyWith(color: Colors.white54)),
-          ),
-        for (final p in runningProjects)
-          gap(ProjectCard(
-            key: ValueKey(
-              '${s.config.id}:${p.runningWorkers.isNotEmpty ? 'p:${p.name}:${p.runningWorkers.first.id}' : 'p:${p.name}'}',
-            ),
-            project: p,
-            density: ProjectDensity.full,
-            now: now,
-          )),
-        for (final w in runningAdHoc)
-          gap(AdHocWorkerCard(
-              key: ValueKey('${s.config.id}:w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
-        for (final w in finishedAdHoc)
-          gap(AdHocWorkerCard(
-              key: ValueKey('${s.config.id}:w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
-        for (final p in idle)
-          gap(ProjectCard(key: ValueKey('${s.config.id}:p:${p.name}'), project: p, density: ProjectDensity.full, now: now)),
-      ],
-    );
-  }
-}
 
 /// Manages paired Minerva computers on the phone: add (QR or link), rename, open settings, or remove.
 class RemoteHostsPage extends StatelessWidget {

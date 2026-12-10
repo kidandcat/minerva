@@ -228,7 +228,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('unified Limits and Projects pages show one section per Minerva', (tester) async {
+  testWidgets('unified Limits page shows one section per Minerva', (tester) async {
     tester.view.physicalSize = const Size(377, 702);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -256,18 +256,6 @@ void main() {
         },
       ],
     });
-    s2.assistant.handleMessage({
-      't': 'projects',
-      'projects': [
-        {
-          'name': 'minerva',
-          'summary': 'Voice assistant',
-          'status': 'ok',
-          'modified': DateTime.now().millisecondsSinceEpoch,
-        },
-      ],
-      'workers': [],
-    });
 
     await tester.pumpWidget(_wrap(RemoteMultiUsagePage(sessions: [s1, s2])));
     await tester.pump();
@@ -276,11 +264,83 @@ void main() {
     expect(find.text('Claude'), findsOneWidget);
     expect(find.text('Todavía no hay datos de límites.'), findsOneWidget);
 
-    await tester.pumpWidget(_wrap(RemoteMultiProjectsPage(sessions: [s1, s2])));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('each Minerva tile opens its own Projects page and bottom bar has no global Projects button',
+      (tester) async {
+    tester.view.physicalSize = const Size(377, 702);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final backend = _TestBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final s1 = _session('casa', 'Mac Casa', floor);
+    final s2 = _session('oficina', 'Mac Oficina', floor);
+    addTearDown(() async {
+      s1.assistant.dispose();
+      s2.assistant.dispose();
+      floor.dispose();
+      await backend.close();
+    });
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    s1.assistant.handleMessage({
+      't': 'projects',
+      'projects': [
+        {
+          'name': 'casa-app',
+          'summary': 'Idle project',
+          'modified': nowMs,
+        },
+      ],
+      'workers': <Object>[],
+    });
+    s2.assistant.handleMessage({
+      't': 'projects',
+      'projects': [
+        {
+          'name': 'minerva',
+          'summary': 'Voice assistant',
+          'modified': nowMs,
+          'running': [
+            {'id': 7, 'title': 'Build APK', 'status': 'running', 'started': nowMs - 3000},
+          ],
+        },
+      ],
+      'workers': <Object>[],
+    });
+
+    await tester.pumpWidget(_wrap(RemoteMultiView(
+      sessions: [s1, s2],
+      focusedDisplayHostId: null,
+      onFocusDisplay: (_) {},
+      onOpenHosts: () {},
+      onSoloMic: (_) {},
+    )));
     await tester.pump();
-    expect(find.text('Mac Casa'), findsOneWidget);
-    expect(find.text('Mac Oficina'), findsOneWidget);
-    expect(find.text('minerva'), findsOneWidget);
+
+    expect(tester.takeException(), isNull);
+    // Bottom bar keeps Limits and Hosts, with no global Projects button.
+    expect(find.byKey(RemoteMultiView.limitsButtonKey), findsOneWidget);
+    expect(find.byKey(RemoteMultiView.hostsButtonKey), findsOneWidget);
+    expect(find.text('Proyectos y workers'), findsNothing);
+
+    // Every Minerva tile has its own Projects button, even when 0 workers are running.
+    final casaBtn = find.byKey(RemoteMultiView.hostProjectsButtonKey('casa'));
+    final oficinaBtn = find.byKey(RemoteMultiView.hostProjectsButtonKey('oficina'));
+    expect(casaBtn, findsOneWidget);
+    expect(oficinaBtn, findsOneWidget);
+
+    // Mac Oficina's tile button shows its running worker badge (1).
+    expect(find.descendant(of: oficinaBtn, matching: find.text('1')), findsOneWidget);
+
+    // Tapping Mac Casa's tile button opens Mac Casa's RemoteProjectsPage directly.
+    await tester.tap(casaBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Proyectos y workers · Mac Casa'), findsOneWidget);
+    expect(find.text('casa-app'), findsOneWidget);
+    expect(find.text('minerva'), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
   });

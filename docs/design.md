@@ -969,7 +969,7 @@ works on the desktop; it uses the phone when the user asks for something there.
   single-host `{"relay", "key"}` files. When only 1 host is configured the UI stays identical to single-Minerva mode
   (with a "Computers" / "Ordenadores" entry in the `⋮` menu to add more). With ≥ 2 hosts, `RemoteMultiView` splits
   the screen to show all interactive orbs simultaneously (per-orb mute tap, solo-mic button, speaking/waiting/listening
-  pills, per-host settings, scrollable combined Limits and Projects pages, and automatic full-screen display focus
+  pills, per-host Projects & Settings buttons on each tile, scrollable combined Limits page, and automatic full-screen display focus
   with a one-tap return to the multi-orb grid). `AudioFloor` arbitrates the single native loudspeaker and microphone:
   voice from other hosts queues in strict FIFO order while one Minerva speaks (animating only the active speaker's orb
   and holding `idle{n}` until each host's turn actually finishes), and mic frames are routed only to the speaking host
