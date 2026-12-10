@@ -979,5 +979,103 @@
   "confirmOwnerTooltip": "Confirm with fingerprint to return to owner mode",
   "@confirmOwnerTooltip": {
     "description": "Tooltip for the blue-mode fingerprint unlock button."
+  },
+  "remoteHostsTitle": "Computers",
+  "@remoteHostsTitle": {
+    "description": "Phone: page and menu item to manage paired Minerva computers."
+  },
+  "remoteHostsAdd": "Add computer",
+  "@remoteHostsAdd": {
+    "description": "Phone: button to add another Minerva computer."
+  },
+  "remoteHostsAddQr": "Scan QR code",
+  "@remoteHostsAddQr": {
+    "description": "Phone: add a computer by scanning its QR code."
+  },
+  "remoteHostsAddLink": "Paste pairing link",
+  "@remoteHostsAddLink": {
+    "description": "Phone: add a computer by pasting a minerva://pair link."
+  },
+  "remoteHostsEditTitle": "Edit computer",
+  "@remoteHostsEditTitle": {
+    "description": "Phone: dialog title for renaming a paired computer."
+  },
+  "remoteHostsNameLabel": "Name",
+  "@remoteHostsNameLabel": {
+    "description": "Phone: label for a paired computer's name field."
+  },
+  "remoteHostsNameHint": "e.g. Home Mac, Office Mac",
+  "@remoteHostsNameHint": {
+    "description": "Phone: hint for a paired computer's name field."
+  },
+  "remoteHostsLinkLabel": "Pairing link",
+  "@remoteHostsLinkLabel": {
+    "description": "Phone: label for pasting a minerva://pair link."
+  },
+  "remoteHostsRemoveTitle": "Remove {name}?",
+  "@remoteHostsRemoveTitle": {
+    "description": "Phone: confirmation title before removing a paired computer.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteHostsRemoveBody": "This phone will disconnect from {name} and forget its pairing.",
+  "@remoteHostsRemoveBody": {
+    "description": "Phone: confirmation body before removing a paired computer.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteHostsAlreadyPaired": "This computer is already paired.",
+  "@remoteHostsAlreadyPaired": {
+    "description": "Phone: snackbar when scanning a computer that is already configured."
+  },
+  "remoteHostsConnected": "Connected",
+  "@remoteHostsConnected": {
+    "description": "Phone: status badge when a paired computer is online."
+  },
+  "remoteHostsOffline": "Offline",
+  "@remoteHostsOffline": {
+    "description": "Phone: status badge when a paired computer is disconnected."
+  },
+  "remoteMultiLimits": "Limits",
+  "@remoteMultiLimits": {
+    "description": "Phone multi-Minerva: button and page title for combined usage limits."
+  },
+  "remoteMultiLimitsNone": "No usage limits reported yet.",
+  "@remoteMultiLimitsNone": {
+    "description": "Phone multi-Minerva: empty state in a computer's limits section."
+  },
+  "remoteMultiAllOrbs": "All",
+  "@remoteMultiAllOrbs": {
+    "description": "Phone multi-Minerva: button to return from a computer's display view to the multi-orb grid."
+  },
+  "remoteMultiShowView": "Open view",
+  "@remoteMultiShowView": {
+    "description": "Phone multi-Minerva: chip on an orb tile when that computer has an active display view."
+  },
+  "remoteMultiSpeaking": "Speaking",
+  "@remoteMultiSpeaking": {
+    "description": "Phone multi-Minerva: badge on the orb currently holding the audio floor."
+  },
+  "remoteMultiQueued": "Waiting",
+  "@remoteMultiQueued": {
+    "description": "Phone multi-Minerva: badge on an orb queued to speak next."
+  },
+  "remoteMultiListening": "Listening",
+  "@remoteMultiListening": {
+    "description": "Phone multi-Minerva: badge on an orb whose microphone is active."
+  },
+  "remoteMultiSoloMic": "Listen only to this one",
+  "@remoteMultiSoloMic": {
+    "description": "Phone multi-Minerva: tooltip to unmute one Minerva and mute the rest."
+  },
+  "remoteRemove": "Remove",
+  "@remoteRemove": {
+    "description": "Phone: button to remove a paired computer."
   }
 }

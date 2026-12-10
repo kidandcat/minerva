@@ -15,9 +15,10 @@ import 'sent_projects.dart';
 /// top, then the ad-hoc workers that finished recently, then the other projects, most recently
 /// active first. The desktop sends the board ([SentProjects]) while the phone is connected.
 class RemoteProjectsPage extends StatefulWidget {
-  const RemoteProjectsPage({super.key, required this.assistant});
+  const RemoteProjectsPage({super.key, required this.assistant, this.title});
 
   final RemoteAssistant assistant;
+  final String? title;
 
   /// The marker over the in-progress section.
   static const inProgressKey = ValueKey('projects-in-progress');
@@ -49,7 +50,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
     final l = AppLocalizations.of(context);
     final a = widget.assistant;
     return Scaffold(
-      appBar: AppBar(title: Text(l.projectsPage), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
+      appBar: AppBar(title: Text(widget.title == null ? l.projectsPage : '${l.projectsPage} · ${widget.title}'), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
       body: ListenableBuilder(
         listenable: Listenable.merge([a, a.projects]),
         builder: (context, _) {

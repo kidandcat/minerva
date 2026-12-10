@@ -963,6 +963,17 @@ works on the desktop; it uses the phone when the user asks for something there.
 - **Phone audio** (`VoiceAudio.kt`): `AudioRecord` with the `VOICE_COMMUNICATION` source at 16 kHz and an
   `AudioTrack` for voice communication on the loudspeaker, so the platform's echo processing allows barge-in.
   The phone reports `idle{n}` when the voice it got has played, which ends the desktop's "speaking" state.
+- **Multi-Minerva on mobile** (`phone_hosts.dart`, `audio_floor.dart`, `remote_multi_view.dart`): the phone can
+  pair with N desktop Minervas simultaneously (each with its own `RemoteAssistant` connection). `PhoneHostStore`
+  stores them in `remote.json` (`version: 2`, `hosts: [{id, name, relay, key}]`) and transparently migrates legacy
+  single-host `{"relay", "key"}` files. When only 1 host is configured the UI stays identical to single-Minerva mode
+  (with a "Computers" / "Ordenadores" entry in the `⋮` menu to add more). With ≥ 2 hosts, `RemoteMultiView` splits
+  the screen to show all interactive orbs simultaneously (per-orb mute tap, solo-mic button, speaking/waiting/listening
+  pills, per-host settings, scrollable combined Limits and Projects pages, and automatic full-screen display focus
+  with a one-tap return to the multi-orb grid). `AudioFloor` arbitrates the single native loudspeaker and microphone:
+  voice from other hosts queues in strict FIFO order while one Minerva speaks (animating only the active speaker's orb
+  and holding `idle{n}` until each host's turn actually finishes), and mic frames are routed only to the speaking host
+  (plus a 250 ms post-speech tail guard) so one Minerva never hears, transcribes, or answers another.
 - **Camera** (`app/lib/camera/phone_camera.dart`, the `camera` plugin on CameraX): for `tool{name:camera}` the
   phone opens the back or front camera without a preview at 1080p (`ResolutionPreset.veryHigh`), waits
   0.8 s for exposure and focus, and answers with the JPEG as the camera wrote it (the desktop applies the

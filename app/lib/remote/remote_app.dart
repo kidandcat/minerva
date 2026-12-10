@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,20 +8,22 @@ import 'package:path_provider/path_provider.dart';
 
 import '../app/main_view.dart';
 import '../app/settings.dart';
-
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage_rings.dart';
+import 'audio_floor.dart';
+import 'pairing.dart';
 import 'phone_control.dart';
 import 'phone_control_page.dart';
-import 'pairing.dart';
+import 'phone_hosts.dart';
 import 'protocol.dart';
 import 'remote_assistant.dart';
+import 'remote_multi_view.dart';
 import 'remote_projects.dart';
 import 'remote_settings.dart';
 
-/// Minerva on a phone: the remote of a desktop that does all the processing. Its screens are in
-/// the desktop's language setting, else the phone's.
+/// Minerva on a phone: the remote of one or more desktop Minervas that do all the processing.
+/// Its screens are in the primary desktop's language setting, else the phone's.
 class RemoteApp extends StatelessWidget {
   const RemoteApp({super.key});
 
@@ -32,15 +33,15 @@ class RemoteApp extends StatelessWidget {
         builder: (context, _) {
           final language = languageSetting.value;
           return MaterialApp(
-          title: assistantNameSetting.value,
-          debugShowCheckedModeBanner: false,
-          theme: minervaTheme(background: Colors.black),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          locale: language == null ? null : Locale(language),
-          localeListResolutionCallback: (locales, _) => resolveLocale(locales),
-          home: const RemoteHome(),
-        );
+            title: assistantNameSetting.value,
+            debugShowCheckedModeBanner: false,
+            theme: minervaTheme(background: Colors.black),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: language == null ? null : Locale(language),
+            localeListResolutionCallback: (locales, _) => resolveLocale(locales),
+            home: const RemoteHome(),
+          );
         },
       );
 }
@@ -59,13 +60,26 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   /// Opened as the phone's assistant (long press on home), see AssistService.kt.
   static const _assist = MethodChannel('minerva/assist');
 
-  RemoteAssistant? _assistant;
+  /// Shared speaker/mic arbiter across all connected desktop Minervas.
+  final _floor = AudioFloor();
+
+  final _sessions = <RemoteHostSession>[];
+  final _displayListeners = <String, VoidCallback>{};
+  final _hadDisplay = <String, bool>{};
+  final _sessionsVersion = ValueNotifier<int>(0);
+
   bool _loaded = false;
+
+  /// Adding another host via QR scanner while keeping existing sessions alive.
+  bool _addingHost = false;
 
   /// A pairing in progress: waiting for the user to allow this phone on the desktop.
   PairingClient? _pairing;
 
-  /// An assist launch that came before the pairing was loaded.
+  /// In multi-host mode, which host's display view is currently focused full-screen (null = multi-orb).
+  String? _focusedDisplayHostId;
+
+  /// An assist launch that came before pairings were loaded.
   bool _assistPending = false;
 
   @override
@@ -84,6 +98,16 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   Future<File> _pairingFile() async =>
       File('${(await getApplicationSupportDirectory()).path}/remote.json');
 
+  List<PhoneHostConfig> get _configs => [for (final s in _sessions) s.config];
+
+  Future<void> _persistHosts() async {
+    try {
+      await PhoneHostStore.save(await _pairingFile(), _configs);
+    } catch (e) {
+      debugPrint('could not save the pairings: $e');
+    }
+  }
+
   Future<void> _load() async {
     try {
       if (await _assist.invokeMethod<bool>('initial') == true) _assistPending = true;
@@ -91,15 +115,18 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       // Not on Android.
     }
     try {
-      final f = await _pairingFile();
-      if (await f.exists()) {
-        final m = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-        _connect(m['relay'] as String, m['key'] as String);
+      final hosts = await PhoneHostStore.load(await _pairingFile());
+      for (final h in hosts) {
+        _attachSession(h);
       }
+      _syncGlobalSettingOwnership();
     } catch (e) {
       debugPrint('could not read the pairing: $e');
     }
-    if (mounted) setState(() => _loaded = true);
+    if (mounted) {
+      setState(() => _loaded = true);
+      _sessionsVersion.value++;
+    }
     String? initial;
     try {
       initial = await _links.invokeMethod<String>('initial');
@@ -112,30 +139,46 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     }
   }
 
-  /// Pairs with the desktop in [link] (scanned here or opened from outside: any app or web page
-  /// can open a minerva:// link) only once the user confirms it; false when it is not a pairing
-  /// link. A link never replaces a pairing: unpair first.
-  Future<bool> _pair(String link) async {
+  /// Pairs with the desktop in [link] (scanned here, pasted, or opened from outside) once the user
+  /// confirms it. Multiple desktops can be paired side by side; duplicate `(relay, key)` pairings
+  /// are ignored with a notice.
+  Future<bool> _pair(String link, {String? name}) async {
     final p = RemoteProtocol.parsePairingLink(link);
     if (p == null) return false;
-    if (_assistant != null || _pairing != null) {
-      if (_assistant?.key != p.key) _tell(AppLocalizations.of(context).pairWhilePaired);
+    if (_pairing != null) return true;
+    if (PhoneHostStore.containsPairing(_configs, relay: p.relay, key: p.key)) {
+      if (mounted) _tell(AppLocalizations.of(context).remoteHostsAlreadyPaired);
       return true;
     }
-    if (!await _confirmPairing(p.relay) || !mounted) return true;
+
+    final defaultName = PhoneHostStore.defaultNameFor(_configs);
+    final chosenName = await _confirmPairing(
+      p.relay,
+      initialName: PhoneHostStore.cleanName(name, fallback: defaultName),
+      showNameField: _sessions.isNotEmpty || (name != null && name.trim().isNotEmpty),
+    );
+    if (chosenName == null || !mounted) return true;
+    final hostName = PhoneHostStore.cleanName(chosenName, fallback: defaultName);
+
     if (!p.once) {
       // A desktop from before one-time codes: its key is the room's.
-      await _savePairing(p.relay, p.key);
-      _connect(p.relay, p.key);
+      await _addPairedHost(name: hostName, relay: p.relay, key: p.key);
       return true;
     }
+
     String? deviceKey;
     final c = PairingClient(
       relay: p.relay,
       key: p.key,
       onPaired: (k) async {
-        await _savePairing(p.relay, k);
         deviceKey = k;
+        final cfg = PhoneHostConfig(
+          id: PhoneHostConfig.newHostId(),
+          name: hostName,
+          relay: p.relay,
+          key: k,
+        );
+        await PhoneHostStore.save(await _pairingFile(), [..._configs, cfg]);
       },
     );
     c.addListener(() {
@@ -143,7 +186,9 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       switch (c.outcome) {
         case PairingOutcome.paired:
           _endPairing();
-          _connect(p.relay, deviceKey!);
+          if (deviceKey != null) {
+            unawaited(_addPairedHost(name: hostName, relay: p.relay, key: deviceKey!));
+          }
         case PairingOutcome.denied:
           _endPairing();
           if (mounted) _tell(AppLocalizations.of(context).pairDenied);
@@ -151,8 +196,30 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
           if (mounted) setState(() {});
       }
     });
-    setState(() => _pairing = c);
+    setState(() {
+      _addingHost = false;
+      _pairing = c;
+    });
     return true;
+  }
+
+  Future<void> _addPairedHost({required String name, required String relay, required String key}) async {
+    if (PhoneHostStore.containsPairing(_configs, relay: relay, key: key)) return;
+    final cfg = PhoneHostConfig(
+      id: PhoneHostConfig.newHostId(),
+      name: name,
+      relay: relay,
+      key: key,
+    );
+    _attachSession(cfg);
+    _syncGlobalSettingOwnership();
+    await _persistHosts();
+    if (!mounted) return;
+    setState(() {
+      _addingHost = false;
+      _loaded = true;
+    });
+    _sessionsVersion.value++;
   }
 
   void _endPairing() {
@@ -167,151 +234,258 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _savePairing(String relay, String key) async =>
-      (await _pairingFile()).writeAsString(jsonEncode({'relay': relay, 'key': key}));
-
-  Future<bool> _confirmPairing(String relay) async {
-    final l = AppLocalizations.of(context);
-    final t = Theme.of(context).textTheme;
-    final ok = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Text(l.pairConfirmTitle),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(l.pairConfirmBody),
-            const SizedBox(height: 12),
-            Text(l.pairConfirmRelay(RemoteProtocol.relayHost(relay)),
-                style: t.bodySmall?.copyWith(fontFamily: 'monospace')),
-            if (!RemoteProtocol.isDefaultRelay(relay)) ...[
-              const SizedBox(height: 8),
-              Text(l.pairConfirmForeignRelay, style: t.bodyMedium?.copyWith(color: Colors.orangeAccent)),
-            ],
-          ],
+  /// Asks the user to confirm pairing (and optionally pick a name when adding a 2nd+ computer).
+  /// Returns the chosen name, or null if cancelled.
+  Future<String?> _confirmPairing(String relay, {required String initialName, required bool showNameField}) =>
+      showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ConfirmPairingDialog(
+          relay: relay,
+          initialName: initialName,
+          showNameField: showNameField,
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l.cancel)),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(l.pairConfirmAction)),
-        ],
-      ),
-    );
-    return ok == true;
-  }
+      );
 
   void _tell(String text) =>
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
-  void _connect(String relay, String key) {
-    _assistant?.dispose();
-    final a = RemoteAssistant(relay: relay, key: key)
+  void _attachSession(PhoneHostConfig config, {int? replaceAt}) {
+    final isPrimary = replaceAt == 0 || (replaceAt == null && _sessions.isEmpty);
+    final a = RemoteAssistant(
+      relay: config.relay,
+      key: config.key,
+      floor: _floor,
+      hostId: config.id,
+      syncGlobalSettings: isPrimary,
+    )
       ..onRekey = (newKey) async {
         // The desktop replaced a device key that was once shown on a screen.
-        await _savePairing(relay, newKey);
+        final idx = _sessions.indexWhere((s) => s.config.id == config.id);
+        if (idx < 0) return;
+        final updated = _sessions[idx].config.copyWith(key: newKey);
+        _sessions[idx].config = updated;
+        await _persistHosts();
         Timer(const Duration(milliseconds: 500), () {
-          if (mounted && _assistant?.key == key) _connect(relay, newKey);
+          if (!mounted) return;
+          final cur = _sessions.indexWhere((s) => s.config.id == config.id && s.assistant.key == config.key);
+          if (cur >= 0) _reconnectSession(cur, updated);
         });
       }
       ..start();
+
     if (_assistPending) {
       _assistPending = false;
       a.listenNow();
     }
-    if (!mounted) return;
-    setState(() {
-      _assistant = a;
-      _loaded = true;
-    });
-  }
 
-  void _listenNow() {
-    final a = _assistant;
-    if (a == null) {
-      _assistPending = true;
+    final session = RemoteHostSession(config: config, assistant: a);
+    _hadDisplay[config.id] = !a.display.isEmpty;
+    void onDisplayChange() {
+      final hasNow = !a.display.isEmpty;
+      final hadBefore = _hadDisplay[config.id] ?? false;
+      _hadDisplay[config.id] = hasNow;
+      if (!mounted) return;
+      if (hasNow && !hadBefore && _sessions.length >= 2) {
+        setState(() => _focusedDisplayHostId = config.id);
+      } else if (!hasNow && _focusedDisplayHostId == config.id) {
+        setState(() => _focusedDisplayHostId = null);
+      }
+    }
+
+    _displayListeners[config.id] = onDisplayChange;
+    a.display.addListener(onDisplayChange);
+
+    if (replaceAt != null) {
+      _sessions[replaceAt] = session;
     } else {
-      a.listenNow();
+      _sessions.add(session);
     }
   }
 
-  Future<void> _unpair() async {
-    final f = await _pairingFile();
-    if (await f.exists()) await f.delete();
-    _assistant?.dispose();
-    setState(() => _assistant = null);
+  void _reconnectSession(int idx, PhoneHostConfig updated) {
+    final old = _sessions[idx];
+    final listener = _displayListeners.remove(old.config.id);
+    if (listener != null) old.assistant.display.removeListener(listener);
+    old.assistant.dispose();
+    _attachSession(updated, replaceAt: idx);
+    _syncGlobalSettingOwnership();
+    if (mounted) setState(() {});
+    _sessionsVersion.value++;
+  }
+
+  void _syncGlobalSettingOwnership() {
+    for (var i = 0; i < _sessions.length; i++) {
+      _sessions[i].assistant.syncGlobalSettings = i == 0;
+    }
+  }
+
+  Future<void> _renameHost(String id, String name) async {
+    final idx = _sessions.indexWhere((s) => s.config.id == id);
+    if (idx < 0) return;
+    final clean = PhoneHostStore.cleanName(name, fallback: _sessions[idx].config.name);
+    _sessions[idx].config = _sessions[idx].config.copyWith(name: clean);
+    await _persistHosts();
+    if (mounted) setState(() {});
+    _sessionsVersion.value++;
+  }
+
+  Future<void> _removeHost(String id) async {
+    final idx = _sessions.indexWhere((s) => s.config.id == id);
+    if (idx < 0) return;
+    final removed = _sessions.removeAt(idx);
+    final listener = _displayListeners.remove(id);
+    if (listener != null) removed.assistant.display.removeListener(listener);
+    _hadDisplay.remove(id);
+    removed.assistant.dispose();
+    if (_focusedDisplayHostId == id) _focusedDisplayHostId = null;
+    _syncGlobalSettingOwnership();
+    await _persistHosts();
+    if (mounted) setState(() {});
+    _sessionsVersion.value++;
+  }
+
+  /// Unmutes [hostId] (if muted) and mutes every other connected Minerva so the user talks only to
+  /// this one.
+  void _soloMic(String hostId) {
+    for (final s in _sessions) {
+      final a = s.assistant;
+      if (!a.ready) continue;
+      if (s.config.id == hostId) {
+        if (a.micMuted) a.toggleMicMute();
+      } else {
+        if (!a.micMuted) a.toggleMicMute();
+      }
+    }
+  }
+
+  void _openHostsManager() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RemoteHostsPage(
+          sessionsListenable: _sessionsVersion,
+          getSessions: () => List.unmodifiable(_sessions),
+          onAddByQr: () {
+            if (mounted) setState(() => _addingHost = true);
+          },
+          onAddByLink: (link, {String? name}) => _pair(link, name: name),
+          onRename: _renameHost,
+          onRemove: _removeHost,
+        ),
+      ),
+    );
+  }
+
+  void _listenNow() {
+    if (_sessions.isEmpty) {
+      _assistPending = true;
+    } else {
+      for (final s in _sessions) {
+        s.assistant.listenNow();
+      }
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _assistant?.resumed();
+    if (state == AppLifecycleState.resumed) {
+      for (final s in _sessions) {
+        s.assistant.resumed();
+      }
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _assistant?.dispose();
+    for (final s in _sessions) {
+      final listener = _displayListeners.remove(s.config.id);
+      if (listener != null) s.assistant.display.removeListener(listener);
+      s.assistant.dispose();
+    }
+    _sessions.clear();
+    _floor.dispose();
     _pairing?.dispose();
+    _sessionsVersion.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final a = _assistant;
     return Scaffold(
       body: SafeArea(
         child: !_loaded
             ? const SizedBox.shrink()
             : _pairing != null
                 ? _PairingWait(pairing: _pairing!, onCancel: _endPairing)
-                : a == null
-                ? _PairScreen(onCode: _pair)
-                : ListenableBuilder(
-                    listenable: Listenable.merge([a, a.display, a.projects]),
-                    builder: (context, _) => LayoutBuilder(builder: (context, box) {
-                      // The display is the screen minus the status bar.
-                      a.setDisplaySize(Size(box.maxWidth, box.maxHeight - 52));
-                      return MainView(
-                        assistant: a,
-                        compactOrb: 96,
-                        orbTap: a.ready,
-                        background: Colors.black,
-                        leading: a.ready
-                            ? Padding(
-                                padding: const EdgeInsets.only(left: 8),
-                                child: UsageRings(monitor: a.usage, dialSize: 34),
-                              )
-                            : null,
-                        actions: [
-                          _ProjectsButton(assistant: a),
-                          IconButton(
-                            tooltip: AppLocalizations.of(context).settings,
-                            icon: const Icon(Icons.tune, color: Colors.white54),
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(builder: (_) => RemoteSettingsPage(assistant: a)),
-                            ),
+                : _sessions.isEmpty || _addingHost
+                    ? _PairScreen(
+                        onCode: _pair,
+                        onCancel: _sessions.isEmpty ? null : () => setState(() => _addingHost = false),
+                      )
+                    : _sessions.length == 1
+                        ? _buildSingleHost(_sessions.single)
+                        : RemoteMultiView(
+                            sessions: _sessions,
+                            focusedDisplayHostId: _focusedDisplayHostId,
+                            onFocusDisplay: (id) => setState(() => _focusedDisplayHostId = id),
+                            onOpenHosts: _openHostsManager,
+                            onSoloMic: _soloMic,
                           ),
-                          PopupMenuButton<String>(
-                            icon: const Icon(Icons.more_vert, color: Colors.white54),
-                            onSelected: (v) {
-                              if (v == 'unpair') _unpair();
-                              if (v == 'control') {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(builder: (_) => PhoneControlPage(assistant: a)),
-                                );
-                              }
-                            },
-                            itemBuilder: (context) => [
-                              if (PhoneControl.supported)
-                                PopupMenuItem(value: 'control', child: Text(AppLocalizations.of(context).phoneControl)),
-                              PopupMenuItem(value: 'unpair', child: Text(AppLocalizations.of(context).unpair)),
-                            ],
-                          ),
-                        ],
-                      );
-                    }),
-                  ),
       ),
+    );
+  }
+
+  /// Single-host screen: 100 % identical to the original single-Minerva UI, with an entry in the
+  /// overflow menu to manage or add more computers.
+  Widget _buildSingleHost(RemoteHostSession session) {
+    final a = session.assistant;
+    return ListenableBuilder(
+      listenable: Listenable.merge([a, a.display, a.projects]),
+      builder: (context, _) => LayoutBuilder(builder: (context, box) {
+        // The display is the screen minus the status bar.
+        a.setDisplaySize(Size(box.maxWidth, box.maxHeight - 52));
+        return MainView(
+          assistant: a,
+          compactOrb: 96,
+          orbTap: a.ready,
+          background: Colors.black,
+          leading: a.ready
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: UsageRings(monitor: a.usage, dialSize: 34),
+                )
+              : null,
+          actions: [
+            _ProjectsButton(assistant: a),
+            IconButton(
+              tooltip: AppLocalizations.of(context).settings,
+              icon: const Icon(Icons.tune, color: Colors.white54),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => RemoteSettingsPage(assistant: a)),
+              ),
+            ),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert, color: Colors.white54),
+              onSelected: (v) {
+                if (v == 'hosts') _openHostsManager();
+                if (v == 'unpair') unawaited(_removeHost(session.config.id));
+                if (v == 'control') {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => PhoneControlPage(assistant: a)),
+                  );
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(value: 'hosts', child: Text(AppLocalizations.of(context).remoteHostsTitle)),
+                if (PhoneControl.supported)
+                  PopupMenuItem(value: 'control', child: Text(AppLocalizations.of(context).phoneControl)),
+                PopupMenuItem(value: 'unpair', child: Text(AppLocalizations.of(context).unpair)),
+              ],
+            ),
+          ],
+        );
+      }),
     );
   }
 }
@@ -344,11 +518,12 @@ class _ProjectsButton extends StatelessWidget {
   }
 }
 
-/// Not paired yet: scan the QR code that Minerva shows on the desktop.
+/// Not paired yet (or adding another computer): scan the QR code that Minerva shows on the desktop.
 class _PairScreen extends StatefulWidget {
-  const _PairScreen({required this.onCode});
+  const _PairScreen({required this.onCode, this.onCancel});
 
   final Future<bool> Function(String link) onCode;
+  final VoidCallback? onCancel;
 
   @override
   State<_PairScreen> createState() => _PairScreenState();
@@ -383,7 +558,17 @@ class _PairScreenState extends State<_PairScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 24),
+          if (widget.onCancel != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: widget.onCancel,
+                icon: const Icon(Icons.arrow_back, size: 18),
+                label: Text(l.cancel),
+              ),
+            )
+          else
+            const SizedBox(height: 24),
           Text('Minerva', textAlign: TextAlign.center,
               style: t.headlineMedium?.copyWith(color: kAccent, letterSpacing: 4)),
           const SizedBox(height: 16),
@@ -457,6 +642,69 @@ class _PairingWait extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+
+class _ConfirmPairingDialog extends StatefulWidget {
+  const _ConfirmPairingDialog({
+    required this.relay,
+    required this.initialName,
+    required this.showNameField,
+  });
+
+  final String relay;
+  final String initialName;
+  final bool showNameField;
+
+  @override
+  State<_ConfirmPairingDialog> createState() => _ConfirmPairingDialogState();
+}
+
+class _ConfirmPairingDialogState extends State<_ConfirmPairingDialog> {
+  late final _nameCtrl = TextEditingController(text: widget.initialName);
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final t = Theme.of(context).textTheme;
+    return AlertDialog(
+      title: Text(l.pairConfirmTitle),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l.pairConfirmBody),
+          if (widget.showNameField) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameCtrl,
+              decoration: InputDecoration(
+                labelText: l.remoteHostsNameLabel,
+                hintText: l.remoteHostsNameHint,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text(l.pairConfirmRelay(RemoteProtocol.relayHost(widget.relay)),
+              style: t.bodySmall?.copyWith(fontFamily: 'monospace')),
+          if (!RemoteProtocol.isDefaultRelay(widget.relay)) ...[
+            const SizedBox(height: 8),
+            Text(l.pairConfirmForeignRelay, style: t.bodyMedium?.copyWith(color: Colors.orangeAccent)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(l.cancel)),
+        FilledButton(onPressed: () => Navigator.pop(context, _nameCtrl.text), child: Text(l.pairConfirmAction)),
+      ],
     );
   }
 }

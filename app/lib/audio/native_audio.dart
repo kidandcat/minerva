@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../remote/audio_floor.dart';
+
 /// Dart side of the native voice-processing audio engine (macos/Runner/MainFlutterWindow.swift).
 ///
 /// One engine does echo-cancelled capture and playback, so the user can talk over the assistant.
@@ -10,7 +12,7 @@ import 'package:flutter/services.dart';
 /// [isPlaying] keeps Minerva "speaking" (and her queue of messages waiting) until the engine says
 /// it is idle. Should that never come (the engine stopped under what was queued), it is taken as
 /// idle [idleGrace] after what was queued should have finished playing.
-class NativeAudio {
+class NativeAudio implements AudioFloorBackend {
   NativeAudio({this.idleGrace = const Duration(seconds: 5)});
 
   final Duration idleGrace;
@@ -34,25 +36,32 @@ class NativeAudio {
   Timer? _watchdog;
 
   /// Echo-cancelled mic audio, 16 kHz mono.
+  @override
   Stream<Float32List> get mic => _mic.stream;
 
   /// Audio being played right now (samples, sample rate), for the presence animation.
+  @override
   Stream<(Float32List, int)> get output => _out.stream;
 
   /// Fires when the playback queue drains (or after [stop]).
+  @override
   Stream<void> get idle => _idle.stream;
 
+  @override
   bool get isPlaying => _playing;
 
   /// Playback is paused without discarding queued audio ([pause] / [resume]).
+  @override
   bool get isPaused => _paused;
 
   /// The engine is on: the Mac's mic is open and its speaker plays.
+  @override
   bool get running => _running;
 
   /// Only the microphone input is muted (speaker playback keeps running).
   bool get micMuted => _micMuted;
 
+  @override
   Future<String> start({required int playRate}) async {
     _sub ??= _events.receiveBroadcastStream().listen((e) {
       final m = e as Map;
@@ -96,6 +105,7 @@ class NativeAudio {
   }
 
   /// Plays mono samples; while the engine is off they are dropped (and it reports idle at once).
+  @override
   Future<void> play(Float32List samples) async {
     if (samples.isEmpty) return;
     if (!_running) {
@@ -117,6 +127,7 @@ class NativeAudio {
   }
 
   /// Pauses playback without discarding queued audio so [resume] continues where it left off.
+  @override
   Future<void> pause() async {
     if (_paused || !_playing) return;
     _paused = true;
@@ -132,6 +143,7 @@ class NativeAudio {
   }
 
   /// Resumes playback paused by [pause].
+  @override
   Future<void> resume() async {
     if (!_paused) return;
     _paused = false;
@@ -165,6 +177,7 @@ class NativeAudio {
     if (_running) unawaited(_methods.invokeMethod('stop').catchError((Object _) {}));
   }
 
+  @override
   Future<void> stop() async {
     _playing = false;
     _paused = false;

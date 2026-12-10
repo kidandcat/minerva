@@ -811,4 +811,74 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get confirmOwnerTooltip =>
       'Confirm with fingerprint to return to owner mode';
+
+  @override
+  String get remoteHostsTitle => 'Computers';
+
+  @override
+  String get remoteHostsAdd => 'Add computer';
+
+  @override
+  String get remoteHostsAddQr => 'Scan QR code';
+
+  @override
+  String get remoteHostsAddLink => 'Paste pairing link';
+
+  @override
+  String get remoteHostsEditTitle => 'Edit computer';
+
+  @override
+  String get remoteHostsNameLabel => 'Name';
+
+  @override
+  String get remoteHostsNameHint => 'e.g. Home Mac, Office Mac';
+
+  @override
+  String get remoteHostsLinkLabel => 'Pairing link';
+
+  @override
+  String remoteHostsRemoveTitle(String name) {
+    return 'Remove $name?';
+  }
+
+  @override
+  String remoteHostsRemoveBody(String name) {
+    return 'This phone will disconnect from $name and forget its pairing.';
+  }
+
+  @override
+  String get remoteHostsAlreadyPaired => 'This computer is already paired.';
+
+  @override
+  String get remoteHostsConnected => 'Connected';
+
+  @override
+  String get remoteHostsOffline => 'Offline';
+
+  @override
+  String get remoteMultiLimits => 'Limits';
+
+  @override
+  String get remoteMultiLimitsNone => 'No usage limits reported yet.';
+
+  @override
+  String get remoteMultiAllOrbs => 'All';
+
+  @override
+  String get remoteMultiShowView => 'Open view';
+
+  @override
+  String get remoteMultiSpeaking => 'Speaking';
+
+  @override
+  String get remoteMultiQueued => 'Waiting';
+
+  @override
+  String get remoteMultiListening => 'Listening';
+
+  @override
+  String get remoteMultiSoloMic => 'Listen only to this one';
+
+  @override
+  String get remoteRemove => 'Remove';
 }

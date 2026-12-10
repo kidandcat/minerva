@@ -13,9 +13,10 @@ import 'remote_assistant.dart';
 /// language), in one scrolling screen. Every change goes to the desktop, which applies it. On top,
 /// this phone's own: letting Minerva use it.
 class RemoteSettingsPage extends StatelessWidget {
-  const RemoteSettingsPage({super.key, required this.assistant});
+  const RemoteSettingsPage({super.key, required this.assistant, this.title});
 
   final RemoteAssistant assistant;
+  final String? title;
 
   static const _system = 'system';
 
@@ -23,7 +24,7 @@ class RemoteSettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l.settings), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
+      appBar: AppBar(title: Text(title == null ? l.settings : '${l.settings} · $title'), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
       body: ListenableBuilder(
         listenable: Listenable.merge([assistant, assistant.phoneControl]),
         builder: (context, _) {

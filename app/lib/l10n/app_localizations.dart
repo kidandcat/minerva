@@ -1435,6 +1435,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Confirm with fingerprint to return to owner mode'**
   String get confirmOwnerTooltip;
+
+  /// Phone: page and menu item to manage paired Minerva computers.
+  ///
+  /// In en, this message translates to:
+  /// **'Computers'**
+  String get remoteHostsTitle;
+
+  /// Phone: button to add another Minerva computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Add computer'**
+  String get remoteHostsAdd;
+
+  /// Phone: add a computer by scanning its QR code.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan QR code'**
+  String get remoteHostsAddQr;
+
+  /// Phone: add a computer by pasting a minerva://pair link.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste pairing link'**
+  String get remoteHostsAddLink;
+
+  /// Phone: dialog title for renaming a paired computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit computer'**
+  String get remoteHostsEditTitle;
+
+  /// Phone: label for a paired computer's name field.
+  ///
+  /// In en, this message translates to:
+  /// **'Name'**
+  String get remoteHostsNameLabel;
+
+  /// Phone: hint for a paired computer's name field.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Home Mac, Office Mac'**
+  String get remoteHostsNameHint;
+
+  /// Phone: label for pasting a minerva://pair link.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing link'**
+  String get remoteHostsLinkLabel;
+
+  /// Phone: confirmation title before removing a paired computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}?'**
+  String remoteHostsRemoveTitle(String name);
+
+  /// Phone: confirmation body before removing a paired computer.
+  ///
+  /// In en, this message translates to:
+  /// **'This phone will disconnect from {name} and forget its pairing.'**
+  String remoteHostsRemoveBody(String name);
+
+  /// Phone: snackbar when scanning a computer that is already configured.
+  ///
+  /// In en, this message translates to:
+  /// **'This computer is already paired.'**
+  String get remoteHostsAlreadyPaired;
+
+  /// Phone: status badge when a paired computer is online.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get remoteHostsConnected;
+
+  /// Phone: status badge when a paired computer is disconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get remoteHostsOffline;
+
+  /// Phone multi-Minerva: button and page title for combined usage limits.
+  ///
+  /// In en, this message translates to:
+  /// **'Limits'**
+  String get remoteMultiLimits;
+
+  /// Phone multi-Minerva: empty state in a computer's limits section.
+  ///
+  /// In en, this message translates to:
+  /// **'No usage limits reported yet.'**
+  String get remoteMultiLimitsNone;
+
+  /// Phone multi-Minerva: button to return from a computer's display view to the multi-orb grid.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get remoteMultiAllOrbs;
+
+  /// Phone multi-Minerva: chip on an orb tile when that computer has an active display view.
+  ///
+  /// In en, this message translates to:
+  /// **'Open view'**
+  String get remoteMultiShowView;
+
+  /// Phone multi-Minerva: badge on the orb currently holding the audio floor.
+  ///
+  /// In en, this message translates to:
+  /// **'Speaking'**
+  String get remoteMultiSpeaking;
+
+  /// Phone multi-Minerva: badge on an orb queued to speak next.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting'**
+  String get remoteMultiQueued;
+
+  /// Phone multi-Minerva: badge on an orb whose microphone is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening'**
+  String get remoteMultiListening;
+
+  /// Phone multi-Minerva: tooltip to unmute one Minerva and mute the rest.
+  ///
+  /// In en, this message translates to:
+  /// **'Listen only to this one'**
+  String get remoteMultiSoloMic;
+
+  /// Phone: button to remove a paired computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get remoteRemove;
 }
 
 class _AppLocalizationsDelegate

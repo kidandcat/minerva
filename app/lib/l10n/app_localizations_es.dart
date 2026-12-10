@@ -816,4 +816,74 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get confirmOwnerTooltip =>
       'Confirmar con huella para volver al modo dueño';
+
+  @override
+  String get remoteHostsTitle => 'Ordenadores';
+
+  @override
+  String get remoteHostsAdd => 'Añadir ordenador';
+
+  @override
+  String get remoteHostsAddQr => 'Escanear código QR';
+
+  @override
+  String get remoteHostsAddLink => 'Pegar enlace de emparejamiento';
+
+  @override
+  String get remoteHostsEditTitle => 'Editar ordenador';
+
+  @override
+  String get remoteHostsNameLabel => 'Nombre';
+
+  @override
+  String get remoteHostsNameHint => 'p. ej. Mac Casa, Mac Oficina';
+
+  @override
+  String get remoteHostsLinkLabel => 'Enlace de emparejamiento';
+
+  @override
+  String remoteHostsRemoveTitle(String name) {
+    return '¿Eliminar $name?';
+  }
+
+  @override
+  String remoteHostsRemoveBody(String name) {
+    return 'Este móvil se desconectará de $name y olvidará su emparejamiento.';
+  }
+
+  @override
+  String get remoteHostsAlreadyPaired => 'Este ordenador ya está emparejado.';
+
+  @override
+  String get remoteHostsConnected => 'Conectado';
+
+  @override
+  String get remoteHostsOffline => 'Desconectado';
+
+  @override
+  String get remoteMultiLimits => 'Límites';
+
+  @override
+  String get remoteMultiLimitsNone => 'Todavía no hay datos de límites.';
+
+  @override
+  String get remoteMultiAllOrbs => 'Todas';
+
+  @override
+  String get remoteMultiShowView => 'Ver pantalla';
+
+  @override
+  String get remoteMultiSpeaking => 'Hablando';
+
+  @override
+  String get remoteMultiQueued => 'En espera';
+
+  @override
+  String get remoteMultiListening => 'Escuchando';
+
+  @override
+  String get remoteMultiSoloMic => 'Escuchar solo a esta';
+
+  @override
+  String get remoteRemove => 'Eliminar';
 }

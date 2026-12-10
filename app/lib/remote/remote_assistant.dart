@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState, GlobalKey, Size, W
 
 import '../app/assistant_ui.dart';
 import '../app/settings.dart';
-import '../audio/native_audio.dart';
+import 'audio_floor.dart';
 import '../brain/fallback.dart';
 import '../brain/models.dart';
 import '../camera/phone_camera.dart';
@@ -32,12 +32,54 @@ import 'sent_projects.dart';
 /// desktop's brain asks for one ([capturePhoto]), and lets the brain use the phone itself
 /// ([PhoneControl], tools phone_*).
 class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSettings {
-  RemoteAssistant({required this.relay, required this.key});
+  RemoteAssistant({
+    required this.relay,
+    required this.key,
+    AudioFloor? floor,
+    String? hostId,
+    this.syncGlobalSettings = true,
+  })  : _floor = floor ?? AudioFloor(postSpeechGuard: Duration.zero),
+        _ownsFloor = floor == null,
+        _floorId = hostId ?? key {
+    _floor.register(
+      _floorId,
+      onMic: _onMic,
+      onOutput: (samples, rate) => presence.addAudio(samples, rate),
+      onIdle: () => _send({'t': 'idle', 'n': _received}),
+      onError: (err) {
+        error = err == null ? null : strings.micFailed(err);
+        notifyListeners();
+      },
+    );
+    _floor.addListener(_onFloorChange);
+  }
 
   final String relay;
   final String key;
+  final AudioFloor _floor;
+  final bool _ownsFloor;
+  final String _floorId;
 
-  final audio = NativeAudio();
+  /// Whether this host's language and assistant name update the app-wide setting notifiers
+  /// (true for a single host or the primary host; false for secondary hosts in multi-Minerva mode).
+  bool syncGlobalSettings;
+
+  /// The shared (or private) audio floor coordinating playback and mic routing.
+  AudioFloor get floor => _floor;
+
+  /// Whether this Minerva currently holds the phone's loudspeaker.
+  bool get isSpeaking => _floor.isSpeaking(_floorId);
+
+  /// Whether this Minerva has voice queued waiting for another Minerva to finish speaking.
+  bool get isQueuedToSpeak => _floor.isQueued(_floorId);
+
+  /// Whether another connected Minerva currently holds the speaker floor (mic is held from this one).
+  bool get isPeerSpeaking => _floor.isPeerSpeakingFor(_floorId);
+
+  void _onFloorChange() {
+    if (isPeerSpeaking && !isSpeaking) presence.reset();
+    notifyListeners();
+  }
   @override
   final display = DisplayController();
   @override
@@ -63,8 +105,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   /// The desktop is connected and has said hello.
   bool _hostReady = false;
-  int? _playRate;
-  bool _audioStarting = false;
 
   /// Voice frames received since the desktop's hello (reported back when the queue drains).
   int _received = 0;
@@ -180,9 +220,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _subs
       ..add(link.messages.listen(_onMessage))
       ..add(link.audio.listen(_onAudio))
-      ..add(audio.mic.listen(_onMic))
-      ..add(audio.output.listen((o) => presence.addAudio(o.$1, o.$2)))
-      ..add(audio.idle.listen((_) => link.send({'t': 'idle', 'n': _received})))
       ..add(display.userEvents.listen((text) => link.send({'t': 'event', 'text': text})))
       // Typed credentials go to the desktop's vault, over the encrypted link only.
       ..add(display.vaultSubmissions.listen((v) => link.send({'t': 'vault', ...v.toJson()})));
@@ -217,7 +254,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _hostReady = false;
           _voiceN = null;
           _cancelConfirm();
-          unawaited(audio.stop());
+          _floor.stop(_floorId);
           display.cancelPartial();
           wakeActive = false;
           foreignVoice = false;
@@ -232,7 +269,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         _received = 0;
         _hostReady = true;
         final rate = (m['rate'] as num?)?.toInt();
-        if (rate != null && rate != _playRate) unawaited(_startAudio(rate));
+        if (rate != null) unawaited(_floor.ensureStarted(_floorId, rate));
         notifyListeners();
       case 'state':
         final mode = m['mode'];
@@ -246,7 +283,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.muted = muted;
         micMuted = m['mic_muted'] == true;
         presence.micMuted = micMuted;
-        if ((muted || micMuted) && !audio.isPlaying) presence.reset();
+        if ((muted || micMuted) && !isSpeaking) presence.reset();
         wakeActive = m['wake'] == true;
         presence.wake = wakeActive;
         foreignVoice = m.containsKey('foreign') ? m['foreign'] == true : (wakeActive && wakeMode == WakeMode.auto);
@@ -264,12 +301,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         }
         notifyListeners();
       case 'pause':
-        unawaited(audio.pause());
+        _floor.pause(_floorId);
         presence.reset();
       case 'resume':
-        unawaited(audio.resume());
+        _floor.resume(_floorId);
       case 'stop':
-        unawaited(audio.stop());
+        _floor.stop(_floorId);
       case 'reset':
         display.reset();
       case 'tool':
@@ -340,12 +377,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         if (unavailable.contains(p.name)) p,
     };
     fastUnavailable = m['fast_unavailable'] as String?;
-    // The phone's screens follow the desktop's language too.
-    languageSetting.value = validLanguage(m['language'] as String?);
+    // The phone's screens follow the primary desktop's language too.
+    if (syncGlobalSettings) languageSetting.value = validLanguage(m['language'] as String?);
     final prevName = assistantName;
     if (m['assistant_name'] is String) {
       assistantName = WakeWord.normalizeName(m['assistant_name'] as String);
-      assistantNameSetting.value = assistantName;
+      if (syncGlobalSettings) assistantNameSetting.value = assistantName;
     }
     if (m['wake_aliases'] is List) {
       wakeAliases = List.unmodifiable(
@@ -408,8 +445,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   @override
   Future<void> setLanguage(String? code) async {
-    languageSetting.value = validLanguage(code);
-    _set({'language': languageSetting.value});
+    final valid = validLanguage(code);
+    if (syncGlobalSettings) languageSetting.value = valid;
+    _set({'language': valid});
   }
 
   @override
@@ -420,7 +458,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     );
     assistantName = nextName;
     wakeAliases = nextAliases;
-    assistantNameSetting.value = nextName;
+    if (syncGlobalSettings) assistantNameSetting.value = nextName;
     _set({'assistant_name': nextName, 'wake_aliases': nextAliases});
   }
 
@@ -484,7 +522,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (!_hostReady) return;
     micMuted = !micMuted;
     presence.micMuted = micMuted;
-    if (micMuted && !audio.isPlaying) presence.reset();
+    if (micMuted && !isSpeaking) presence.reset();
     _send({'t': 'mic_mute', 'on': micMuted});
     notifyListeners();
   }
@@ -513,23 +551,6 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _endPinEntry(null);
   }
 
-
-  Future<void> _startAudio(int rate) async {
-    if (_audioStarting) return;
-    _audioStarting = true;
-    try {
-      final format = await audio.start(playRate: rate);
-      _playRate = rate;
-      error = null;
-      debugPrint('remote audio: $format');
-    } catch (e) {
-      error = strings.micFailed('$e');
-      debugPrint('remote audio start failed: $e');
-    } finally {
-      _audioStarting = false;
-      notifyListeners();
-    }
-  }
 
   /// Takes the photos the desktop's `camera` tool asks for (replaced in tests).
   @visibleForTesting
@@ -600,10 +621,14 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
   }
 
+  /// Feeds incoming voice samples as if they came from the desktop over the link.
+  @visibleForTesting
+  void handleVoiceForTest(Float32List samples) => _onAudio((RemoteProtocol.kindVoice, samples));
+
   void _onAudio((int, Float32List) a) {
     if (a.$1 != RemoteProtocol.kindVoice || !_hostReady) return;
     _received++;
-    unawaited(audio.play(a.$2));
+    _floor.enqueueVoice(_floorId, a.$2);
   }
 
   /// Feeds mic samples as if they came from the phone's microphone.
@@ -611,8 +636,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void handleMicForTest(Float32List samples) => _onMic(samples);
 
   void _onMic(Float32List samples) {
-    if (muted) return;
-    if (!micMuted && !audio.isPlaying) presence.addAudio(samples, 16000);
+    if (muted || isPeerSpeaking) return;
+    if (!micMuted && !isSpeaking) presence.addAudio(samples, 16000);
     if (!_hostReady) return;
     // Keep sending echo-cancelled mic frames while micMuted so the desktop's VAD-only
     // listener can pause/wait politely without transcribing commands.
@@ -644,8 +669,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       s.cancel();
     }
     link.removeListener(notifyListeners);
+    _floor.removeListener(_onFloorChange);
+    _floor.unregister(_floorId);
+    if (_ownsFloor) _floor.dispose();
     unawaited(link.close());
-    unawaited(audio.stop());
     phoneControl.dispose();
     presence.dispose();
     display.dispose();
