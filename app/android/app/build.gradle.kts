@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -41,24 +42,52 @@ android {
         }
     }
 
-    // Release signing: android/key.properties (storeFile, storePassword, keyAlias, keyPassword) or
-    // the MINERVA_KEYSTORE* environment variables (CI). Without either, the release build is signed
-    // with the debug keys, so `flutter run --release` and forks' CI builds still work.
+    // Release signing: android/key.properties, ~/.config/minerva/key.properties (storeFile,
+    // storePassword, keyAlias, keyPassword), or the ANDROID_KEYSTORE_PATH /
+    // ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD environment variables
+    // (CI). Without any of them, the release build is signed with the debug keys so
+    // `flutter run --release` and forks' CI builds still work.
+    val keyPropertiesFile = listOf(
+        rootProject.file("key.properties"),
+        File(System.getProperty("user.home"), ".config/minerva/key.properties"),
+    ).firstOrNull { it.exists() }
     val keyProperties = Properties().apply {
-        val file = rootProject.file("key.properties")
-        if (file.exists()) file.inputStream().use { load(it) }
+        keyPropertiesFile?.inputStream()?.use { load(it) }
     }
-    fun signingValue(property: String, env: String): String? =
-        keyProperties.getProperty(property) ?: System.getenv(env)?.takeIf { it.isNotEmpty() }
-    val releaseStoreFile = signingValue("storeFile", "MINERVA_KEYSTORE_FILE")
+    fun envValue(vararg names: String): String? =
+        names.firstNotNullOfOrNull { System.getenv(it)?.takeIf(String::isNotBlank) }
+    fun signingValue(property: String, vararg envs: String): String? =
+        envValue(*envs) ?: keyProperties.getProperty(property)?.takeIf(String::isNotBlank)
+
+    val envStorePath = envValue("ANDROID_KEYSTORE_PATH", "MINERVA_KEYSTORE_FILE")
+    val propStorePath = keyProperties.getProperty("storeFile")?.takeIf(String::isNotBlank)
+    val releaseStoreFile: File? = when {
+        envStorePath != null -> {
+            val expanded = if (envStorePath.startsWith("~/")) {
+                File(System.getProperty("user.home"), envStorePath.removePrefix("~/"))
+            } else {
+                File(envStorePath)
+            }
+            if (expanded.isAbsolute) expanded else rootProject.file(envStorePath)
+        }
+        propStorePath != null -> {
+            val expanded = if (propStorePath.startsWith("~/")) {
+                File(System.getProperty("user.home"), propStorePath.removePrefix("~/"))
+            } else {
+                File(propStorePath)
+            }
+            if (expanded.isAbsolute) expanded else keyPropertiesFile!!.parentFile.resolve(propStorePath)
+        }
+        else -> null
+    }
 
     signingConfigs {
         if (releaseStoreFile != null) {
             create("release") {
-                storeFile = rootProject.file(releaseStoreFile)
-                storePassword = signingValue("storePassword", "MINERVA_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("keyAlias", "MINERVA_KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "MINERVA_KEY_PASSWORD")
+                storeFile = releaseStoreFile
+                storePassword = signingValue("storePassword", "ANDROID_KEYSTORE_PASSWORD", "MINERVA_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "ANDROID_KEY_ALIAS", "MINERVA_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "ANDROID_KEY_PASSWORD", "MINERVA_KEY_PASSWORD")
             }
         }
     }

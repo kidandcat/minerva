@@ -247,10 +247,10 @@ flutter build apk --release --target-platform android-arm64
 Install the APK, open it and scan the QR code from the desktop's phone button. For phone control,
 enable Minerva's accessibility service from its settings screen (Phone control).
 
-Release builds are signed with the debug key unless `android/key.properties` (`storeFile`,
-`storePassword`, `keyAlias`, `keyPassword`; git-ignored) or the `MINERVA_KEYSTORE_FILE`,
-`MINERVA_KEYSTORE_PASSWORD`, `MINERVA_KEY_ALIAS` and `MINERVA_KEY_PASSWORD` environment variables
-point to a release keystore.
+Release builds are signed with the debug key unless `android/key.properties`,
+`~/.config/minerva/key.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`;
+git-ignored), or the `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` environment variables point to a release keystore.
 
 ### Relay
 
@@ -296,7 +296,7 @@ app is ad-hoc signed and the APK debug-signed. Optional repository secrets:
 |---|---|
 | `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD` | Developer ID Application certificate (base64 `.p12`) to sign the app |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Notarize and staple the signed app (app-specific password) |
-| `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Release keystore (base64 `.jks`) for the APK, so updates install over older versions |
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Release keystore (base64 `.jks`) for the APK, so updates install over older versions |
 
 ### Tests
 
