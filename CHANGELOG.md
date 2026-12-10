@@ -5,6 +5,33 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-10
+
+### Added
+
+- **Voice picker on macOS status bar and per-host phone settings**: restored selecting Minerva's
+  Supertonic 3 voice (`F1`–`F5` / `M1`–`M5`, default `F2`) from the macOS bottom bar next to the
+  language picker and per-host in Android settings, applied live and synced across desktop and
+  phone so each Minerva in multi-Minerva setups can have a distinct voice.
+
+### Changed
+
+- **Multi-Minerva user-voice priority and `4.5 s` interruption hold**: while one Minerva speaks in
+  multi-Minerva mode, `AudioFloor` buffers the last `450 ms` of echo-cancelled mic audio and, on
+  sustained user speech or desktop pause/barge-in, pauses the active speaker, flushes the pre-roll
+  and live mic to peer Minervas so the target Minerva hears the full phrase from the first word,
+  holds interrupted and queued Minervas for at least `4.5 s` after speech ends, and yields
+  immediately when an unheld Minerva answers. Raised the mic-muted polite silence wait from `1.8 s`
+  to `4.5 s` (normal unmuted wake-word silence stays `0.6 s`) and adjusted Android `VoiceAudio`
+  pause tracking so `4.5 s` pauses do not trigger premature `idle`.
+- **Per-tile Projects access in multi-Minerva view (Android)**: removed the redundant global
+  Projects button from the multi-Minerva bottom bar and made the per-tile Projects button (with an
+  active-worker badge when running) always available directly on every Minerva tile.
+- **Persistent Android release signing**: Android release APKs are now signed with a persistent
+  release keystore in CI (`ANDROID_KEYSTORE_*` secrets) and locally (`android/key.properties` or
+  `~/.config/minerva/key.properties`) instead of a throwaway debug key, enabling in-place upgrades
+  for future releases (uninstall `v1.4.0` or earlier once before installing `v1.4.1`).
+
 ## [1.4.0] - 2026-12-10
 
 ### Added
@@ -208,7 +235,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/kidandcat/minerva/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kidandcat/minerva/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/kidandcat/minerva/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/kidandcat/minerva/compare/v1.2.0...v1.3.0
