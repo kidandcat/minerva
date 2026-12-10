@@ -1691,7 +1691,9 @@ inside (`hasRing`); a model's own week and windows of other lengths are only in 
   window, or without a reset time, the pace means little and what is spent stands in for it.
 - **Several limits**: each dial ring takes the worst projection of its own limit and of the
   provider's limits without a ring, each counted on the ring closest in length (`dialRings`), so the
-  small dial never looks better than the provider's worst limit.
+  small dial never looks better than the provider's worst limit. Exception: **Antigravity's dial
+  tracks Gemini only** — scoped third-party groups (Claude/GPT, etc.) do not tint its rings and are
+  inspected in the detail card.
 - The card (hover, or tap on the phone) shows each limit's ring, percent left and outlook line, all
   in its own projection's color.
 

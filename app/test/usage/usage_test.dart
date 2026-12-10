@@ -223,6 +223,25 @@ void main() {
       expect(dialRings([UsageWindow(kind: UsageKind.week, used: 70, resetsAt: resetWeek, scope: 'Fable')], now), isEmpty);
     });
 
+    test('Antigravity dial rings follow Gemini only; spent Claude/GPT buckets never turn them red', () {
+      final now = DateTime(2026, 11, 26, 12, 30);
+      final windows = [
+        session(10), // Gemini 5h: 90 % left, 20 % projected -> green
+        week(10), // Gemini week: 90 % left, ~22 % projected -> green
+        UsageWindow(kind: UsageKind.session, used: 100, resetsAt: reset5h, scope: 'Claude/GPT'), // red
+        UsageWindow(kind: UsageKind.week, used: 100, resetsAt: resetWeek, scope: 'Claude/GPT'), // red
+        const UsageWindow(kind: UsageKind.other, used: 100, minutes: 1440, scope: 'Other'), // red
+      ];
+      final rings = dialRings(windows, now, provider: BrainProvider.antigravity);
+      expect([for (final (w, pace) in rings) (w.kind, w.scope, w.leftAt(now).round(), pace.round(), paceColor(pace))], [
+        (UsageKind.session, null, 90, 20, paceGreen),
+        (UsageKind.week, null, 90, 22, paceGreen),
+      ]);
+      // Claude keeps rolling its own scoped model limits into the closest ring.
+      final claudeRings = dialRings(windows, now, provider: BrainProvider.claude);
+      expect([for (final (_, pace) in claudeRings) paceColor(pace)], [paceRed, paceRed]);
+    });
+
     test('Monday-reset weekly limit: 17 % spent after ~2.5 days projects to ~48 % in green', () {
       final monReset = UsageWindow(kind: UsageKind.week, used: 17, resetsAt: DateTime(2026, 12, 7, 9));
 
@@ -478,6 +497,63 @@ void main() {
     await tester.tapAt(const Offset(200, 100));
     await tester.pumpAndSettle();
     expect(find.text('60% left'), findsNothing);
+    sent.dispose();
+  });
+
+  testWidgets('Antigravity dial stays green on healthy Gemini while detail card shows spent Claude/GPT', (tester) async {
+    final now = DateTime.now();
+    final sent = SentUsage()
+      ..apply([
+        ProviderUsage(
+          BrainProvider.antigravity,
+          [
+            // Gemini 5h: 10 % spent halfway through -> 20 % projected (green).
+            UsageWindow(kind: UsageKind.session, used: 10, resetsAt: now.add(const Duration(hours: 2, minutes: 30))),
+            // Gemini week: 15 % spent ~4 days in -> ~26 % projected (green).
+            UsageWindow(kind: UsageKind.week, used: 15, resetsAt: now.add(const Duration(days: 3))),
+            // Claude/GPT buckets completely spent -> red in the detail card only.
+            UsageWindow(kind: UsageKind.session, used: 100, resetsAt: now.add(const Duration(hours: 4)), scope: 'Claude/GPT'),
+            UsageWindow(kind: UsageKind.week, used: 100, resetsAt: now.add(const Duration(days: 5)), scope: 'Claude/GPT'),
+          ],
+          readAt: now,
+        ).toJson(),
+      ]);
+
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: Align(alignment: Alignment.bottomLeft, child: UsageRings(monitor: sent))),
+    ));
+
+    // Main dial paints Gemini's two rings in green, unaffected by Claude/GPT being 100 % spent.
+    final dialPaint = tester
+        .widgetList<CustomPaint>(find.descendant(of: find.byType(UsageDial), matching: find.byType(CustomPaint)))
+        .map((cp) => paintedDialRings(cp.painter))
+        .whereType<List<(double, Color)>>()
+        .single;
+    expect([for (final (left, color) in dialPaint) (left.round(), color)], [
+      (90, paceGreen),
+      (85, paceGreen),
+    ]);
+
+    // Opening the detail card (hover on desktop) reveals Gemini and all Claude/GPT buckets.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byType(UsageDial)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Antigravity'), findsOneWidget);
+    expect(find.text('5-hour limit'), findsOneWidget);
+    expect(find.text('Weekly limit'), findsOneWidget);
+    expect(find.text('Claude/GPT · 5-hour limit'), findsOneWidget);
+    expect(find.text('Claude/GPT · Weekly limit'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('90% left')).style?.color, paceGreen);
+    expect(tester.widget<Text>(find.text('85% left')).style?.color, paceGreen);
+    expect(find.text('0% left'), findsNWidgets(2));
+    for (final t in tester.widgetList<Text>(find.text('0% left'))) {
+      expect(t.style?.color, paceRed);
+    }
     sent.dispose();
   });
 }

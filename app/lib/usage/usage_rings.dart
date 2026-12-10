@@ -76,12 +76,17 @@ bool hasRing(UsageWindow w) => w.scope == null && w.kind != UsageKind.other;
 /// own and of the provider's limits without a ring (a model's week, a window of another length),
 /// each counted on the ring closest to it in length. So the dial never looks better than the
 /// provider's worst limit.
-List<(UsageWindow, double)> dialRings(List<UsageWindow> windows, DateTime now) {
+///
+/// For Antigravity the dial tracks Gemini only: third-party model groups (Claude/GPT, etc., which
+/// carry a non-null [UsageWindow.scope]) do not affect the dial's rings and appear only in the
+/// detail card.
+List<(UsageWindow, double)> dialRings(List<UsageWindow> windows, DateTime now, {BrainProvider? provider}) {
   final rings = ringOrder(windows).where(hasRing).toList();
   if (rings.isEmpty) return const [];
   final pace = [for (final w in rings) w.projectAt(now).percent];
   for (final w in windows) {
     if (hasRing(w)) continue;
+    if (provider == BrainProvider.antigravity && w.scope != null) continue;
     final i = _closestRing(rings, w);
     pace[i] = math.max(pace[i], w.projectAt(now).percent);
   }
@@ -151,7 +156,7 @@ class _UsageDialState extends State<UsageDial> with SingleTickerProviderStateMix
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final limits = ringOrder(widget.usage.windows);
-    final rings = dialRings(widget.usage.windows, now);
+    final rings = dialRings(widget.usage.windows, now, provider: widget.usage.provider);
     // On a touch screen a tap opens the card, and the next tap anywhere closes it.
     return TapRegion(
       onTapOutside: (_) => _hover.reverse(),
@@ -221,6 +226,11 @@ double _logoSize(double size, int count) {
   final (stroke, gap) = _ringMetrics(size, count);
   return math.max(10, size - 2 * count * (stroke + gap) - 2 * gap);
 }
+
+/// Ring values `(leftPercent, color)` painted by a [UsageDial] (exposed for tests).
+@visibleForTesting
+List<(double, Color)>? paintedDialRings(CustomPainter? painter) =>
+    painter is _RingsPainter ? painter.left : null;
 
 class _RingsPainter extends CustomPainter {
   _RingsPainter(this.left);
