@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app/main_view.dart';
 import '../app/model_picker.dart';
+import '../app/settings.dart';
 import '../app/wake_settings.dart';
 import '../brain/models.dart';
 import '../l10n/l10n.dart';
@@ -74,6 +75,15 @@ class RemoteSettingsPage extends StatelessWidget {
                   context: context,
                   builder: (_) => WakeSettingsDialog(assistant: a),
                 ),
+              ),
+              _menuTile<int>(
+                context,
+                icon: Icons.graphic_eq,
+                title: l.voice,
+                value: a.voice,
+                enabled: on,
+                items: {for (var v = 0; v < voiceCount; v++) v: voiceName(l, v)},
+                onChanged: a.setVoice,
               ),
               _menuTile<String>(
                 context,

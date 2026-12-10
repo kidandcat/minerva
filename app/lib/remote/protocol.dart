@@ -43,7 +43,7 @@ import 'dart:typed_data';
 ///                     cancel_partial
 ///                     settings {brain, workers, computer, brain_fallbacks, worker_fallbacks,
 ///                               computer_fallbacks, active_brain, limits, catalogs, catalog,
-///                               unavailable, fast_unavailable, language, assistant_name,
+///                               unavailable, fast_unavailable, language, voice, assistant_name,
 ///                               wake_aliases, wake_mode, recent_heard}
 ///                                                     the desktop's settings, when they change
 ///                     usage {providers: [{provider, read_at, windows: [{kind, used, resets_at?,
@@ -89,7 +89,7 @@ import 'dart:typed_data';
 ///                                                     unmutes the microphone (the desktop's space-bar
 ///                                                     mute; it also gates the phone's mic)
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
-///                          computer_fallbacks?, language?, assistant_name?, wake_aliases?,
+///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,
 ///                          wake_mode?}
 ///                                                     the user changed settings on the phone
 ///                                                     (brain/workers/computer: {model, effort, fast};

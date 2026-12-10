@@ -508,6 +508,28 @@
   "@settingsAppliedOnComputer": {
     "description": "Phone settings screen: note at the top."
   },
+  "voice": "Voice",
+  "@voice": {
+    "description": "Setting: the voice Minerva reads its replies with."
+  },
+  "voiceFemale": "Female {n}",
+  "@voiceFemale": {
+    "description": "One of the female voices.",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceMale": "Male {n}",
+  "@voiceMale": {
+    "description": "One of the male voices.",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "activityUsingPhone": "Using the phone…",
   "@activityUsingPhone": {
     "description": "What the assistant is doing (spoken aloud)."

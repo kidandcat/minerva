@@ -81,6 +81,7 @@ import 'settings.dart';
 class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings {
   Assistant({
     required this.models,
+    this.voice = defaultVoice,
     DesktopWindow? window,
     this.speechSilence = const Duration(milliseconds: 600),
     this.mutedSpeechSilence = const Duration(milliseconds: 4500),
@@ -142,8 +143,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   String? fastUnavailable;
 
-  /// Supertonic 3 speaker id the replies are read with (see [defaultVoice]).
-  final int voice = defaultVoice;
+  /// Supertonic 3 speaker id: 0–4 are female voices (F1–F5), 5–9 male (M1–M5); the one in the
+  /// store once started.
+  @override
+  int voice;
 
   /// Configured assistant name / primary wake word (default "Minerva"), saved in `kv.assistant_name`.
   @override
@@ -606,6 +609,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       computerFallbacks = loadComputerFallbacks(store);
       limits = ProviderLimits(store: store, onChange: notifyListeners);
       activeBrainModel = limits.pick(brainChain);
+      voice = validVoice(int.tryParse(store.get('voice') ?? '')) ?? voice;
       assistantName = WakeWord.normalizeName(store.get('assistant_name'));
       assistantNameSetting.value = assistantName;
       wakeAliases = _loadWakeAliases(store.get('wake_aliases'), assistantName);
@@ -877,6 +881,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         }
       }());
     }
+  }
+
+  @override
+  void setVoice(int voice) {
+    final v = validVoice(voice);
+    if (v == null || v == this.voice) return;
+    this.voice = v;
+    if (ready) {
+      store.set('voice', v == defaultVoice ? null : '$v');
+      _speaker.voice = v;
+    }
+    notifyListeners();
   }
 
   // ---------------------------------------------------------------- wake word
@@ -1570,6 +1586,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'unavailable': [for (final p in unavailableProviders) p.name],
       'fast_unavailable': fastUnavailable,
       'language': languageSetting.value,
+      'voice': voice,
       'assistant_name': assistantName,
       'wake_aliases': wakeAliases,
       'wake_mode': wakeMode.name,
@@ -1629,6 +1646,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final code = m['language'] is String ? m['language'] as String : null;
       if (validLanguage(code) != languageSetting.value) unawaited(setLanguage(code));
     }
+    final v = validVoice((m['voice'] as num?)?.toInt());
+    if (v != null && v != voice) setVoice(v);
     if (m.containsKey('wake_mode')) {
       final mode = WakeMode.values.where((v) => v.name == m['wake_mode']).firstOrNull;
       if (mode != null && mode != wakeMode) setWakeMode(mode);

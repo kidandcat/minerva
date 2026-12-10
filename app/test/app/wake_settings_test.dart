@@ -5,6 +5,7 @@ import 'package:minerva/app/wake_settings.dart';
 import 'package:minerva/brain/fallback.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/main.dart' show VoiceButton;
 import 'package:minerva/voice/wake_word.dart';
 
 class _FakeSettings extends ChangeNotifier implements AssistantSettings {
@@ -91,6 +92,15 @@ class _FakeSettings extends ChangeNotifier implements AssistantSettings {
 
   @override
   Future<void> setLanguage(String? code) async {}
+
+  @override
+  int voice = defaultVoice;
+
+  @override
+  void setVoice(int v) {
+    voice = validVoice(v) ?? voice;
+    notifyListeners();
+  }
 }
 
 Widget _wrap(Widget child) => MaterialApp(
@@ -197,5 +207,33 @@ void main() {
     expect(find.text('Guardar'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('desktop VoiceButton lists all 10 voices and updates selection', (tester) async {
+    expect(validVoice(-1), isNull);
+    expect(validVoice(0), 0);
+    expect(validVoice(9), 9);
+    expect(validVoice(10), isNull);
+
+    final s = _FakeSettings();
+    addTearDown(s.dispose);
+
+    await tester.pumpWidget(_wrap(VoiceButton(assistant: s)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Voz'));
+    await tester.pumpAndSettle();
+    expect(find.text('Femenina 1'), findsOneWidget);
+    expect(find.text('Femenina 2'), findsOneWidget);
+    expect(find.text('Masculina 2'), findsOneWidget);
+    expect(find.text('Masculina 5'), findsOneWidget);
+
+    final male2 = find.widgetWithText(CheckedPopupMenuItem<int>, 'Masculina 2');
+    await tester.ensureVisible(male2);
+    await tester.pumpAndSettle();
+    await tester.tap(male2);
+    await tester.pumpAndSettle();
+    expect(s.voice, 6);
+    expect(tester.takeException(), isNull);
   });
 }

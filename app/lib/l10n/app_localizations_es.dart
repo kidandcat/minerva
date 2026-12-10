@@ -455,6 +455,19 @@ class AppLocalizationsEs extends AppLocalizations {
       'Son los ajustes del ordenador: los cambios se aplican a Minerva allí.';
 
   @override
+  String get voice => 'Voz';
+
+  @override
+  String voiceFemale(int n) {
+    return 'Femenina $n';
+  }
+
+  @override
+  String voiceMale(int n) {
+    return 'Masculina $n';
+  }
+
+  @override
   String get activityUsingPhone => 'Usando el móvil…';
 
   @override

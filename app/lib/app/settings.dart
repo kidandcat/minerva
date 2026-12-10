@@ -71,6 +71,10 @@ abstract interface class AssistantSettings implements Listenable {
 
   /// [code] one of [languageChoices], or null to follow the OS.
   Future<void> setLanguage(String? code);
+
+  /// The Supertonic 3 speaker the replies are read with, 0 to [voiceCount] - 1.
+  int get voice;
+  void setVoice(int voice);
 }
 
 /// Wake word mode: the assistant only takes what is said starting with its wake word (voice from
@@ -92,5 +96,11 @@ enum VoiceIdState { off, loading, enrolling, ready, failed }
 /// How many voices there are: 0–4 are female (F1–F5), 5–9 male (M1–M5).
 const voiceCount = 10;
 
-/// The voice Minerva speaks with (F2): no longer a setting.
+/// The voice Minerva speaks with until the user picks another (F2).
 const defaultVoice = 1;
+
+/// [voice] if it is one, else null.
+int? validVoice(int? voice) => voice != null && voice >= 0 && voice < voiceCount ? voice : null;
+
+/// A voice by name, as the voice menus show it.
+String voiceName(AppLocalizations l, int voice) => voice < 5 ? l.voiceFemale(voice + 1) : l.voiceMale(voice - 4);

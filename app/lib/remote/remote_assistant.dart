@@ -166,6 +166,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   Set<BrainProvider> unavailableProviders = {};
   @override
   String? fastUnavailable;
+  @override
+  int voice = defaultVoice;
   /// Wake word mode is on now on the desktop: the orb is blue.
   bool wakeActive = false;
 
@@ -379,6 +381,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     fastUnavailable = m['fast_unavailable'] as String?;
     // The phone's screens follow the primary desktop's language too.
     if (syncGlobalSettings) languageSetting.value = validLanguage(m['language'] as String?);
+    voice = validVoice((m['voice'] as num?)?.toInt()) ?? voice;
     final prevName = assistantName;
     if (m['assistant_name'] is String) {
       assistantName = WakeWord.normalizeName(m['assistant_name'] as String);
@@ -403,7 +406,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   /// Asks the desktop to change settings; shown at once, then as the desktop confirms them.
   void _set(Map<String, Object?> change) {
-    link.send({'t': 'set', ...change});
+    _send({'t': 'set', ...change});
     notifyListeners();
   }
 
@@ -448,6 +451,14 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     final valid = validLanguage(code);
     if (syncGlobalSettings) languageSetting.value = valid;
     _set({'language': valid});
+  }
+
+  @override
+  void setVoice(int voice) {
+    final v = validVoice(voice);
+    if (v == null) return;
+    this.voice = v;
+    _set({'voice': v});
   }
 
   @override

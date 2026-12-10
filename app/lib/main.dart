@@ -134,6 +134,7 @@ class HomePage extends StatelessWidget {
                   if (a.ready) WakeSettingsButton(assistant: a),
                   if (a.ready) ModelButton(assistant: a),
                   if (a.ready) _LanguageButton(assistant: a),
+                  if (a.ready) VoiceButton(assistant: a),
                   if (a.ready) _PhoneButton(assistant: a),
                 ],
               ),
@@ -315,4 +316,28 @@ class _LanguageButton extends StatelessWidget {
       ],
     );
   }
+}
+
+/// The voice Minerva reads its replies with (Supertonic 3 F1–F5 / M1–M5).
+class VoiceButton extends StatelessWidget {
+  const VoiceButton({super.key, required this.assistant});
+
+  final AssistantSettings assistant;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: assistant,
+        builder: (context, _) {
+          final l = AppLocalizations.of(context);
+          return PopupMenuButton<int>(
+            tooltip: l.voice,
+            icon: const Icon(Icons.graphic_eq, color: Colors.white54),
+            onSelected: assistant.setVoice,
+            itemBuilder: (_) => [
+              for (var v = 0; v < voiceCount; v++)
+                CheckedPopupMenuItem(value: v, checked: assistant.voice == v, child: Text(voiceName(l, v))),
+            ],
+          );
+        },
+      );
 }

@@ -73,9 +73,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Ajustes'), findsOneWidget);
     expect(find.text('Claude · Opus 5.5 · Bajo'), findsOneWidget);
-    // Name & wake word settings are present; voice, PIN, credentials and webhooks stay internal.
+    // Name & wake word and voice settings are present; PIN, credentials and webhooks stay internal.
     expect(find.text('Nombre y palabra de activación'), findsOneWidget);
-    expect(find.text('Voz'), findsNothing);
+    expect(find.text('Voz'), findsOneWidget);
     expect(find.text('Confirmar que soy yo si duda'), findsNothing);
     expect(find.text('CREDENCIALES'), findsNothing);
     expect(find.text('WEBHOOKS'), findsNothing);
@@ -435,6 +435,57 @@ void main() {
 
     expect(a.wakeAliases, ['Traba', 'Travajo', 'Trabago']);
     expect(find.text('Trabajo · Siempre · 3 alias'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('syncs voice per host on RemoteSettingsPage and sends set{voice}', (tester) async {
+    tester.view.physicalSize = const Size(377, 702);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, hostId: 'a');
+    final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, hostId: 'b', syncGlobalSettings: false);
+    addTearDown(() {
+      a.dispose();
+      b.dispose();
+    });
+    final sentA = <Map<String, Object?>>[];
+    final sentB = <Map<String, Object?>>[];
+    a.onSendForTest = sentA.add;
+    b.onSendForTest = sentB.add;
+
+    a
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({..._settings(), 'voice': 2});
+    b
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({..._settings(), 'voice': 7});
+    expect(a.voice, 2);
+    expect(b.voice, 7);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteSettingsPage(assistant: a, title: 'Mac A'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Voz'), findsOneWidget);
+    expect(find.text('Femenina 3'), findsOneWidget);
+
+    await tester.tap(find.text('Femenina 3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masculina 1').last);
+    await tester.pumpAndSettle();
+
+    expect(a.voice, 5);
+    expect(b.voice, 7, reason: 'changing A voice must not affect B voice');
+    expect(sentA, [
+      {'t': 'set', 'voice': 5},
+    ]);
+    expect(sentB, isEmpty);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

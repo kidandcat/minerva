@@ -1649,8 +1649,9 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
 - **Ordinals**: every selectable item gets a visible number; `get_state` reports them so the agent can
   resolve "la segunda", "el último", "ese".
 - Settings: name/wake word/aliases/mode (`WakeSettingsButton` / `WakeSettingsDialog`), provider and model
-  (with fallbacks), language and phone pairing. Nothing else has a button:
-  - The voice is fixed: Supertonic 3's female 2 (`defaultVoice`).
+  (with fallbacks), language, voice (`VoiceButton` / `RemoteSettingsPage` — Supertonic 3's 10 voices F1–F5 / M1–M5,
+  persisted in `kv.voice`, default F2 `defaultVoice`, applied live to `Speaker.voice` and synced per host to the phone)
+  and phone pairing. Nothing else has a button:
   - Voice confirmation and PIN: see 5.
   - Credentials (3.9), webhooks and MCP servers (3.4) are handled by Minerva through her tools.
 
