@@ -196,10 +196,10 @@ class PhoneHost extends ChangeNotifier {
     link.send({'t': 'resume'});
   }
 
-  void stopVoice() {
+  void stopVoice({bool bargeIn = false}) {
     playing = false;
     paused = false;
-    if (active) link.send({'t': 'stop'});
+    if (active) link.send({'t': 'stop', if (bargeIn) 'barge_in': true});
   }
 
   // ---------------------------------------------------------------- display

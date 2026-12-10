@@ -47,6 +47,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
 
     /** When what was written to the track so far will have been heard (elapsedRealtime, ms). */
     @Volatile private var playEndsAt = 0L
+    @Volatile private var pausedAt = 0L
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         sink = events
@@ -176,6 +177,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         synchronized(pauseLock) {
             if (paused || !playing) return
             paused = true
+            pausedAt = SystemClock.elapsedRealtime()
             track?.pause()
         }
     }
@@ -184,6 +186,11 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     fun resume() {
         synchronized(pauseLock) {
             if (!paused) return
+            if (pausedAt > 0L) {
+                val delta = SystemClock.elapsedRealtime() - pausedAt
+                if (delta > 0L) playEndsAt += delta
+                pausedAt = 0L
+            }
             paused = false
             track?.play()
             pauseLock.notifyAll()
@@ -194,6 +201,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     fun stop() {
         synchronized(pauseLock) {
             paused = false
+            pausedAt = 0L
             pauseLock.notifyAll()
         }
         generation++
@@ -212,6 +220,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     fun release() {
         synchronized(pauseLock) {
             paused = false
+            pausedAt = 0L
             pauseLock.notifyAll()
         }
         running = false

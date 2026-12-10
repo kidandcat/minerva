@@ -422,11 +422,11 @@ void main() {
       return (assistant, audioCalls);
     }
 
-    test('default silence durations keep 600 ms unmuted and use 1800 ms while micMuted', () {
+    test('default silence durations keep 600 ms unmuted and use 4500 ms while micMuted', () {
       final assistant = Assistant(models: ModelStore());
       addTearDown(assistant.dispose);
       expect(assistant.speechSilence, const Duration(milliseconds: 600));
-      expect(assistant.mutedSpeechSilence, const Duration(milliseconds: 1800));
+      expect(assistant.mutedSpeechSilence, const Duration(milliseconds: 4500));
     });
 
     test('waits before speaking while someone is talking in micMuted, then speaks after silence', () async {

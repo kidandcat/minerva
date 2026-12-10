@@ -83,7 +83,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     required this.models,
     DesktopWindow? window,
     this.speechSilence = const Duration(milliseconds: 600),
-    this.mutedSpeechSilence = const Duration(milliseconds: 1800),
+    this.mutedSpeechSilence = const Duration(milliseconds: 4500),
   }) : window = window ?? DesktopWindow();
 
   final ModelStore models;
@@ -1963,7 +1963,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     final continuation = fa == null || DateTime.now().difference(fa) < continuationWindow;
     _carry = continuation ? _lastText : '';
     debugPrint('barge-in${continuation ? ' (continuation: merging with previous utterance)' : ''}');
-    _stopTurn();
+    _stopTurn(bargeIn: true);
   }
 
   void _pauseSpeech() {
@@ -2009,7 +2009,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _pausedAudio.clear();
   }
 
-  void _stopTurn() {
+  void _stopTurn({bool bargeIn = false}) {
     _logReply(interrupted: true);
     // What a Telegram turn already wrote goes out, marked as cut short: it was lost before, and
     // the answer is often all there is (the brain has no other place to put it).
@@ -2020,7 +2020,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _sentence.clear();
     _speechHold.clear();
     _clearPause();
-    _stopAudio();
+    _stopAudio(bargeIn: bargeIn);
     if (ready) _brain.interrupt();
     display.cancelPartial();
     phone?.cancelPartial();
@@ -2627,8 +2627,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
   }
 
-  void _stopAudio() {
-    phone?.stopVoice();
+  void _stopAudio({bool bargeIn = false}) {
+    phone?.stopVoice(bargeIn: bargeIn);
     unawaited(audio.stop());
   }
 

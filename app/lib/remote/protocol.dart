@@ -24,7 +24,7 @@ import 'dart:typed_data';
 ///                                                     was the owner's, 0..1, n its sequence)
 ///                     pause                           pause queued voice without dropping it (mic-muted barge-in)
 ///                     resume                          resume voice paused by pause
-///                     stop                            drop the queued voice (barge-in)
+///                     stop {barge_in?}                drop the queued voice (barge_in: true on user speech)
 ///                     reset                           clear the display (before a replay)
 ///                     tool {id?, name, args}          run a display tool; reply when id is set
 ///                                                     (name camera, args {facing: back|front}:

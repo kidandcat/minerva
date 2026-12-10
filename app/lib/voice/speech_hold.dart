@@ -15,7 +15,7 @@ class SpeechHold {
   SpeechHold({
     required this.release,
     this.silence = const Duration(milliseconds: 600),
-    this.mutedSilence = const Duration(milliseconds: 1800),
+    this.mutedSilence = const Duration(milliseconds: 4500),
     this.cap = const Duration(seconds: 15),
   });
 

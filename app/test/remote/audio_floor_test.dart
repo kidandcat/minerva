@@ -327,4 +327,312 @@ void main() {
     expect(floor.activeSpeaker, 'b');
     expect(backend.played, [ca, cb]);
   });
+
+  group('user-voice priority in multi-Minerva', () {
+    test('defaults use 450 ms pre-roll and 4500 ms post-interruption hold', () {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(backend: backend);
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+      expect(floor.preRollDuration, const Duration(milliseconds: 450));
+      expect(floor.userHoldDuration, const Duration(milliseconds: 4500));
+    });
+
+    test('A speaks -> user speaks over AEC -> A pauses immediately, B gets pre-roll + full phrase, A holds >= hold window', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(
+        backend: backend,
+        postSpeechGuard: Duration.zero,
+        preRollDuration: const Duration(milliseconds: 450),
+        userHoldDuration: const Duration(milliseconds: 180),
+        userVoiceEndSilence: const Duration(milliseconds: 60),
+      );
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, floor: floor, hostId: 'b', syncGlobalSettings: false);
+      addTearDown(() {
+        a.dispose();
+        b.dispose();
+      });
+
+      final micA = <Float32List>[];
+      final micB = <Float32List>[];
+      a.onSendAudioForTest = (_, s) => micA.add(s);
+      b.onSendAudioForTest = (_, s) => micB.add(s);
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      b.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+
+      // A starts speaking.
+      a.handleVoiceForTest(_chunk(0.11));
+      await pumpEventQueue();
+      expect(a.isSpeaking, isTrue);
+      expect(b.isPeerSpeaking, isTrue);
+
+      // Soft onset + speech frames (512 samples = 32 ms each; 3 speech frames = 96 ms onset).
+      final f0 = _chunk(0.015, 512); // soft first consonant before RMS crosses open threshold
+      final f1 = _chunk(0.12, 512);
+      final f2 = _chunk(0.14, 512);
+      final f3 = _chunk(0.15, 512); // triggers user-voice priority at 96 ms
+      final f4 = _chunk(0.13, 512); // rest of the phrase
+
+      backend.emitMic(f0);
+      backend.emitMic(f1);
+      backend.emitMic(f2);
+      await pumpEventQueue();
+      // Before onset completes, B has not received anything yet; A received f0..f2.
+      expect(micA, [f0, f1, f2]);
+      expect(micB, isEmpty);
+      expect(backend.pauseCalls, 0);
+
+      // Frame f3 completes onset: A pauses immediately, B receives the pre-roll [f0, f1, f2] + f3!
+      backend.emitMic(f3);
+      backend.emitMic(f4);
+      await pumpEventQueue();
+
+      expect(backend.pauseCalls, 1);
+      expect(backend.isPaused, isTrue);
+      expect(floor.userSpeaking, isTrue);
+      expect(a.isSpeaking, isFalse);
+      expect(b.isPeerSpeaking, isFalse);
+      expect(micA, [f0, f1, f2, f3, f4], reason: 'A must receive each frame exactly once (no duplicates)');
+      expect(micB, [f0, f1, f2, f3, f4], reason: 'B must receive pre-roll start of phrase + live frames');
+
+      // User stops talking: endSilence elapses, then A must remain paused throughout userHoldDuration.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(floor.userSpeaking, isFalse);
+      expect(floor.isUserHolding, isTrue);
+      expect(backend.isPaused, isTrue);
+      expect(backend.resumeCalls, 0);
+
+      // Still paused partway through the hold window.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(backend.isPaused, isTrue);
+      expect(backend.resumeCalls, 0);
+
+      // User speaks again during the hold: restarts hold window so A stays quiet even longer.
+      backend.emitMic(_chunk(0.12, 512));
+      await pumpEventQueue();
+      expect(floor.userSpeaking, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(backend.isPaused, isTrue, reason: 'hold timer must restart after user speaks again');
+      expect(backend.resumeCalls, 0);
+
+      // After full silence + userHoldDuration elapses, A finally resumes.
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      expect(floor.isUserHolding, isFalse);
+      expect(backend.isPaused, isFalse);
+      expect(backend.resumeCalls, 1);
+      expect(a.isSpeaking, isTrue);
+    });
+
+    test('quiet residual echo below threshold while A speaks never leaks mic to B', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(
+        backend: backend,
+        postSpeechGuard: Duration.zero,
+        userVoiceThreshold: 0.03,
+      );
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, floor: floor, hostId: 'b', syncGlobalSettings: false);
+      addTearDown(() {
+        a.dispose();
+        b.dispose();
+      });
+
+      final micA = <Float32List>[];
+      final micB = <Float32List>[];
+      a.onSendAudioForTest = (_, s) => micA.add(s);
+      b.onSendAudioForTest = (_, s) => micB.add(s);
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      b.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+
+      a.handleVoiceForTest(_chunk(0.11));
+      await pumpEventQueue();
+
+      // 20 frames (640 ms) of low residual AEC echo: A gets them for desktop VAD, B stays shielded.
+      for (var i = 0; i < 20; i++) {
+        backend.emitMic(_chunk(0.01, 512));
+      }
+      await pumpEventQueue();
+      expect(micA, hasLength(20));
+      expect(micB, isEmpty);
+      expect(backend.pauseCalls, 0);
+      expect(a.isSpeaking, isTrue);
+    });
+
+    test('when user interrupts paused A and talks to B, B answers immediately without waiting behind A', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(
+        backend: backend,
+        postSpeechGuard: Duration.zero,
+        userHoldDuration: const Duration(milliseconds: 200),
+        userVoiceEndSilence: const Duration(milliseconds: 50),
+      );
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, floor: floor, hostId: 'b', syncGlobalSettings: false);
+      addTearDown(() {
+        a.dispose();
+        b.dispose();
+      });
+
+      final sentA = <Map<String, Object?>>[];
+      final sentB = <Map<String, Object?>>[];
+      a.onSendForTest = sentA.add;
+      b.onSendForTest = sentB.add;
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      b.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+
+      // A is speaking; user interrupts A to talk to B.
+      final voiceA1 = _chunk(0.11);
+      a.handleVoiceForTest(voiceA1);
+      await pumpEventQueue();
+      for (var i = 0; i < 3; i++) {
+        backend.emitMic(_chunk(0.14, 512));
+      }
+      await pumpEventQueue();
+      expect(backend.isPaused, isTrue);
+      // Desktop A also confirms pause (micMuted mode).
+      a.handleMessage({'t': 'pause'});
+      await pumpEventQueue();
+
+      // User stops talking -> A is held for userHoldDuration, while B has an answer ready.
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(floor.userSpeaking, isFalse);
+      expect(floor.isUserHolding, isTrue);
+
+      final replyB = _chunk(0.22);
+      b.handleVoiceForTest(replyB);
+      await pumpEventQueue();
+      // Paused A yields immediately to B without sending premature idle to A.
+      expect(floor.activeSpeaker, 'b');
+      expect(b.isSpeaking, isTrue);
+      expect(backend.played, [voiceA1, replyB]);
+      expect(sentA, isEmpty, reason: 'paused A must not receive premature idle while paused');
+
+      // B finishes its answer -> B gets idle{n: 1}; A still stays quiet until its hold + resume.
+      backend.emitIdle();
+      await pumpEventQueue();
+      expect(sentB, [
+        {'t': 'idle', 'n': 1},
+      ]);
+      expect(floor.activeSpeaker, isNull);
+
+      // Once hold expires and Desktop A sends resume + next chunk, A plays and finishes cleanly.
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      final voiceA2 = _chunk(0.12);
+      a.handleMessage({'t': 'resume'});
+      a.handleVoiceForTest(voiceA2);
+      await pumpEventQueue();
+      expect(floor.activeSpeaker, 'a');
+      expect(backend.played, [voiceA1, replyB, voiceA2]);
+
+      backend.emitIdle();
+      await pumpEventQueue();
+      expect(sentA.last, {'t': 'idle', 'n': 2});
+    });
+
+    test('desktop pause or stop{barge_in: true} flushes pre-roll to B even for soft speech and enforces hold', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(
+        backend: backend,
+        postSpeechGuard: const Duration(milliseconds: 250),
+        preRollDuration: const Duration(milliseconds: 450),
+        userHoldDuration: const Duration(milliseconds: 180),
+        userVoiceEndSilence: const Duration(milliseconds: 50),
+        userVoiceThreshold: 0.05,
+      );
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, floor: floor, hostId: 'b', syncGlobalSettings: false);
+      final c = RemoteAssistant(relay: 'wss://c.invalid', key: 'c' * 43, floor: floor, hostId: 'c', syncGlobalSettings: false);
+      addTearDown(() {
+        a.dispose();
+        b.dispose();
+        c.dispose();
+      });
+
+      final micB = <Float32List>[];
+      b.onSendAudioForTest = (_, s) => micB.add(s);
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      b.handleMessage({'t': 'hello', 'rate': 24000});
+      c.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+
+      // A is speaking, C is queued behind A.
+      final voiceA = _chunk(0.11);
+      final voiceC = _chunk(0.31);
+      a.handleVoiceForTest(voiceA);
+      c.handleVoiceForTest(voiceC);
+      await pumpEventQueue();
+      expect(floor.activeSpeaker, 'a');
+      expect(floor.queuedSpeakers, ['c']);
+
+      // Soft user speech below local userVoiceThreshold (0.02 < 0.05): buffered in pre-roll.
+      final soft1 = _chunk(0.02, 512);
+      final soft2 = _chunk(0.02, 512);
+      backend.emitMic(soft1);
+      backend.emitMic(soft2);
+      await pumpEventQueue();
+      expect(micB, isEmpty);
+
+      // Desktop A (micMuted) detects speech and sends pause -> pre-roll flushes to B!
+      a.handleMessage({'t': 'pause'});
+      await pumpEventQueue();
+      expect(micB, [soft1, soft2]);
+      expect(b.isPeerSpeaking, isFalse);
+
+      // Live mic continues flowing to B while A is paused.
+      final soft3 = _chunk(0.02, 512);
+      backend.emitMic(soft3);
+      await pumpEventQueue();
+      expect(micB, [soft1, soft2, soft3]);
+
+      // Even if Desktop A sends an early resume before userHoldDuration expires, A stays silent!
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(floor.isUserHolding, isTrue);
+      a.handleMessage({'t': 'resume'});
+      await pumpEventQueue();
+      expect(backend.resumeCalls, 0, reason: 'floor hold must keep A quiet for full userHoldDuration');
+
+      // Now test stop{barge_in: true}: A stops, C stays held until userHoldDuration expires, and
+      // postSpeechGuard does NOT block B.
+      micB.clear();
+      a.handleMessage({'t': 'stop', 'barge_in': true});
+      await pumpEventQueue();
+      expect(floor.activeSpeaker, isNull, reason: 'queued C must stay held during user interruption');
+      expect(b.isPeerSpeaking, isFalse, reason: 'postSpeechGuard must not block B after barge-in stop');
+      final soft4 = _chunk(0.02, 512);
+      backend.emitMic(soft4);
+      await pumpEventQueue();
+      expect(micB, [soft4]);
+
+      // Once silence + userHoldDuration completes, queued C finally takes the floor.
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      expect(floor.activeSpeaker, 'c');
+      expect(backend.played, [voiceA, voiceC]);
+    });
+  });
 }

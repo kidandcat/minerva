@@ -972,8 +972,13 @@ works on the desktop; it uses the phone when the user asks for something there.
   pills, per-host Projects & Settings buttons on each tile, scrollable combined Limits page, and automatic full-screen display focus
   with a one-tap return to the multi-orb grid). `AudioFloor` arbitrates the single native loudspeaker and microphone:
   voice from other hosts queues in strict FIFO order while one Minerva speaks (animating only the active speaker's orb
-  and holding `idle{n}` until each host's turn actually finishes), and mic frames are routed only to the speaking host
-  (plus a 250 ms post-speech tail guard) so one Minerva never hears, transcribes, or answers another.
+  and holding `idle{n}` until each host's turn actually finishes), and while a host is actively speaking mic frames
+  are routed only to it (plus a 250 ms post-speech tail guard) while buffering the last 450 ms of echo-cancelled
+  audio in a pre-roll ring so one Minerva never hears another's TTS. As soon as the user speaks over an active
+  Minerva (detected locally via sustained post-AEC energy or confirmed by desktop `pause`/`stop{barge_in: true}`),
+  the speaking Minerva pauses immediately, the 450 ms pre-roll and live mic flow to all peer Minervas so the user's
+  phrase is heard from the first word, interrupted/queued Minervas stay silent for at least 4.5 s (`userHoldDuration`)
+  after the user finishes speaking, and an unheld Minerva answering the user can take the floor immediately.
 - **Camera** (`app/lib/camera/phone_camera.dart`, the `camera` plugin on CameraX): for `tool{name:camera}` the
   phone opens the back or front camera without a preview at 1080p (`ResolutionPreset.veryHigh`), waits
   0.8 s for exposure and focus, and answers with the JPEG as the camera wrote it (the desktop applies the
@@ -1329,13 +1334,13 @@ barge-in.
   ahead of `mic_mute{on: true}` over the ordered link so tapping the orb mid-sentence flushes the phone's
   utterance before VAD-only mode starts. Minerva **keeps speaking politely** via TTS (worker reports,
   routines, webhooks and display turns still play aloud):
-  - **Wait before speaking:** if somebody is talking (or spoke within the last 1.8 s) in the room when a
+  - **Wait before speaking:** if somebody is talking (or spoke within the last 4.5 s) in the room when a
     reply or notice is ready, `_drainNotices` and `SpeechHold` (uncapped while `micMuted`) hold it until
-    1.8 s (`mutedSpeechSilence`) of silence returns (normal unmuted wake-word mode stays at 0.6 s).
+    4.5 s (`mutedSpeechSilence`) of silence returns (normal unmuted wake-word mode stays at 0.6 s).
   - **Pause & resume on interruption:** if somebody starts speaking while Minerva is playing in `micMuted`
     mode, she **pauses immediately** (`AVAudioPlayerNode.pause()` on macOS, `AudioTrack.pause()` on Android
     via `pause`/`resume` protocol messages, suspending `NativeAudio`'s idle watchdog and queuing any
-    incoming TTS chunks in `_pausedAudio`) without cancelling the turn, waits for 1.8 s of silence, and
+    incoming TTS chunks in `_pausedAudio`) without cancelling the turn, waits for 4.5 s of silence, and
     **resumes right where she left off** (leaving normal `micMuted == false` barge-in unchanged).
   The space bar again (or `⌘⇧M`, or a click on the orb) exits VAD-only mode (dropping any buffered muted
   speech so it is never transcribed), resumes any paused playback, and resumes normal listening immediately.

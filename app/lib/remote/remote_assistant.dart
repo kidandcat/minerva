@@ -77,7 +77,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   bool get isPeerSpeaking => _floor.isPeerSpeakingFor(_floorId);
 
   void _onFloorChange() {
-    if (isPeerSpeaking && !isSpeaking) presence.reset();
+    if ((isPeerSpeaking || _floor.isPaused(_floorId)) && !isSpeaking) presence.reset();
     notifyListeners();
   }
   @override
@@ -306,7 +306,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       case 'resume':
         _floor.resume(_floorId);
       case 'stop':
-        _floor.stop(_floorId);
+        _floor.stop(_floorId, bargeIn: m['barge_in'] == true);
       case 'reset':
         display.reset();
       case 'tool':

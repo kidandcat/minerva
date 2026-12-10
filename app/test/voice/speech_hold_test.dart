@@ -57,10 +57,10 @@ void main() {
   });
 
   group('defaults', () {
-    test('uses 600 ms for normal wake-word silence and 1800 ms for mic-muted silence', () {
+    test('uses 600 ms for normal wake-word silence and 4500 ms for mic-muted silence', () {
       final hold = SpeechHold(release: (_) {});
       expect(hold.silence, const Duration(milliseconds: 600));
-      expect(hold.mutedSilence, const Duration(milliseconds: 1800));
+      expect(hold.mutedSilence, const Duration(milliseconds: 4500));
     });
   });
 
