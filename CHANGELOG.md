@@ -5,6 +5,35 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
+### Added
+
+- **Multi-Minerva support on Android**: connect the phone remote to multiple Minerva computers at
+  once (`remote.json` v2 with automatic migration from single-host configs). Two or more computers
+  render in a split-orb view (2-up / 2×2 / scrollable grid) with per-orb tap-to-mute, solo-mic
+  button, per-host settings, combined Limits and Projects pages, a Computers manager (add via QR or
+  link, rename, remove), automatic full-screen display focus with one-tap return to all orbs, and
+  shared `AudioFloor` FIFO speech/mic arbitration so Minervas never talk over or hear each other.
+- **Adaptive ambient noise floor gate before Silero VAD (Mac and phone)**: `NoiseFloorGate`
+  continuously tracks ambient room RMS on non-speech frames and gates steady background noise with
+  soft hysteresis and word-ending hangover before Silero VAD (whose threshold is raised from `0.5`
+  to `0.55`), keeping raw audio intact for pre-roll so steady room noise or macOS AGC boosts no
+  longer hold VAD open after speech ends.
+
+### Changed
+
+- **Longer silence wait while mic is muted (`1.8 s`)**: raised the mic-muted polite silence wait
+  from `0.6 s` to `1.8 s` before starting to speak or resuming after a pause so Minerva does not
+  jump into natural mid-sentence pauses during conversations (normal unmuted wake-word silence
+  remains `0.6 s`).
+
+### Fixed
+
+- **Antigravity usage dial tracks Gemini only (Mac and phone)**: scoped third-party model groups
+  (`Claude/GPT`) no longer tint the Antigravity usage dial's rings; the dial reflects Gemini usage
+  only while hovering or tapping still shows the full breakdown.
+
 ## [1.3.1] - 2026-12-09
 
 ### Changed
@@ -179,7 +208,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/kidandcat/minerva/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/kidandcat/minerva/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/kidandcat/minerva/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/kidandcat/minerva/compare/v1.1.0...v1.2.0

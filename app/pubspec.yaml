@@ -3,7 +3,7 @@ description: "Minerva, a voice-first assistant for macOS whose brain is Claude C
 publish_to: 'none'
 
 # Release builds take the version from the tag (.github/workflows/release.yml); keep this in step.
-version: 1.3.1+5
+version: 1.4.0+6
 
 environment:
   sdk: ^3.13.1
