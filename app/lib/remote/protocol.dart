@@ -50,7 +50,7 @@ import 'dart:typed_data';
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
 ///                                                     when it changes (times: ms since epoch)
-///                     projects {projects: [{name, summary, status, status_at?, modified, worker?,
+///                     projects {projects: [{name, summary, status, status_at?, icon?, modified, worker?,
 ///                                           running?: [worker]}],
 ///                               workers: [worker]}
 ///                                                     the desktop's projects board, when it

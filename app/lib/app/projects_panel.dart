@@ -7,6 +7,7 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../workers/workers.dart';
 import 'main_view.dart';
+import 'project_icons.dart';
 import 'project_status_text.dart';
 import 'workers_panel.dart';
 
@@ -50,6 +51,7 @@ class ProjectsPanel extends StatefulWidget {
                 summary: p.summary,
                 status: p.status,
                 statusUpdated: p.statusUpdated,
+                icon: p.icon,
                 modified: p.modified,
                 worker: w,
                 runningWorkers: [w],
@@ -214,6 +216,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   /// How often (in ticks) project folders are rescanned; worker/status changes come via listener.
   static const _reload = 30;
 
+  final _expansion = ProjectCardExpansion();
   late List<ProjectInfo> _projects;
   late List<WorkerInfo> _adHoc;
   Timer? _tick;
@@ -252,6 +255,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     widget.workers.removeListener(_changed);
     _tick?.cancel();
     _fadeOut?.cancel();
+    _expansion.dispose();
     super.dispose();
   }
 
@@ -314,6 +318,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   density: ProjectCard.densityOf(p, density),
                   statusMaxLines: statusMaxLines,
                   now: now,
+                  expansion: _expansion,
                 ),
               ],
               if (overflow > 0) ...[
@@ -404,12 +409,64 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   }
 }
 
+/// Coordinates accordion-style expansion across a group of [ProjectCard]s so at most one card
+/// is expanded (via hover or tap/click) at any time.
+class ProjectCardExpansion extends ChangeNotifier {
+  String? _id;
+  bool _pinned = false;
+
+  /// Identifier of the currently expanded card, or null when all cards are collapsed.
+  String? get expandedId => _id;
+
+  /// Whether the currently expanded card is pinned by tap/click (rather than hover-only).
+  bool get isPinned => _pinned;
+
+  bool isExpanded(String id) => _id == id;
+
+  void hoverEnter(String id) {
+    if (_id == id) return;
+    _id = id;
+    _pinned = false;
+    notifyListeners();
+  }
+
+  void hoverExit(String id) {
+    if (_id == id && !_pinned) {
+      _id = null;
+      notifyListeners();
+    }
+  }
+
+  /// Toggles pin for [id]. Returns true when this tap collapsed [id] (so the card can suppress
+  /// immediate hover re-expansion until the pointer leaves).
+  bool toggleTap(String id) {
+    if (_id == id && _pinned) {
+      _id = null;
+      _pinned = false;
+      notifyListeners();
+      return true;
+    }
+    _id = id;
+    _pinned = true;
+    notifyListeners();
+    return false;
+  }
+
+  void clear() {
+    if (_id == null) return;
+    _id = null;
+    _pinned = false;
+    notifyListeners();
+  }
+}
+
 /// A project's card in [ProjectsPanel] or [RemoteProjectsPage], at a [ProjectDensity].
 ///
 /// Idle cards show up to [effectiveStatusMaxLines] lines of [ProjectInfo.status] (3 by default in
 /// [ProjectDensity.full], 2 in [ProjectDensity.snug], 1 inline in [ProjectDensity.line]). When the
 /// status still overflows, hovering (macOS) or tapping smoothly expands the card to show the full
-/// status without breaking surrounding layout or scroll.
+/// status without breaking surrounding layout or scroll. When [expansion] is shared across cards,
+/// expanding one card automatically collapses any previously expanded card.
 class ProjectCard extends StatefulWidget {
   const ProjectCard({
     super.key,
@@ -417,6 +474,7 @@ class ProjectCard extends StatefulWidget {
     required this.density,
     required this.now,
     this.statusMaxLines,
+    this.expansion,
   });
 
   final ProjectInfo project;
@@ -425,6 +483,9 @@ class ProjectCard extends StatefulWidget {
 
   /// Maximum collapsed status lines for idle cards; defaults to [defaultStatusMaxLines].
   final int? statusMaxLines;
+
+  /// Optional shared accordion coordinator; when null, the card manages its own expansion state.
+  final ProjectCardExpansion? expansion;
 
   // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
   static const _nameSize = 14.0, _nameHeight = 1.25;
@@ -509,35 +570,69 @@ class ProjectCard extends StatefulWidget {
 class _ProjectCardState extends State<ProjectCard> {
   static const _expandDuration = Duration(milliseconds: 180);
 
+  ProjectCardExpansion? _localExpansion;
   bool _hovered = false;
-  bool _pinned = false;
   bool _hoverSuppressed = false;
+  bool _wasExpanded = false;
 
-  bool get _wantsExpanded => _pinned || (_hovered && !_hoverSuppressed);
+  ProjectCardExpansion get _expansion => widget.expansion ?? (_localExpansion ??= ProjectCardExpansion());
 
-  void _onEnter(PointerEvent _) {
-    if (!_hovered) setState(() => _hovered = true);
+  String get _cardId => ProjectCard.keyFor(widget.project).value;
+
+  bool get _wantsExpanded => _expansion.isExpanded(_cardId);
+
+  @override
+  void initState() {
+    super.initState();
+    _expansion.addListener(_onExpansionChanged);
+    _wasExpanded = _wantsExpanded;
   }
 
-  void _onExit(PointerEvent _) {
-    if (_hovered || _hoverSuppressed) {
-      setState(() {
-        _hovered = false;
-        _hoverSuppressed = false;
-      });
+  @override
+  void didUpdateWidget(ProjectCard old) {
+    super.didUpdateWidget(old);
+    if (old.expansion != widget.expansion) {
+      final prev = old.expansion ?? _localExpansion;
+      prev?.removeListener(_onExpansionChanged);
+      if (widget.expansion != null) {
+        _localExpansion?.dispose();
+        _localExpansion = null;
+      }
+      _expansion.addListener(_onExpansionChanged);
+    }
+    _wasExpanded = _wantsExpanded;
+  }
+
+  @override
+  void dispose() {
+    (widget.expansion ?? _localExpansion)?.removeListener(_onExpansionChanged);
+    _localExpansion?.dispose();
+    super.dispose();
+  }
+
+  void _onExpansionChanged() {
+    final nowExpanded = _wantsExpanded;
+    if (nowExpanded != _wasExpanded) {
+      setState(() => _wasExpanded = nowExpanded);
     }
   }
 
+  void _onEnter(PointerEvent _) {
+    _hovered = true;
+    if (!_hoverSuppressed) {
+      _expansion.hoverEnter(_cardId);
+    }
+  }
+
+  void _onExit(PointerEvent _) {
+    _hovered = false;
+    _hoverSuppressed = false;
+    _expansion.hoverExit(_cardId);
+  }
+
   void _onTap() {
-    setState(() {
-      if (_pinned) {
-        _pinned = false;
-        _hoverSuppressed = true;
-      } else {
-        _pinned = true;
-        _hoverSuppressed = false;
-      }
-    });
+    final collapsed = _expansion.toggleTap(_cardId);
+    _hoverSuppressed = collapsed && _hovered;
   }
 
   void _ensureVisible() {
@@ -633,15 +728,15 @@ class _ProjectCardState extends State<ProjectCard> {
       return (Colors.white38, ProjectCard.ago(l, p.modified, now), null);
     }();
 
-    final folder = Icon(
-      Icons.folder_outlined,
+    final projectIcon = Icon(
+      ProjectIcons.resolve(p.icon),
       size: ProjectCard._icon,
       color: (active != null ? kPresenceWorkerAccent : kAccent).withValues(alpha: 0.85),
     );
 
     Widget buildHeader(Widget titleWidget) => Row(
           children: [
-            folder,
+            projectIcon,
             const SizedBox(width: 8),
             Expanded(child: titleWidget),
             const SizedBox(width: 8),
@@ -859,7 +954,7 @@ class _ProjectCardState extends State<ProjectCard> {
         return MouseRegion(
           cursor: canExpand ? SystemMouseCursors.click : MouseCursor.defer,
           onEnter: canExpand ? _onEnter : null,
-          onExit: _hovered || _hoverSuppressed ? _onExit : null,
+          onExit: canExpand || _hovered || _hoverSuppressed ? _onExit : null,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: canExpand ? _onTap : null,

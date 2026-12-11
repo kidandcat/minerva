@@ -432,11 +432,31 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 10);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 11);
     final r = s.db.select('SELECT name, project, level, check_script FROM routines').single;
     expect((r['name'], r['project'], r['level'], r['check_script']), ('Agua', null, null, null));
     expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
     expect(s.projectStatuses(), isEmpty);
+    expect(s.projectIcons(), isEmpty);
+    s.close();
+  });
+
+  test('a v10 database gains project_status.icon keeping existing statuses intact', () async {
+    final dir = '${tmp.path}/v10';
+    final old = await Store.open(dir);
+    old.setProjectStatus('Minerva', 'Estado previo.', updated: 12345);
+    old.db.execute('''
+      ALTER TABLE project_status DROP COLUMN icon;
+      PRAGMA user_version = 10;
+    ''');
+    old.close();
+    final s = await Store.open(dir);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 11);
+    expect(s.projectStatus('minerva'), 'Estado previo.');
+    expect(s.projectIcon('minerva'), isNull);
+    s.setProjectIcon('minerva', 'ai');
+    expect(s.projectStatus('minerva'), 'Estado previo.');
+    expect(s.projectIcon('Minerva'), 'ai');
     s.close();
   });
 
@@ -456,5 +476,44 @@ void main() {
     store.setProjectStatus('Casa', '   ');
     expect(store.projectStatus('Casa'), isNull);
     expect(store.projectStatuses(), isEmpty);
+  });
+
+  test('project icons persist independently of project statuses', () {
+    // Setting icon alone keeps status empty/null and does not pollute projectStatuses().
+    store.setProjectIcon('Casa', 'home');
+    expect(store.projectIcon('casa'), 'home');
+    expect(store.projectIcons(), {'casa': 'home'});
+    expect(store.projectStatus('Casa'), isNull);
+    expect(store.projectStatuses(), isEmpty);
+
+    // Updating status preserves the icon.
+    store.setProjectStatus('Casa', 'Reforma lista.', updated: 5000);
+    expect(store.projectStatus('Casa'), 'Reforma lista.');
+    expect(store.projectIcon('Casa'), 'home');
+
+    // Changing icon preserves status and timestamp.
+    store.setProjectIcon('casa', 'rocket');
+    expect(store.projectIcon('Casa'), 'rocket');
+    expect(store.projectStatuses()['casa'], (
+      status: 'Reforma lista.',
+      updated: DateTime.fromMillisecondsSinceEpoch(5000),
+    ));
+
+    // Clearing status keeps the icon intact.
+    store.setProjectStatus('Casa', '');
+    expect(store.projectStatus('Casa'), isNull);
+    expect(store.projectStatuses(), isEmpty);
+    expect(store.projectIcon('Casa'), 'rocket');
+
+    // Re-adding status then resetting icon to folder/empty preserves status.
+    store.setProjectStatus('Casa', 'Con muebles.', updated: 6000);
+    store.setProjectIcon('Casa', 'folder');
+    expect(store.projectIcon('Casa'), isNull);
+    expect(store.projectIcons(), isEmpty);
+    expect(store.projectStatus('Casa'), 'Con muebles.');
+
+    // Clearing both removes the row cleanly.
+    store.setProjectStatus('Casa', null);
+    expect(store.db.select('SELECT * FROM project_status'), isEmpty);
   });
 }

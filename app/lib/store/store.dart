@@ -182,6 +182,14 @@ class Store {
         PRAGMA user_version = 10;
       ''');
     }
+    if (version < 11) {
+      // Optional short icon name from the curated catalog shown on a project card (null: default folder).
+      final cols = db.select('PRAGMA table_info(project_status)').map((r) => r['name']).toSet();
+      if (!cols.contains('icon')) {
+        db.execute('ALTER TABLE project_status ADD COLUMN icon TEXT');
+      }
+      db.execute('PRAGMA user_version = 11');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -204,9 +212,9 @@ class Store {
 
   // ------------------------------------------------------------------ project_status
 
-  /// Every saved one-line project status, keyed by lowercase project name.
+  /// Every saved project status, keyed by lowercase project name.
   Map<String, ({String status, DateTime updated})> projectStatuses() {
-    final rows = db.select('SELECT project, status, updated FROM project_status');
+    final rows = db.select("SELECT project, status, updated FROM project_status WHERE status != ''");
     return {
       for (final r in rows)
         (r['project'] as String).toLowerCase(): (
@@ -216,25 +224,69 @@ class Store {
     };
   }
 
-  /// The saved one-line status of [project] (case-insensitive), or null when none is saved.
+  /// The saved status of [project] (case-insensitive), or null when none is saved.
   String? projectStatus(String project) {
     final r = db.select('SELECT status FROM project_status WHERE project = ?', [project.trim()]);
-    return r.isEmpty ? null : r.first['status'] as String;
+    if (r.isEmpty) return null;
+    final s = (r.first['status'] as String).trim();
+    return s.isEmpty ? null : s;
   }
 
-  /// Saves [status] as [project]'s one-line status, or clears it when [status] is null or empty.
+  /// Saves [status] as [project]'s status (preserving any saved icon), or clears [status] when
+  /// [status] is null or empty (removing the row only when no icon is saved).
   void setProjectStatus(String project, String? status, {int? updated}) {
     final p = project.trim();
     if (p.isEmpty) return;
     final t = status?.trim();
     if (t == null || t.isEmpty) {
-      db.execute('DELETE FROM project_status WHERE project = ?', [p]);
+      db.execute(
+        "UPDATE project_status SET status = '', updated = 0 WHERE project = ? AND icon IS NOT NULL AND icon != ''",
+        [p],
+      );
+      db.execute(
+        "DELETE FROM project_status WHERE project = ? AND (icon IS NULL OR icon = '')",
+        [p],
+      );
     } else {
       db.execute(
         'INSERT INTO project_status(project, status, updated) VALUES (?, ?, ?) '
         'ON CONFLICT(project) DO UPDATE SET project = excluded.project, status = excluded.status, '
         'updated = excluded.updated',
         [p, t, updated ?? now()],
+      );
+    }
+  }
+
+  /// Every saved project icon name, keyed by lowercase project name.
+  Map<String, String> projectIcons() {
+    final rows = db.select("SELECT project, icon FROM project_status WHERE icon IS NOT NULL AND icon != ''");
+    return {
+      for (final r in rows) (r['project'] as String).toLowerCase(): r['icon'] as String,
+    };
+  }
+
+  /// The saved icon name of [project] (case-insensitive), or null when using the default folder icon.
+  String? projectIcon(String project) {
+    final r = db.select('SELECT icon FROM project_status WHERE project = ?', [project.trim()]);
+    if (r.isEmpty) return null;
+    final icon = (r.first['icon'] as String?)?.trim();
+    return icon == null || icon.isEmpty ? null : icon;
+  }
+
+  /// Saves [icon] for [project] (preserving any saved status and timestamp), or resets to default
+  /// folder when [icon] is null, empty, or `'folder'` (removing the row when no status is saved).
+  void setProjectIcon(String project, String? icon) {
+    final p = project.trim();
+    if (p.isEmpty) return;
+    final v = icon?.trim().toLowerCase();
+    if (v == null || v.isEmpty || v == 'folder') {
+      db.execute("UPDATE project_status SET icon = NULL WHERE project = ? AND status != ''", [p]);
+      db.execute("DELETE FROM project_status WHERE project = ? AND status = ''", [p]);
+    } else {
+      db.execute(
+        "INSERT INTO project_status(project, status, updated, icon) VALUES (?, '', 0, ?) "
+        'ON CONFLICT(project) DO UPDATE SET project = excluded.project, icon = excluded.icon',
+        [p, v],
       );
     }
   }

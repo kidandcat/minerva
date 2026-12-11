@@ -2,18 +2,23 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/project_icons.dart';
 import 'package:minerva/app/project_status_text.dart';
 import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/projects/project_icon.dart';
 import 'package:minerva/display/theme.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/workers/workers.dart';
 
 final _t0 = DateTime(2026, 12, 11, 12);
 
-ProjectInfo _project(String name, String status) => ProjectInfo(
+ProjectInfo _project(String name, String status, {String? icon, WorkerInfo? worker}) => ProjectInfo(
       name: name,
       summary: status,
       status: status,
+      icon: icon,
+      worker: worker,
+      runningWorkers: worker != null && worker.running ? [worker] : const [],
       modified: _t0.subtract(const Duration(minutes: 10)),
     );
 
@@ -258,6 +263,131 @@ void main() {
         expect(h, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler) + 0.01),
             reason: 'rich status card exceeded extent at scale $scale');
       }
+    });
+
+    test('ProjectIcon catalog normalizes aliases and resolves all curated Material icons', () {
+      const expected = <(String, String, IconData)>[
+        ('folder', 'folder', Icons.folder_outlined),
+        ('phone', 'phone', Icons.smartphone_rounded),
+        ('mobile', 'phone', Icons.smartphone_rounded),
+        ('game', 'game', Icons.sports_esports_rounded),
+        ('code', 'code', Icons.code_rounded),
+        ('web', 'web', Icons.language_rounded),
+        ('receipt', 'receipt', Icons.receipt_long_rounded),
+        ('admin', 'receipt', Icons.receipt_long_rounded),
+        ('home', 'home', Icons.home_rounded),
+        ('family', 'home', Icons.home_rounded),
+        ('health', 'health', Icons.favorite_rounded),
+        ('hardware', 'hardware', Icons.memory_rounded),
+        ('school', 'school', Icons.school_rounded),
+        ('kids', 'school', Icons.school_rounded),
+        ('business', 'business', Icons.business_center_rounded),
+        ('work', 'business', Icons.business_center_rounded),
+        ('rocket', 'rocket', Icons.rocket_launch_rounded),
+        ('ai', 'ai', Icons.auto_awesome_rounded),
+        ('auto_awesome', 'ai', Icons.auto_awesome_rounded),
+      ];
+      for (final (raw, canonical, iconData) in expected) {
+        expect(ProjectIcon.normalize(' ${raw.toUpperCase()} '), canonical, reason: 'normalize($raw)');
+        expect(ProjectIcons.resolve(raw), iconData, reason: 'resolve($raw)');
+      }
+      expect(ProjectIcon.normalize(null), isNull);
+      expect(ProjectIcon.normalize(''), isNull);
+      expect(ProjectIcon.normalize('unknown'), isNull);
+      expect(ProjectIcons.resolve(null), Icons.folder_outlined);
+      expect(ProjectIcons.resolve('unknown'), Icons.folder_outlined);
+    });
+
+    testWidgets('ProjectCard renders custom project icon for idle and active cards, defaulting to folder',
+        (tester) async {
+      await tester.pumpWidget(_cardHarness(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ProjectCard(project: _project('arca', 'Live', icon: 'phone'), density: ProjectDensity.full, now: _t0),
+            ProjectCard(
+              project: _project(
+                'minerva',
+                'Running',
+                icon: 'ai',
+                worker: WorkerInfo(id: 1, title: 'Build', status: 'running', started: _t0),
+              ),
+              density: ProjectDensity.full,
+              now: _t0,
+            ),
+            ProjectCard(project: _project('plain', 'Sin icono'), density: ProjectDensity.full, now: _t0),
+          ],
+        ),
+        width: 260,
+      ));
+
+      expect(find.byIcon(Icons.smartphone_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    });
+
+    testWidgets('shared ProjectCardExpansion keeps at most one card expanded across tap and hover', (tester) async {
+      final expansion = ProjectCardExpansion();
+      addTearDown(expansion.dispose);
+      final longA = List.generate(5, (i) => 'alfa$i con métricas detalladas').join(' · ');
+      final longB = List.generate(5, (i) => 'beta$i con métricas detalladas').join(' · ');
+
+      await tester.pumpWidget(_cardHarness(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ProjectCard(
+              key: const ValueKey('card-a'),
+              project: _project('alfa', longA, icon: 'phone'),
+              density: ProjectDensity.full,
+              now: _t0,
+              expansion: expansion,
+            ),
+            const SizedBox(height: 8),
+            ProjectCard(
+              key: const ValueKey('card-b'),
+              project: _project('beta', longB, icon: 'game'),
+              density: ProjectDensity.full,
+              now: _t0,
+              expansion: expansion,
+            ),
+          ],
+        ),
+        width: 240,
+      ));
+
+      final finderA = find.byKey(const ValueKey('card-a'));
+      final finderB = find.byKey(const ValueKey('card-b'));
+      final collapsedA = tester.getSize(finderA).height;
+      final collapsedB = tester.getSize(finderB).height;
+
+      // Tap A -> A expands.
+      await tester.tap(finderA);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(finderA).height, greaterThan(collapsedA + 20));
+      expect(tester.getSize(finderB).height, closeTo(collapsedB, 0.5));
+
+      // Tap B -> A collapses automatically and B expands.
+      await tester.tap(finderB);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(finderA).height, closeTo(collapsedA, 0.5));
+      expect(tester.getSize(finderB).height, greaterThan(collapsedB + 20));
+
+      // Hover A -> B (even though pinned!) collapses automatically and A expands.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(finderA));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(finderA).height, greaterThan(collapsedA + 20));
+      expect(tester.getSize(finderB).height, closeTo(collapsedB, 0.5));
+
+      // Move pointer away -> A collapses and B remains collapsed.
+      await mouse.moveTo(const Offset(500, 500));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(finderA).height, closeTo(collapsedA, 0.5));
+      expect(tester.getSize(finderB).height, closeTo(collapsedB, 0.5));
     });
   });
 }

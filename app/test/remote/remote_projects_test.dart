@@ -32,6 +32,7 @@ WorkerInfo _worker(int id, String title, {String status = 'running', String? pro
           name: 'minerva',
           summary: 'The voice assistant',
           status: 'Phone projects page',
+          icon: 'ai',
           modified: _t0,
           worker: _worker(7, 'Phone projects', project: 'minerva'),
           runningWorkers: [_worker(7, 'Phone projects', project: 'minerva'), _worker(6, 'Usage rings', project: 'minerva')],
@@ -40,6 +41,7 @@ WorkerInfo _worker(int id, String title, {String status = 'running', String? pro
           name: 'sparkden',
           summary: 'Games',
           status: 'Released 2.6.0',
+          icon: 'phone',
           modified: _t0.subtract(const Duration(days: 3)),
           worker: _worker(2, 'Release', status: 'done', project: 'sparkden', result: 'Done: shipped\nlong report…'),
         ),
@@ -70,18 +72,21 @@ void main() {
     final m = b.projects.first;
     expect(m.running, isTrue);
     expect(m.status, 'Phone projects page');
+    expect(m.icon, 'ai');
     expect(m.runningWorkers.map((w) => w.id), [7, 6]);
     expect(m.worker!.id, 7);
     expect(m.worker!.latest, 'step 7');
     expect(m.worker!.started, _t0.add(const Duration(minutes: 7)));
     final s = b.projects[1];
     expect(s.running, isFalse);
+    expect(s.icon, 'phone');
     expect(s.worker!.status, 'done');
     // Only the report's first line travels: it is what the card shows.
     expect(s.worker!.result, 'Done: shipped');
     expect(s.worker!.latest, 'Done: shipped');
     // No saved status: the summary, as on the desktop.
     expect(b.projects[2].status, 'Cards');
+    expect(b.projects[2].icon, isNull);
     expect(b.projects[2].worker, isNull);
     expect(b.runningCount, 3);
     expect(b.runningAdHoc.single.title, 'Check the weather');
@@ -180,6 +185,10 @@ void main() {
     expect(find.text('step 6'), findsOneWidget);
     expect(find.textContaining('+1 más'), findsNothing);
     expect(find.text('Released 2.6.0'), findsOneWidget);
+    // Custom icons survive the wire protocol and ProjectsPanel.expand (2 minerva cards -> 2 ai icons).
+    expect(find.byIcon(Icons.auto_awesome_rounded), findsNWidgets(2));
+    expect(find.byIcon(Icons.smartphone_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
 
     // A board where nothing runs has no in-progress section.
     a.handleMessage({
@@ -225,7 +234,13 @@ void main() {
       ..handleMessage({
         't': 'projects',
         'projects': [
-          {'name': 'arca', 'status': longRich, 'modified': _t0.millisecondsSinceEpoch},
+          {'name': 'arca', 'status': longRich, 'icon': 'phone', 'modified': _t0.millisecondsSinceEpoch},
+          {
+            'name': 'animux',
+            'status': longRich,
+            'icon': 'phone',
+            'modified': _t0.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch,
+          },
           for (var i = 0; i < 8; i++)
             {
               'name': 'proj-$i',
@@ -246,30 +261,42 @@ void main() {
     expect(tester.takeException(), isNull);
 
     final arcaFinder = find.byKey(const ValueKey('p:arca'));
+    final animuxFinder = find.byKey(const ValueKey('p:animux'));
     expect(arcaFinder, findsOneWidget);
-    expect(find.byIcon(Icons.people_outline), findsOneWidget);
-    expect(find.byIcon(Icons.payments_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+    expect(animuxFinder, findsOneWidget);
+    expect(find.byIcon(Icons.smartphone_rounded), findsNWidgets(2));
+    expect(find.byIcon(Icons.people_outline), findsNWidgets(2));
+    expect(find.byIcon(Icons.payments_outlined), findsNWidgets(2));
+    expect(find.byIcon(Icons.check_circle_outline), findsNWidgets(2));
 
-    final collapsedHeight = tester.getSize(arcaFinder).height;
+    final collapsedArca = tester.getSize(arcaFinder).height;
+    final collapsedAnimux = tester.getSize(animuxFinder).height;
 
-    // Tap expands smoothly.
+    // Tap arca -> expands smoothly.
     await tester.tap(arcaFinder);
     await tester.pumpAndSettle();
-    expect(tester.getSize(arcaFinder).height, greaterThan(collapsedHeight + 20));
+    expect(tester.getSize(arcaFinder).height, greaterThan(collapsedArca + 20));
+    expect(tester.getSize(animuxFinder).height, closeTo(collapsedAnimux, 0.5));
+    expect(tester.takeException(), isNull);
+
+    // Tap animux -> arca collapses automatically (accordion) and animux expands.
+    await tester.tap(animuxFinder);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(arcaFinder).height, closeTo(collapsedArca, 0.5));
+    expect(tester.getSize(animuxFinder).height, greaterThan(collapsedAnimux + 20));
     expect(tester.takeException(), isNull);
 
     // ListView still scrolls cleanly while expanded.
-    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('p:proj-7')), findsOneWidget);
 
-    // Scroll back up and collapse on second tap.
-    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    // Scroll back up and collapse animux on second tap.
+    await tester.drag(find.byType(ListView), const Offset(0, 400));
     await tester.pumpAndSettle();
-    await tester.tap(arcaFinder);
+    await tester.tap(animuxFinder);
     await tester.pumpAndSettle();
-    expect(tester.getSize(arcaFinder).height, closeTo(collapsedHeight, 0.5));
+    expect(tester.getSize(animuxFinder).height, closeTo(collapsedAnimux, 0.5));
     await tester.pumpWidget(const SizedBox());
   });
 }

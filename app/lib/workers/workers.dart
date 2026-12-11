@@ -13,6 +13,7 @@ import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
 import '../mcp/tool_images.dart';
+import '../projects/project_icon.dart';
 import '../projects/projects.dart';
 import '../store/store.dart';
 import '../tools/command_tools.dart';
@@ -491,20 +492,25 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     ),
     McpTool(
       'project_status',
-      'Set or clear the status shown on a project card on the board (auto-updated when a project worker finishes). '
-      'Supports Unicode emojis, inline icons (:users:, :people:, :sales:, :euro:, :up:, :down:, :live:, :check:, '
-      ':warn:, :star:, :rocket:) and inline theme colors ([green]..[/green], [red]..[/red], [amber]..[/amber], '
-      '[blue]..[/blue], [accent]..[/accent], [muted]..[/muted]).',
+      'Set or clear the status and/or icon shown on a project card on the board (status is auto-updated when a '
+      'project worker finishes; icon persists independently). Pass status, icon, or both. Status supports Unicode '
+      'emojis, inline icons (:users:, :people:, :sales:, :euro:, :up:, :down:, :live:, :check:, :warn:, :star:, '
+      ':rocket:) and inline theme colors ([green]..[/green], [red]..[/red], [amber]..[/amber], [blue]..[/blue], '
+      '[accent]..[/accent], [muted]..[/muted]).',
       {
         'type': 'object',
         'properties': {
           'project': {'type': 'string', 'description': 'Project name.'},
           'status': {
             'type': 'string',
-            'description': 'Concise status (may include emojis, :icon: shortcodes and [color]...[/color] tags), or empty to reset.',
+            'description': 'Optional concise status (may include emojis, :icon: shortcodes and [color]...[/color] tags), or empty to clear.',
+          },
+          'icon': {
+            'type': 'string',
+            'description': 'Optional card icon name: ${ProjectIcon.catalogDescription}. Empty or "folder" resets to default.',
           },
         },
-        'required': ['project', 'status'],
+        'required': ['project'],
       },
     ),
   ];
@@ -578,16 +584,48 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         if (canonical == null) {
           return ToolResult.error('error: no project "$project". Projects: ${list.map((p) => p.name).join(', ')}');
         }
-        final raw = (args['status'] as String? ?? '').trim();
-        final line = raw.isEmpty ? null : summarizeStatus(result: raw, maxChars: 240);
-        if (line == null || line.isEmpty) {
-          store.setProjectStatus(canonical, null);
-          notifyListeners();
-          return ToolResult('cleared status of project $canonical');
+        final hasStatus = args.containsKey('status') && args['status'] != null;
+        final hasIcon = args.containsKey('icon') && args['icon'] != null;
+        if (!hasStatus && !hasIcon) {
+          return const ToolResult.error('error: status or icon is required');
         }
-        store.setProjectStatus(canonical, line);
+        if (hasStatus && args['status'] is! String) {
+          return const ToolResult.error('error: status must be a string');
+        }
+        if (hasIcon && args['icon'] is! String) {
+          return const ToolResult.error('error: icon must be a string');
+        }
+        String? normalizedIcon;
+        if (hasIcon) {
+          final rawIcon = (args['icon'] as String).trim();
+          if (rawIcon.isNotEmpty) {
+            normalizedIcon = ProjectIcon.normalize(rawIcon);
+            if (normalizedIcon == null) {
+              return ToolResult.error('error: unknown icon "$rawIcon". Icons: ${ProjectIcon.catalogDescription}');
+            }
+          }
+        }
+        final parts = <String>[];
+        if (hasStatus) {
+          final raw = (args['status'] as String).trim();
+          final line = raw.isEmpty ? null : summarizeStatus(result: raw, maxChars: 240);
+          if (line == null || line.isEmpty) {
+            store.setProjectStatus(canonical, null);
+            parts.add('cleared status of project $canonical');
+          } else {
+            store.setProjectStatus(canonical, line);
+            parts.add('updated status of project $canonical: $line');
+          }
+        }
+        if (hasIcon) {
+          store.setProjectIcon(canonical, normalizedIcon);
+          final label = normalizedIcon ?? ProjectIcon.defaultName;
+          parts.add(label == ProjectIcon.defaultName
+              ? 'reset icon of project $canonical to $label'
+              : 'updated icon of project $canonical: $label');
+        }
         notifyListeners();
-        return ToolResult('updated status of project $canonical: $line');
+        return ToolResult(parts.join('; '));
     }
     return ToolResult.error('error: unknown tool $name');
   }
@@ -1529,6 +1567,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     if (list.isEmpty) return const [];
     final known = {for (final p in list) p.name.toLowerCase(): p.name};
     final saved = store.projectStatuses();
+    final icons = store.projectIcons();
     final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
 
     final runningByProject = <String, List<WorkerInfo>>{};
@@ -1586,6 +1625,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         summary: p.summary,
         status: derived,
         statusUpdated: st?.updated,
+        icon: icons[p.name.toLowerCase()],
         modified: Projects.modified('$cleanDir/${p.name}'),
         worker: running.isNotEmpty ? running.first : latest,
         runningWorkers: running,
@@ -1737,6 +1777,7 @@ class ProjectInfo {
     required this.modified,
     String? status,
     this.statusUpdated,
+    this.icon,
     this.worker,
     this.runningWorkers = const [],
   }) : status = status ?? summary;
@@ -1751,6 +1792,9 @@ class ProjectInfo {
 
   /// When [status] was explicitly saved or auto-updated (null when derived without a saved row).
   final DateTime? statusUpdated;
+
+  /// Optional curated icon name for the card (see [ProjectIcon]; null means default `folder`).
+  final String? icon;
 
   /// When its folder last changed.
   final DateTime modified;

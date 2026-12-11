@@ -5,8 +5,8 @@ import '../workers/workers.dart';
 /// The desktop's projects and workers board as it travels to the phone (the `projects` message,
 /// see protocol.dart), and as the phone keeps it for its projects page.
 ///
-/// Times are ms since epoch. Long texts are cut: the phone shows one line of a status and the
-/// first line of a report.
+/// Times are ms since epoch. Long texts are cut: the phone shows up to 3 lines of status (tap to
+/// expand) and the first line of a report.
 class SentProjects extends ChangeNotifier {
   /// The desktop has sent its board (a desktop from before there was one never does).
   bool known = false;
@@ -106,6 +106,7 @@ class SentProjects extends ChangeNotifier {
         'summary': _cut(p.summary, 200),
         'status': _cut(p.status, 500),
         if (p.statusUpdated != null) 'status_at': p.statusUpdated!.millisecondsSinceEpoch,
+        if (p.icon != null && p.icon!.isNotEmpty) 'icon': p.icon,
         'modified': p.modified.millisecondsSinceEpoch,
         // Its latest worker when none runs (the running ones are in `running`).
         if (p.worker != null && p.runningWorkers.isEmpty) 'worker': workerToJson(p.worker!),
@@ -115,6 +116,7 @@ class SentProjects extends ChangeNotifier {
   static ProjectInfo? projectFromJson(Object? j) {
     if (j case {'name': final String name, 'modified': final num modified}) {
       final statusAt = j['status_at'];
+      final rawIcon = j['icon'] is String ? (j['icon'] as String).trim() : null;
       final running = [
         for (final w in j['running'] is List ? j['running'] as List : const [])
           ?workerFromJson(w),
@@ -124,6 +126,7 @@ class SentProjects extends ChangeNotifier {
         summary: j['summary'] is String ? j['summary'] as String : '',
         status: j['status'] as String?,
         statusUpdated: statusAt is num ? DateTime.fromMillisecondsSinceEpoch(statusAt.toInt()) : null,
+        icon: rawIcon != null && rawIcon.isNotEmpty ? rawIcon : null,
         modified: DateTime.fromMillisecondsSinceEpoch(modified.toInt()),
         worker: running.isNotEmpty ? running.first : workerFromJson(j['worker']),
         runningWorkers: running,

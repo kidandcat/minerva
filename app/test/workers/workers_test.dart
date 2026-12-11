@@ -317,6 +317,52 @@ void main() {
     expect(cleared.isError, isFalse);
     expect(store.projectStatus('Casa'), isNull);
     expect(notifications, 3);
+
+    // Icon-only update (alias normalized) without setting status.
+    final iconOnly = await workers.call('project_status', {'project': 'casa', 'icon': 'family'});
+    expect(iconOnly.isError, isFalse);
+    expect(store.projectIcon('Casa'), 'home');
+    expect(store.projectStatus('Casa'), isNull);
+    expect(notifications, 4);
+
+    // Updating status alone preserves icon.
+    final statusKeepIcon = await workers.call('project_status', {'project': 'Casa', 'status': 'Todo al día.'});
+    expect(statusKeepIcon.isError, isFalse);
+    expect(store.projectStatus('Casa'), 'Todo al día.');
+    expect(store.projectIcon('Casa'), 'home');
+    expect(notifications, 5);
+
+    // Updating icon alone preserves status.
+    final iconKeepStatus = await workers.call('project_status', {'project': 'Casa', 'icon': 'auto_awesome'});
+    expect(iconKeepStatus.isError, isFalse);
+    expect(store.projectIcon('Casa'), 'ai');
+    expect(store.projectStatus('Casa'), 'Todo al día.');
+    expect(notifications, 6);
+
+    // Clearing status preserves icon.
+    final clearKeepIcon = await workers.call('project_status', {'project': 'Casa', 'status': ''});
+    expect(clearKeepIcon.isError, isFalse);
+    expect(store.projectStatus('Casa'), isNull);
+    expect(store.projectIcon('Casa'), 'ai');
+    expect(notifications, 7);
+
+    // Resetting icon to folder preserves status when present.
+    await workers.call('project_status', {'project': 'Casa', 'status': 'Con estado.', 'icon': 'mobile'});
+    expect(store.projectStatus('Casa'), 'Con estado.');
+    expect(store.projectIcon('Casa'), 'phone');
+    final resetIcon = await workers.call('project_status', {'project': 'Casa', 'icon': 'folder'});
+    expect(resetIcon.isError, isFalse);
+    expect(store.projectIcon('Casa'), isNull);
+    expect(store.projectStatus('Casa'), 'Con estado.');
+
+    // Unknown icon returns error without modifying existing status; missing both also errors.
+    final badIcon = await workers.call('project_status', {'project': 'Casa', 'status': 'Nuevo', 'icon': 'banana'});
+    expect(badIcon.isError, isTrue);
+    expect(badIcon.text, contains('unknown icon'));
+    expect(store.projectStatus('Casa'), 'Con estado.');
+
+    final missingBoth = await workers.call('project_status', {'project': 'Casa'});
+    expect(missingBoth.isError, isTrue);
   });
 
   test('the projects board has the most recently active first, each with its latest worker', () {
@@ -358,22 +404,32 @@ void main() {
     add('Worker A', 'running', ago: const Duration(minutes: 6), model: 'Claude · Sonnet', cwd: '$dir/Casa');
     add('Worker B', 'running',
         ago: const Duration(minutes: 2), model: 'Claude · Opus', cwd: '$dir/Casa', progress: 'Revisando cocina.');
+    store.setProjectIcon('Casa', 'home');
     store.setProjectStatus('blog', 'Publicado artículo sobre Dart.');
+    store.setProjectIcon('blog', 'web');
 
     final board = workers.projectsBoard();
     expect(board.map((p) => p.name), ['Casa', 'blog']);
     expect(board.first.running, isTrue);
+    expect(board.first.icon, 'home');
     expect(board.first.runningWorkers.map((w) => w.title), ['Worker B', 'Worker A']);
     expect(board.first.worker?.title, 'Worker B');
     expect(board.last.status, 'Publicado artículo sobre Dart.');
+    expect(board.last.icon, 'web');
+
+    // Expanding multi-worker project preserves its icon on every expanded card.
+    final expanded = ProjectsPanel.expand(board);
+    expect(expanded.where((p) => p.name == 'Casa').map((p) => p.icon), ['home', 'home']);
 
     // The same board on the phone (the `projects` message, through JSON).
     final sent = SentProjects()
       ..apply(jsonDecode(jsonEncode(SentProjects.message(board, workers.adHocBoard()))) as Map<String, dynamic>);
     expect(sent.projects.map((p) => p.name), ['Casa', 'blog']);
+    expect(sent.runningProjects.single.icon, 'home');
     expect(sent.runningProjects.single.runningWorkers.map((w) => w.title), ['Worker B', 'Worker A']);
     expect(sent.runningProjects.single.worker?.latest, 'Revisando cocina.');
     expect(sent.idleProjects.single.status, 'Publicado artículo sobre Dart.');
+    expect(sent.idleProjects.single.icon, 'web');
     expect(sent.runningCount, 2);
   });
 
@@ -708,6 +764,78 @@ void main() {
       final card19 = tester.widget<ProjectCard>(find.byKey(ProjectCard.keyFor(visible19.first)));
       expect(card19.density, ProjectDensity.full);
       expect(card19.effectiveStatusMaxLines, 2);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('ProjectsPanel collapses previously expanded card across both columns (accordion)', (tester) async {
+      manyProjects(12);
+      final dir = '${tmp.path}/projects';
+      for (var i = 0; i < 12; i++) {
+        final name = 'proyecto-${i.toString().padLeft(2, '0')}';
+        final at = DateTime.now().subtract(Duration(hours: i + 1));
+        touch('$dir/$name/README.md', at);
+        touch('$dir/$name', at);
+      }
+      const longRich =
+          ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · '
+          'conversión de paywall estable en iOS y Android con seguimiento diario de retención y reseñas en tiendas · '
+          '[amber]:warn: revisar capturas localizadas antes del próximo lanzamiento[/amber]';
+      store.setProjectStatus(
+        'proyecto-00',
+        longRich,
+        updated: DateTime.now().subtract(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+      store.setProjectIcon('proyecto-00', 'phone');
+      store.setProjectStatus(
+        'proyecto-11',
+        longRich,
+        updated: DateTime.now().subtract(const Duration(hours: 12)).millisecondsSinceEpoch,
+      );
+      store.setProjectIcon('proyecto-11', 'game');
+
+      const size = Size(1512, 930);
+      await panel(tester, size);
+
+      final leftFinder = find.byKey(const ValueKey('proyecto-00'));
+      final rightFinder = find.byKey(const ValueKey('proyecto-11'));
+      expect(leftFinder, findsOneWidget);
+      expect(rightFinder, findsOneWidget);
+      // Confirm they sit in opposite side columns.
+      expect(tester.getRect(leftFinder).left, lessThan(400));
+      expect(tester.getRect(rightFinder).left, greaterThan(800));
+      expect(find.byIcon(Icons.smartphone_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.sports_esports_rounded), findsOneWidget);
+
+      final collapsedLeft = tester.getRect(leftFinder).height;
+      final collapsedRight = tester.getRect(rightFinder).height;
+
+      // Tap left card -> expands.
+      await tester.tap(leftFinder);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(leftFinder).height, greaterThan(collapsedLeft + 15));
+      expect(tester.getRect(rightFinder).height, closeTo(collapsedRight, 0.5));
+
+      // Tap right card -> left card collapses automatically and right expands.
+      await tester.tap(rightFinder);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(leftFinder).height, closeTo(collapsedLeft, 0.5));
+      expect(tester.getRect(rightFinder).height, greaterThan(collapsedRight + 15));
+
+      // Hover left card -> pinned right card collapses automatically and left expands.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(leftFinder));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(leftFinder).height, greaterThan(collapsedLeft + 15));
+      expect(tester.getRect(rightFinder).height, closeTo(collapsedRight, 0.5));
+
+      // Leave left card -> both collapsed.
+      await mouse.moveTo(const Offset(756, 465));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(leftFinder).height, closeTo(collapsedLeft, 0.5));
+      expect(tester.getRect(rightFinder).height, closeTo(collapsedRight, 0.5));
       await tester.pumpWidget(const SizedBox());
     });
   });

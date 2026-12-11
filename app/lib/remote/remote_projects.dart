@@ -28,6 +28,8 @@ class RemoteProjectsPage extends StatefulWidget {
 }
 
 class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
+  final _expansion = ProjectCardExpansion();
+
   /// Running workers' times go on.
   Timer? _tick;
 
@@ -42,6 +44,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
   @override
   void dispose() {
     _tick?.cancel();
+    _expansion.dispose();
     super.dispose();
   }
 
@@ -95,6 +98,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     project: p,
                     density: ProjectDensity.full,
                     now: now,
+                    expansion: _expansion,
                   )),
                 for (final w in runningAdHoc)
                   gap(AdHocWorkerCard(
@@ -109,7 +113,13 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
               if (idle.isNotEmpty) ...[
                 _Section(l.projectsAll, count: idle.length),
                 for (final p in idle)
-                  gap(ProjectCard(key: ValueKey('p:${p.name}'), project: p, density: ProjectDensity.full, now: now)),
+                  gap(ProjectCard(
+                    key: ValueKey('p:${p.name}'),
+                    project: p,
+                    density: ProjectDensity.full,
+                    now: now,
+                    expansion: _expansion,
+                  )),
               ],
             ],
           );
