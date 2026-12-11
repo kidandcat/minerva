@@ -1,0 +1,263 @@
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/project_status_text.dart';
+import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/display/theme.dart';
+import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/workers/workers.dart';
+
+final _t0 = DateTime(2026, 12, 11, 12);
+
+ProjectInfo _project(String name, String status) => ProjectInfo(
+      name: name,
+      summary: status,
+      status: status,
+      modified: _t0.subtract(const Duration(minutes: 10)),
+    );
+
+Widget _cardHarness(Widget child, {double width = 260}) => MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(width: width, child: child),
+        ),
+      ),
+    );
+
+void main() {
+  group('ProjectStatusMarkup parser', () {
+    test('plain text and Unicode emojis have no markup and stay verbatim', () {
+      const plain = 'Esperando confirmación del cliente.';
+      expect(ProjectStatusMarkup.hasMarkup(plain), isFalse);
+      final segs = ProjectStatusMarkup.parse(plain);
+      expect(segs, hasLength(1));
+      expect((segs.single as StatusTextSegment).text, plain);
+      expect((segs.single as StatusTextSegment).color, isNull);
+
+      const emoji = '🚀 165 usuarios (+86 30d) · ✅ 1.0.25';
+      expect(ProjectStatusMarkup.hasMarkup(emoji), isFalse);
+      expect(ProjectStatusMarkup.plainText(emoji), emoji);
+    });
+
+    test('resolves all supported vector icon shortcodes with semantic defaults', () {
+      const input = ':users: :people: :sales: :euro: :up: :down: :live: :check: :warn: :star: :rocket:';
+      expect(ProjectStatusMarkup.hasMarkup(input), isTrue);
+      final icons = ProjectStatusMarkup.parse(input).whereType<StatusIconSegment>().toList();
+      expect(icons.map((i) => i.icon).toList(), [
+        Icons.people_outline,
+        Icons.people_outline,
+        Icons.payments_outlined,
+        Icons.payments_outlined,
+        Icons.trending_up,
+        Icons.trending_down,
+        Icons.check_circle_outline,
+        Icons.check_circle_outline,
+        Icons.warning_amber_rounded,
+        Icons.star_outline,
+        Icons.rocket_launch_outlined,
+      ]);
+      expect(icons[0].color, isNull); // :users: inherits base style color
+      expect(icons[4].color, DisplayColors.positive); // :up:
+      expect(icons[5].color, DisplayColors.negative); // :down:
+      expect(icons[6].color, DisplayColors.positive); // :live:
+      expect(icons[8].color, ProjectStatusMarkup.amber); // :warn:
+      expect(icons[10].color, DisplayColors.accent); // :rocket:
+    });
+
+    test('resolves inline theme colors and applies enclosing color to nested icons', () {
+      const input =
+          '[green]+86 30d[/green] · [red]-3[/red] · [amber]revisar[/amber] · [blue]info[/blue] · [accent]beta[/accent] · [muted]gratis[/muted] · [red]:live: caída[/red]';
+      final segs = ProjectStatusMarkup.parse(input);
+      final texts = segs.whereType<StatusTextSegment>().where((s) => s.color != null).toList();
+      expect(texts.map((t) => (t.text, t.color)).toList(), [
+        ('+86 30d', DisplayColors.positive),
+        ('-3', DisplayColors.negative),
+        ('revisar', ProjectStatusMarkup.amber),
+        ('info', ProjectStatusMarkup.blue),
+        ('beta', DisplayColors.accent),
+        ('gratis', DisplayColors.textMuted),
+        (' caída', DisplayColors.negative),
+      ]);
+      final nestedIcon = segs.whereType<StatusIconSegment>().single;
+      expect(nestedIcon.icon, Icons.check_circle_outline);
+      expect(nestedIcon.color, DisplayColors.negative);
+    });
+
+    test('handles daily routine rich status format cleanly', () {
+      const status = ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25';
+      expect(ProjectStatusMarkup.hasMarkup(status), isTrue);
+      expect(ProjectStatusMarkup.plainText(status), '165 (+86 30d · +11 24h) · 1 · 1.0.25');
+
+      final segs = ProjectStatusMarkup.parse(status);
+      final icons = segs.whereType<StatusIconSegment>().toList();
+      expect(icons.map((i) => i.name), ['users', 'sales', 'live']);
+      final green = segs.whereType<StatusTextSegment>().firstWhere((s) => s.color == DisplayColors.positive);
+      expect(green.text, '+86 30d');
+    });
+
+    test('unknown tags, unclosed tags, mismatched tags and timestamps remain literal text', () {
+      const tricky = '12:30:00 [unknown]ok[/unknown] [green]sin cerrar [amber]mal[/red] :desconocido:';
+      expect(ProjectStatusMarkup.hasMarkup(tricky), isFalse);
+      final segs = ProjectStatusMarkup.parse(tricky);
+      expect(segs, hasLength(1));
+      expect((segs.single as StatusTextSegment).text, tricky);
+    });
+  });
+
+  group('ProjectStatusText widget', () {
+    testWidgets('renders plain text as standard Text for 100% backwards compatibility', (tester) async {
+      await tester.pumpWidget(_cardHarness(const ProjectStatusText('Texto plano sin marcas', maxLines: 3)));
+      final textWidget = tester.widget<Text>(find.text('Texto plano sin marcas'));
+      expect(textWidget.data, 'Texto plano sin marcas');
+      expect(textWidget.maxLines, 3);
+      expect(find.byType(Icon), findsNothing);
+    });
+
+    testWidgets('renders inline icons, colors and Unicode emojis via Text.rich', (tester) async {
+      const status = '🚀 :users: 165 ([green]+86 30d[/green] · [muted]+11 24h[/muted]) · :sales: 1 · :live: 1.0.25';
+      await tester.pumpWidget(_cardHarness(const ProjectStatusText(status, maxLines: 3)));
+
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byIcon(Icons.payments_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+      expect(find.textContaining('🚀', findRichText: true), findsOneWidget);
+      expect(find.textContaining('+86 30d', findRichText: true), findsOneWidget);
+
+      final rich = tester.widget<Text>(find.byType(Text));
+      expect(rich.textSpan, isNotNull);
+      final spans = (rich.textSpan! as TextSpan).children!.whereType<TextSpan>().toList();
+      expect(spans.any((s) => s.text == '+86 30d' && s.style?.color == DisplayColors.positive), isTrue);
+      expect(spans.any((s) => s.text == '+11 24h' && s.style?.color == DisplayColors.textMuted), isTrue);
+    });
+  });
+
+  group('ProjectCard multi-line status & hover/tap expansion', () {
+    testWidgets('full density defaults to 3 lines and shows 2-3 line status without truncating', (tester) async {
+      const twoLine = '165 usuarios activos (+86 en 30d · +11 en 24h) · 1 venta real';
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: _project('arca', twoLine), density: ProjectDensity.full, now: _t0),
+        width: 280,
+      ));
+
+      final statusText = tester.widget<ProjectStatusText>(find.byType(ProjectStatusText));
+      expect(statusText.maxLines, 3);
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+      expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(_project('arca', twoLine), ProjectDensity.full, scaler) + 0.01));
+
+      // Does not overflow 3 lines -> tapping does not change height.
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(ProjectCard)).height, collapsedHeight);
+    });
+
+    testWidgets('overflowing status expands smoothly on mouse hover (macOS) and collapses on exit', (tester) async {
+      final longStatus = List.generate(10, (i) => 'bloque$i con métricas detalladas').join(' · ');
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: _project('arca', longStatus), density: ProjectDensity.full, now: _t0),
+        width: 240,
+      ));
+
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+
+      // Hover over the card -> expands smoothly to full status.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(find.byType(ProjectCard)));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, isNull);
+      final expandedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(expandedHeight, greaterThan(collapsedHeight + 20));
+
+      // Move mouse away -> collapses smoothly back.
+      await mouse.moveTo(const Offset(500, 500));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
+    });
+
+    testWidgets('overflowing status expands on tap, stays pinned across mouse exit, and collapses on second tap',
+        (tester) async {
+      const richLong =
+          ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · '
+          ':up: retención estable en iOS y Android con embudo de paywall monitorizado · '
+          '[amber]:warn: revisar conversión semanal y capturas de tienda antes de publicar[/amber]';
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: _project('arca', richLong), density: ProjectDensity.full, now: _t0),
+        width: 240,
+      ));
+
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+
+      // Tap to expand.
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, isNull);
+      final expandedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(expandedHeight, greaterThan(collapsedHeight + 20));
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+
+      // Second tap collapses cleanly back.
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
+    });
+
+    testWidgets('line density with overflowing status expands on tap to reveal full status below header',
+        (tester) async {
+      const longStatus =
+          ':users: 210 ([green]+40 30d[/green]) · :sales: 3 · :live: 1.4.1 · esperando revisión de tienda en producción';
+      final proj = _project('oshimeku', longStatus);
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: proj, density: ProjectDensity.line, now: _t0),
+        width: 240,
+      ));
+
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.line, scaler) + 0.01));
+
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      final expandedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(expandedHeight, greaterThan(collapsedHeight + 20));
+      expect(find.byType(ProjectStatusText), findsOneWidget);
+
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
+    });
+
+    testWidgets('rich status icons respect ProjectCard.extent at textScaleFactor 1.0 and 1.3', (tester) async {
+      const richStatus =
+          ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · :rocket: listo para publicar';
+      final proj = _project('arca', richStatus);
+
+      for (final scale in [1.0, 1.3]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        await tester.pumpWidget(_cardHarness(
+          ProjectCard(project: proj, density: ProjectDensity.full, now: _t0),
+          width: 240,
+        ));
+        final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+        final h = tester.getSize(find.byType(ProjectCard)).height;
+        expect(h, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler) + 0.01),
+            reason: 'rich status card exceeded extent at scale $scale');
+      }
+    });
+  });
+}

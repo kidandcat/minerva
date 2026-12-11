@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -302,10 +303,20 @@ void main() {
     expect(store.projectStatus('Casa'), 'Listo: azulejos elegidos.');
     expect(notifications, 1);
 
+    const rich = ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25';
+    final richRes = await workers.call('project_status', {'project': 'casa', 'status': rich});
+    expect(richRes.isError, isFalse);
+    expect(store.projectStatus('Casa'), rich);
+    expect(notifications, 2);
+
+    final spec = workers.tools.firstWhere((t) => t.name == 'project_status');
+    expect(spec.description, contains(':users:'));
+    expect(spec.description, contains('[green]'));
+
     final cleared = await workers.call('project_status', {'project': 'Casa', 'status': ''});
     expect(cleared.isError, isFalse);
     expect(store.projectStatus('Casa'), isNull);
-    expect(notifications, 2);
+    expect(notifications, 3);
   });
 
   test('the projects board has the most recently active first, each with its latest worker', () {
@@ -450,9 +461,12 @@ void main() {
           isTrue,
           reason: '${key.value} overlaps orb horizontally',
         );
-        final density = tester.widget<ProjectCard>(finder).density;
-        expect(rect.height, lessThanOrEqualTo(ProjectCard.extent(p, density, scaler) + 0.01),
-            reason: '${key.value} at $density taller than counted');
+        final card = tester.widget<ProjectCard>(finder);
+        expect(
+          rect.height,
+          lessThanOrEqualTo(ProjectCard.extent(p, card.density, scaler, statusMaxLines: card.statusMaxLines) + 0.01),
+          reason: '${key.value} at ${card.density} (${card.effectiveStatusMaxLines}L) taller than counted',
+        );
       }
       expect(visible.map(ProjectCard.keyFor), board.take(visible.length).map(ProjectCard.keyFor));
       return visible;
@@ -650,6 +664,50 @@ void main() {
       expect(find.byType(ProjectCard), findsNothing);
       expect(find.byType(AdHocWorkerCard), findsOneWidget);
       expect(tester.getRect(find.byType(AdHocWorkerCard)).bottom, lessThanOrEqualTo(OrbLayout.of(narrow).topRoom));
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('status gets 3 lines with few projects, 2 lines at 19 projects, and expands on hover in ProjectsPanel',
+        (tester) async {
+      manyProjects(4);
+      const longRich =
+          ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · '
+          'conversión de paywall estable en iOS y Android con seguimiento diario de retención y reseñas en tiendas · '
+          '[amber]:warn: revisar capturas localizadas antes del próximo lanzamiento[/amber]';
+      store.setProjectStatus('proyecto-00', longRich);
+      await panel(tester, const Size(1512, 930));
+
+      verifyProjectCards(tester, const Size(1512, 930));
+      const cardKey = ValueKey('proyecto-00');
+      final cardFinder = find.byKey(cardKey);
+      final targetCard = tester.widget<ProjectCard>(cardFinder);
+      expect(targetCard.density, ProjectDensity.full);
+      expect(targetCard.effectiveStatusMaxLines, 3);
+      final collapsedH = tester.getRect(cardFinder).height;
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(cardFinder));
+      await tester.pumpAndSettle();
+
+      expect(tester.getRect(cardFinder).height, greaterThan(collapsedH + 15));
+      expect(tester.takeException(), isNull);
+
+      await mouse.moveTo(const Offset(756, 465));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(cardFinder).height, closeTo(collapsedH, 0.5));
+      await tester.pumpWidget(const SizedBox());
+
+      // With 19 projects at 1512x930, layout steps smoothly to full/2-lines across both columns.
+      manyProjects(19);
+      await panel(tester, const Size(1512, 930));
+      final visible19 = verifyProjectCards(tester, const Size(1512, 930));
+      expect(visible19, hasLength(19));
+      final card19 = tester.widget<ProjectCard>(find.byKey(ProjectCard.keyFor(visible19.first)));
+      expect(card19.density, ProjectDensity.full);
+      expect(card19.effectiveStatusMaxLines, 2);
       await tester.pumpWidget(const SizedBox());
     });
   });

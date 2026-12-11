@@ -7,10 +7,12 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../workers/workers.dart';
 import 'main_view.dart';
+import 'project_status_text.dart';
 import 'workers_panel.dart';
 
 typedef ProjectsBoardLayout = ({
   ProjectDensity density,
+  int statusMaxLines,
   List<ProjectInfo> left,
   List<ProjectInfo> right,
   int overflow,
@@ -19,7 +21,8 @@ typedef ProjectsBoardLayout = ({
 /// The board floating around the idle orb:
 /// - up to two side columns of projects ([Workers.projectsBoard]), using the left column first
 ///   and spilling cleanly across left and right when needed;
-/// - each project shows a single-line persistent status, or integrated active worker info while a
+/// - each project shows a 2–3 line persistent status (stepping down with density when tight, and
+///   expanding smoothly on hover or tap when truncated), or integrated active worker info while a
 ///   worker runs in it;
 /// - a temporary strip above the orb ([AdHocWorkersStrip]) for running or recently finished
 ///   ad-hoc workers that do not belong to a project.
@@ -27,6 +30,14 @@ class ProjectsPanel extends StatefulWidget {
   const ProjectsPanel({super.key, required this.workers});
 
   final Workers workers;
+
+  static const _steps = <(ProjectDensity, int)>[
+    (ProjectDensity.full, 3),
+    (ProjectDensity.full, 2),
+    (ProjectDensity.snug, 2),
+    (ProjectDensity.snug, 1),
+    (ProjectDensity.line, 1),
+  ];
 
   /// Expands any project with multiple running workers into one card per running worker so each
   /// active worker shows its own elapsed time, model, title and progress.
@@ -48,9 +59,10 @@ class ProjectsPanel extends StatefulWidget {
       ];
 
   /// Distributes [projects] (expanding multi-worker projects into one card per running worker)
-  /// across one column (at [ProjectDensity.full] when all fit) or two columns (stepping from
-  /// [ProjectDensity.full] down to [ProjectDensity.line] until all fit, else capping at two
-  /// columns of [ProjectDensity.line] plus [overflow]).
+  /// across one column (at [ProjectDensity.full] with 3 status lines when all fit) or two columns
+  /// (stepping from [ProjectDensity.full] 3/2 lines through [ProjectDensity.snug] 2/1 lines down
+  /// to [ProjectDensity.line] until all fit, else capping at two columns of [ProjectDensity.line]
+  /// plus [overflow]).
   static ProjectsBoardLayout layout(
     List<ProjectInfo> projects,
     double height,
@@ -59,23 +71,25 @@ class ProjectsPanel extends StatefulWidget {
   }) {
     final cards = expand(projects);
     if (cards.isEmpty || height <= 0) {
-      return (density: ProjectDensity.full, left: const [], right: const [], overflow: 0);
+      return (density: ProjectDensity.full, statusMaxLines: 3, left: const [], right: const [], overflow: 0);
     }
 
-    double colHeight(List<ProjectInfo> items, ProjectDensity d) {
+    double colHeight(List<ProjectInfo> items, ProjectDensity d, int lines) {
       var h = 0.0;
       for (var i = 0; i < items.length; i++) {
         if (i > 0) h += d.gap;
-        h += ProjectCard.extent(items[i], ProjectCard.densityOf(items[i], d), scaler);
+        h += ProjectCard.extent(items[i], ProjectCard.densityOf(items[i], d), scaler, statusMaxLines: lines);
       }
       return h;
     }
 
-    int fittingCount(List<ProjectInfo> items, ProjectDensity d, double room) {
+    int fittingCount(List<ProjectInfo> items, ProjectDensity d, int lines, double room) {
       var used = 0.0;
       var n = 0;
       for (final p in items) {
-        final next = used + (n == 0 ? 0 : d.gap) + ProjectCard.extent(p, ProjectCard.densityOf(p, d), scaler);
+        final next = used +
+            (n == 0 ? 0 : d.gap) +
+            ProjectCard.extent(p, ProjectCard.densityOf(p, d), scaler, statusMaxLines: lines);
         if (next > room) break;
         used = next;
         n++;
@@ -83,19 +97,25 @@ class ProjectsPanel extends StatefulWidget {
       return n;
     }
 
-    if (colHeight(cards, ProjectDensity.full) <= height) {
-      return (density: ProjectDensity.full, left: cards, right: const [], overflow: 0);
+    if (colHeight(cards, ProjectDensity.full, 3) <= height) {
+      return (density: ProjectDensity.full, statusMaxLines: 3, left: cards, right: const [], overflow: 0);
     }
 
     if (twoColumns) {
-      for (final d in ProjectDensity.values) {
+      for (final (d, lines) in _steps) {
+        if (cards.length == 1) {
+          if (colHeight(cards, d, lines) <= height) {
+            return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
+          }
+          continue;
+        }
         int? bestK;
         var bestDiff = double.infinity;
         var bestLeftHeavier = false;
         for (var k = 1; k < cards.length; k++) {
-          final leftH = colHeight(cards.sublist(0, k), d);
+          final leftH = colHeight(cards.sublist(0, k), d, lines);
           if (leftH > height) break;
-          final rightH = colHeight(cards.sublist(k), d);
+          final rightH = colHeight(cards.sublist(k), d, lines);
           if (rightH > height) continue;
           final diff = (leftH - rightH).abs();
           final leftHeavier = leftH >= rightH;
@@ -108,42 +128,52 @@ class ProjectsPanel extends StatefulWidget {
         if (bestK != null) {
           return (
             density: d,
+            statusMaxLines: lines,
             left: cards.sublist(0, bestK),
             right: cards.sublist(bestK),
             overflow: 0,
           );
         }
       }
+    } else {
+      for (final (d, lines) in _steps) {
+        if (colHeight(cards, d, lines) <= height) {
+          return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
+        }
+      }
     }
 
     const d = ProjectDensity.line;
+    const lines = 1;
     if (!twoColumns) {
-      final fitAll = fittingCount(cards, d, height);
+      final fitAll = fittingCount(cards, d, lines, height);
       if (fitAll >= cards.length) {
-        return (density: d, left: cards, right: const [], overflow: 0);
+        return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
       }
-      final count = math.max(1, fittingCount(cards, d, height - d.gap - ProjectCard.moreExtent(scaler)));
+      final count = math.max(1, fittingCount(cards, d, lines, height - d.gap - ProjectCard.moreExtent(scaler)));
       return (
         density: d,
+        statusMaxLines: lines,
         left: cards.sublist(0, count),
         right: const [],
         overflow: cards.length - count,
       );
     }
 
-    final leftCount = math.max(1, fittingCount(cards, d, height));
+    final leftCount = math.max(1, fittingCount(cards, d, lines, height));
     final rem = cards.sublist(leftCount);
     if (rem.isEmpty) {
-      return (density: d, left: cards.sublist(0, leftCount), right: const [], overflow: 0);
+      return (density: d, statusMaxLines: lines, left: cards.sublist(0, leftCount), right: const [], overflow: 0);
     }
-    final rightFitAll = fittingCount(rem, d, height);
+    final rightFitAll = fittingCount(rem, d, lines, height);
     if (rightFitAll >= rem.length) {
-      return (density: d, left: cards.sublist(0, leftCount), right: rem, overflow: 0);
+      return (density: d, statusMaxLines: lines, left: cards.sublist(0, leftCount), right: rem, overflow: 0);
     }
     final rightRoom = height - d.gap - ProjectCard.moreExtent(scaler);
-    final rightCount = fittingCount(rem, d, rightRoom);
+    final rightCount = fittingCount(rem, d, lines, rightRoom);
     return (
       density: d,
+      statusMaxLines: lines,
       left: cards.sublist(0, leftCount),
       right: rem.sublist(0, rightCount),
       overflow: cards.length - leftCount - rightCount,
@@ -156,11 +186,11 @@ class ProjectsPanel extends StatefulWidget {
 
 /// How much a project card says, from the most to the least.
 enum ProjectDensity {
-  /// Idle: name, status icon/time, and 1-line status (~56 px).
+  /// Idle: name, status icon/time, and up to 2–3 lines of status.
   /// Active: name, spinner + elapsed, worker title, 2-line progress note, model (+extra) (~113 px).
   full(8, 8),
 
-  /// Idle: tighter padding with 1-line status (~50 px).
+  /// Idle: tighter padding with up to 1–2 lines of status.
   /// Active: name, spinner + elapsed, 1-line title + model, 1-line progress note (~68 px).
   snug(6, 6),
 
@@ -258,7 +288,8 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   Widget _column(
     BuildContext context,
     List<ProjectInfo> items,
-    ProjectDensity density, {
+    ProjectDensity density,
+    int statusMaxLines, {
     required EdgeInsets padding,
     required DateTime now,
     int overflow = 0,
@@ -269,7 +300,8 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
       padding: padding,
       child: ClipRect(
         child: SingleChildScrollView(
-          // Never scrolled: only so a card taller than counted is cut off, not overflowing.
+          // Never scrolled by drag: only so an expanded card at the bottom can shift into view
+          // via Scrollable.ensureVisible and a taller card is clipped instead of overflowing.
           physics: const NeverScrollableScrollPhysics(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -280,6 +312,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   key: ProjectCard.keyFor(p),
                   project: p,
                   density: ProjectCard.densityOf(p, density),
+                  statusMaxLines: statusMaxLines,
                   now: now,
                 ),
               ],
@@ -315,7 +348,13 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
         final scaler = MediaQuery.textScalerOf(context);
         final split = orb.showSides && _projects.isNotEmpty
             ? ProjectsPanel.layout(_projects, math.max(0.0, box.maxHeight - 26), scaler)
-            : (density: ProjectDensity.full, left: const <ProjectInfo>[], right: const <ProjectInfo>[], overflow: 0);
+            : (
+                density: ProjectDensity.full,
+                statusMaxLines: 3,
+                left: const <ProjectInfo>[],
+                right: const <ProjectInfo>[],
+                overflow: 0,
+              );
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -329,6 +368,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   context,
                   split.left,
                   split.density,
+                  split.statusMaxLines,
                   padding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
                   now: now,
                 ),
@@ -343,6 +383,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   context,
                   split.right,
                   split.density,
+                  split.statusMaxLines,
                   padding: const EdgeInsets.fromLTRB(10, 14, 14, 12),
                   now: now,
                   overflow: split.overflow,
@@ -363,18 +404,41 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   }
 }
 
-/// A project's card in [ProjectsPanel], at a [ProjectDensity].
-class ProjectCard extends StatelessWidget {
-  const ProjectCard({super.key, required this.project, required this.density, required this.now});
+/// A project's card in [ProjectsPanel] or [RemoteProjectsPage], at a [ProjectDensity].
+///
+/// Idle cards show up to [effectiveStatusMaxLines] lines of [ProjectInfo.status] (3 by default in
+/// [ProjectDensity.full], 2 in [ProjectDensity.snug], 1 inline in [ProjectDensity.line]). When the
+/// status still overflows, hovering (macOS) or tapping smoothly expands the card to show the full
+/// status without breaking surrounding layout or scroll.
+class ProjectCard extends StatefulWidget {
+  const ProjectCard({
+    super.key,
+    required this.project,
+    required this.density,
+    required this.now,
+    this.statusMaxLines,
+  });
 
   final ProjectInfo project;
   final ProjectDensity density;
   final DateTime now;
 
+  /// Maximum collapsed status lines for idle cards; defaults to [defaultStatusMaxLines].
+  final int? statusMaxLines;
+
   // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
   static const _nameSize = 14.0, _nameHeight = 1.25;
   static const _smallSize = 12.0, _smallHeight = 1.3, _noteHeight = 1.35;
   static const _icon = 14.0, _detailIcon = 12.0;
+
+  /// Default collapsed line budget for an idle project's status at [density].
+  static int defaultStatusMaxLines(ProjectDensity density) => switch (density) {
+        ProjectDensity.full => 3,
+        ProjectDensity.snug => 2,
+        ProjectDensity.line => 1,
+      };
+
+  int get effectiveStatusMaxLines => statusMaxLines ?? defaultStatusMaxLines(density);
 
   /// The density [p]'s card shows at in a panel at [density]: a running worker's card never goes
   /// below [ProjectDensity.snug], so active worker progress stays readable.
@@ -398,11 +462,13 @@ class ProjectCard extends StatelessWidget {
 
   static bool _hasActiveMeta(WorkerInfo active) => active.model?.isNotEmpty ?? false;
 
-  /// The most [p]'s card can take up at [density].
-  static double extent(ProjectInfo p, ProjectDensity density, TextScaler scaler) {
+  /// The most [p]'s collapsed card can take up at [density] (with up to [statusMaxLines] status lines).
+  static double extent(ProjectInfo p, ProjectDensity density, TextScaler scaler, {int? statusMaxLines}) {
     final name = (scaler.scale(_nameSize) * _nameHeight).ceilToDouble();
     final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
     final notes = (scaler.scale(_smallSize) * _noteHeight * 2).ceilToDouble();
+    final lines = statusMaxLines ?? defaultStatusMaxLines(density);
+    final statusBlock = small * lines;
     final box = 2 + 2 * density.padding;
     final row1 = math.max(name, math.max(_icon, small));
     final active = _activeWorker(p);
@@ -421,22 +487,135 @@ class ProjectCard extends StatelessWidget {
     }
     return box +
         switch (density) {
-          ProjectDensity.full => row1 + (p.status.isNotEmpty ? 4 + small : 0),
-          ProjectDensity.snug => row1 + (p.status.isNotEmpty ? 2 + small : 0),
+          ProjectDensity.full => row1 + (p.status.isNotEmpty ? 4 + statusBlock : 0),
+          ProjectDensity.snug => row1 + (p.status.isNotEmpty ? 2 + statusBlock : 0),
           ProjectDensity.line => row1,
         };
   }
 
+  /// "ahora mismo", "hace 5 min", "hace 2 h", "ayer", "hace 3 días".
+  static String ago(AppLocalizations l, DateTime at, DateTime now) {
+    final d = now.difference(at);
+    if (d.inMinutes < 1) return l.timeJustNow;
+    if (d.inHours < 1) return l.timeMinutesAgo(d.inMinutes);
+    if (d.inDays < 1) return l.timeHoursAgo(d.inHours);
+    return l.timeDaysAgo(d.inDays);
+  }
+
+  @override
+  State<ProjectCard> createState() => _ProjectCardState();
+}
+
+class _ProjectCardState extends State<ProjectCard> {
+  static const _expandDuration = Duration(milliseconds: 180);
+
+  bool _hovered = false;
+  bool _pinned = false;
+  bool _hoverSuppressed = false;
+
+  bool get _wantsExpanded => _pinned || (_hovered && !_hoverSuppressed);
+
+  void _onEnter(PointerEvent _) {
+    if (!_hovered) setState(() => _hovered = true);
+  }
+
+  void _onExit(PointerEvent _) {
+    if (_hovered || _hoverSuppressed) {
+      setState(() {
+        _hovered = false;
+        _hoverSuppressed = false;
+      });
+    }
+  }
+
+  void _onTap() {
+    setState(() {
+      if (_pinned) {
+        _pinned = false;
+        _hoverSuppressed = true;
+      } else {
+        _pinned = true;
+        _hoverSuppressed = false;
+      }
+    });
+  }
+
+  void _ensureVisible() {
+    if (!mounted) return;
+    if (Scrollable.maybeOf(context) != null) {
+      Scrollable.ensureVisible(
+        context,
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    }
+  }
+
+  bool _lineStatusOverflows({
+    required ProjectInfo p,
+    required double contentWidth,
+    required bool hasStatusIcon,
+    required String whenText,
+    required TextStyle resolvedName,
+    required TextStyle resolvedSmall,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+  }) {
+    if (p.status.isEmpty || !contentWidth.isFinite || contentWidth <= 0) return false;
+    final whenPainter = TextPainter(
+      text: TextSpan(text: whenText, style: resolvedSmall),
+      maxLines: 1,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    )..layout();
+    final whenW = whenPainter.width.ceilToDouble();
+    whenPainter.dispose();
+
+    // folder (14) + gap (8) + gap before status/time (8) + optional status icon (14 + 5) + time.
+    final fixed = ProjectCard._icon + 8 + 8 + (hasStatusIcon ? ProjectCard._icon + 5 : 0) + whenW;
+    final titleWidth = math.max(0.0, contentWidth - fixed);
+    if (titleWidth <= 0) return true;
+
+    final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
+    final built = ProjectStatusMarkup.buildSpans(p.status, inlineStatusStyle, textScaler: textScaler);
+    final painter = TextPainter(
+      text: TextSpan(
+        style: resolvedName,
+        children: [
+          TextSpan(text: p.name),
+          const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
+          TextSpan(style: inlineStatusStyle, children: built.spans),
+        ],
+      ),
+      maxLines: 1,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    );
+    if (built.placeholders.isNotEmpty) {
+      painter.setPlaceholderDimensions(built.placeholders);
+    }
+    painter.layout(maxWidth: titleWidth);
+    final exceeded = painter.didExceedMaxLines;
+    painter.dispose();
+    return exceeded;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final p = project;
+    final p = widget.project;
+    final density = widget.density;
+    final now = widget.now;
     final w = p.worker;
-    final active = _activeWorker(p);
+    final active = ProjectCard._activeWorker(p);
     final l = AppLocalizations.of(context);
     final t = Theme.of(context).textTheme;
-    final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
-    final note = small?.copyWith(height: _noteHeight);
-    final nameStyle = t.labelLarge?.copyWith(color: Colors.white, fontSize: _nameSize, height: _nameHeight);
+    final defaultText = DefaultTextStyle.of(context).style;
+    final small = t.bodySmall?.copyWith(fontSize: ProjectCard._smallSize, height: ProjectCard._smallHeight);
+    final note = small?.copyWith(height: ProjectCard._noteHeight);
+    final nameStyle =
+        t.labelLarge?.copyWith(color: Colors.white, fontSize: ProjectCard._nameSize, height: ProjectCard._nameHeight);
+    final hPad = density == ProjectDensity.full ? 12.0 : 10.0;
 
     final (statusColor, whenText, statusWidget) = () {
       if (active != null) {
@@ -449,55 +628,40 @@ class ProjectCard extends StatelessWidget {
       if (w != null) {
         final (_, c) = workerStatusLook(l, w.status);
         final timeColor = w.status == 'failed' ? c : Colors.white38;
-        return (timeColor, ago(l, w.finished ?? w.started, now), WorkerStatusIcon(status: w.status, color: c));
+        return (timeColor, ProjectCard.ago(l, w.finished ?? w.started, now), WorkerStatusIcon(status: w.status, color: c));
       }
-      return (Colors.white38, ago(l, p.modified, now), null);
+      return (Colors.white38, ProjectCard.ago(l, p.modified, now), null);
     }();
 
     final folder = Icon(
       Icons.folder_outlined,
-      size: _icon,
+      size: ProjectCard._icon,
       color: (active != null ? kPresenceWorkerAccent : kAccent).withValues(alpha: 0.85),
     );
 
-    final Widget titleWidget = density == ProjectDensity.line && active == null
-        ? Text.rich(
-            TextSpan(children: [
-              TextSpan(text: p.name),
-              if (p.status.isNotEmpty) ...[
-                const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
-                TextSpan(text: p.status, style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.normal)),
-              ],
-            ]),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: nameStyle,
-          )
-        : Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle);
+    Widget buildHeader(Widget titleWidget) => Row(
+          children: [
+            folder,
+            const SizedBox(width: 8),
+            Expanded(child: titleWidget),
+            const SizedBox(width: 8),
+            if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
+            Text(whenText, maxLines: 1, style: small?.copyWith(color: statusColor)),
+          ],
+        );
 
-    final header = Row(
-      children: [
-        folder,
-        const SizedBox(width: 8),
-        Expanded(child: titleWidget),
-        const SizedBox(width: 8),
-        if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
-        Text(whenText, maxLines: 1, style: small?.copyWith(color: statusColor)),
-      ],
-    );
-
-    final List<Widget> children;
     if (active != null) {
+      final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
       final latest = active.question != null ? l.workerAsks(active.question!) : active.latest ?? l.workerStarting;
       final meta = active.model ?? '';
-      children = switch (density) {
+      final children = switch (density) {
         ProjectDensity.full => [
             header,
             const SizedBox(height: 4),
             if (active.computer)
               Row(
                 children: [
-                  const Icon(Icons.desktop_mac_outlined, size: _detailIcon, color: kPresenceWorkerAccent),
+                  const Icon(Icons.desktop_mac_outlined, size: ProjectCard._detailIcon, color: kPresenceWorkerAccent),
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
@@ -531,7 +695,7 @@ class ProjectCard extends StatelessWidget {
               const SizedBox(height: 5),
               Row(
                 children: [
-                  const Icon(Icons.memory, size: _detailIcon, color: Colors.white38),
+                  const Icon(Icons.memory, size: ProjectCard._detailIcon, color: Colors.white38),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
@@ -570,44 +734,150 @@ class ProjectCard extends StatelessWidget {
             ),
           ],
       };
-    } else {
-      children = switch (density) {
-        ProjectDensity.full => [
-            header,
-            if (p.status.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(p.status, maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white70)),
-            ],
-          ],
-        ProjectDensity.snug => [
-            header,
-            if (p.status.isNotEmpty) ...[
-              const SizedBox(height: 2),
-              Text(p.status, maxLines: 1, overflow: TextOverflow.ellipsis, style: small?.copyWith(color: Colors.white60)),
-            ],
-          ],
-        ProjectDensity.line => [header],
-      };
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+        decoration: sideCardDecoration(active: true),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: children,
+        ),
+      );
     }
 
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(horizontal: density == ProjectDensity.full ? 12 : 10, vertical: density.padding),
-      decoration: sideCardDecoration(active: active != null),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: children,
-      ),
+    // Idle project card: rich status with 2-3 adaptive lines and smooth expand on hover/tap.
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final collapsedLines = widget.effectiveStatusMaxLines;
+    final statusStyle = small?.copyWith(
+      color: density == ProjectDensity.snug ? Colors.white60 : Colors.white70,
     );
-  }
+    final resolvedStatus = defaultText.merge(statusStyle);
+    final resolvedName = defaultText.merge(nameStyle);
+    final resolvedSmall = defaultText.merge(small);
 
-  /// "ahora mismo", "hace 5 min", "hace 2 h", "ayer", "hace 3 días".
-  static String ago(AppLocalizations l, DateTime at, DateTime now) {
-    final d = now.difference(at);
-    if (d.inMinutes < 1) return l.timeJustNow;
-    if (d.inHours < 1) return l.timeMinutesAgo(d.inMinutes);
-    if (d.inDays < 1) return l.timeHoursAgo(d.inHours);
-    return l.timeDaysAgo(d.inDays);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
+        final canExpand = p.status.isNotEmpty &&
+            (density == ProjectDensity.line
+                ? _lineStatusOverflows(
+                    p: p,
+                    contentWidth: contentWidth,
+                    hasStatusIcon: statusWidget != null,
+                    whenText: whenText,
+                    resolvedName: resolvedName,
+                    resolvedSmall: resolvedSmall,
+                    textDirection: textDirection,
+                    textScaler: textScaler,
+                  )
+                : ProjectStatusMarkup.exceedsMaxLines(
+                    p.status,
+                    style: resolvedStatus,
+                    maxLines: collapsedLines,
+                    maxWidth: contentWidth,
+                    textDirection: textDirection,
+                    textScaler: textScaler,
+                  ));
+        final expanded = canExpand && _wantsExpanded;
+
+        final Widget titleWidget;
+        if (density == ProjectDensity.line && !expanded) {
+          final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
+          final built = ProjectStatusMarkup.hasMarkup(p.status)
+              ? ProjectStatusMarkup.buildSpans(p.status, inlineStatusStyle, textScaler: textScaler).spans
+              : <InlineSpan>[TextSpan(text: p.status)];
+          titleWidget = Text.rich(
+            TextSpan(children: [
+              TextSpan(text: p.name),
+              if (p.status.isNotEmpty) ...[
+                const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
+                TextSpan(
+                  style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.normal),
+                  children: built,
+                ),
+              ],
+            ]),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: nameStyle,
+          );
+        } else {
+          titleWidget = Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle);
+        }
+
+        final header = buildHeader(titleWidget);
+        final List<Widget> children;
+        if (density == ProjectDensity.line) {
+          children = [
+            header,
+            if (p.status.isNotEmpty)
+              AnimatedSize(
+                duration: _expandDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topLeft,
+                onEnd: () {
+                  if (expanded) _ensureVisible();
+                },
+                child: expanded
+                    ? SizedBox(
+                        width: double.infinity,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: ProjectStatusText(p.status, style: statusStyle),
+                        ),
+                      )
+                    : const SizedBox(width: double.infinity, height: 0),
+              ),
+          ];
+        } else {
+          children = [
+            header,
+            if (p.status.isNotEmpty) ...[
+              SizedBox(height: density == ProjectDensity.full ? 4 : 2),
+              AnimatedSize(
+                duration: _expandDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topLeft,
+                onEnd: () {
+                  if (expanded) _ensureVisible();
+                },
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ProjectStatusText(
+                    p.status,
+                    style: statusStyle,
+                    maxLines: expanded ? null : collapsedLines,
+                  ),
+                ),
+              ),
+            ],
+          ];
+        }
+
+        return MouseRegion(
+          cursor: canExpand ? SystemMouseCursors.click : MouseCursor.defer,
+          onEnter: canExpand ? _onEnter : null,
+          onExit: _hovered || _hoverSuppressed ? _onExit : null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: canExpand ? _onTap : null,
+            child: AnimatedContainer(
+              duration: _expandDuration,
+              curve: Curves.easeOutCubic,
+              width: double.infinity,
+              padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+              decoration: sideCardDecoration(active: false, highlighted: expanded),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: children,
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

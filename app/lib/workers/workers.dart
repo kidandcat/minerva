@@ -491,12 +491,18 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     ),
     McpTool(
       'project_status',
-      'Set or clear the one-line status shown on a project card on the board (auto-updated when a project worker finishes).',
+      'Set or clear the status shown on a project card on the board (auto-updated when a project worker finishes). '
+      'Supports Unicode emojis, inline icons (:users:, :people:, :sales:, :euro:, :up:, :down:, :live:, :check:, '
+      ':warn:, :star:, :rocket:) and inline theme colors ([green]..[/green], [red]..[/red], [amber]..[/amber], '
+      '[blue]..[/blue], [accent]..[/accent], [muted]..[/muted]).',
       {
         'type': 'object',
         'properties': {
           'project': {'type': 'string', 'description': 'Project name.'},
-          'status': {'type': 'string', 'description': 'One concise sentence, or empty to reset.'},
+          'status': {
+            'type': 'string',
+            'description': 'Concise status (may include emojis, :icon: shortcodes and [color]...[/color] tags), or empty to reset.',
+          },
         },
         'required': ['project', 'status'],
       },
@@ -573,7 +579,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
           return ToolResult.error('error: no project "$project". Projects: ${list.map((p) => p.name).join(', ')}');
         }
         final raw = (args['status'] as String? ?? '').trim();
-        final line = raw.isEmpty ? null : summarizeStatus(result: raw);
+        final line = raw.isEmpty ? null : summarizeStatus(result: raw, maxChars: 240);
         if (line == null || line.isEmpty) {
           store.setProjectStatus(canonical, null);
           notifyListeners();
@@ -1414,7 +1420,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       t = t.replaceFirst(RegExp(r'^>\s*'), '');
       t = t.replaceFirst(RegExp(r'^[-*•]\s+'), '');
       t = t.replaceFirst(RegExp(r'^\d+[.)]\s+'), '');
-      t = t.replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m[1]!);
+      t = t.replaceAllMapped(RegExp(r'\[([^\]/][^\]]*)\]\([^)]+\)'), (m) => m[1]!);
       t = t.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '');
       return t.replaceAll(RegExp(r'\s+'), ' ').trim();
     }

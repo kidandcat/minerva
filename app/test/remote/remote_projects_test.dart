@@ -208,4 +208,68 @@ void main() {
     expect(find.byType(ProjectCard), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('phone project cards render rich status up to 3 lines and expand on tap without breaking scroll',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    const longRich =
+        '🚀 :users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · '
+        'paywall monitorizado en iOS y Android con métricas diarias de conversión y retención · '
+        '[amber]:warn: revisar capturas nuevas de App Store antes del lanzamiento de la siguiente versión[/amber]';
+
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({
+        't': 'projects',
+        'projects': [
+          {'name': 'arca', 'status': longRich, 'modified': _t0.millisecondsSinceEpoch},
+          for (var i = 0; i < 8; i++)
+            {
+              'name': 'proj-$i',
+              'status': 'Estado normal del proyecto $i',
+              'modified': _t0.subtract(Duration(hours: i + 1)).millisecondsSinceEpoch,
+            },
+        ],
+        'workers': <Object>[],
+      });
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final arcaFinder = find.byKey(const ValueKey('p:arca'));
+    expect(arcaFinder, findsOneWidget);
+    expect(find.byIcon(Icons.people_outline), findsOneWidget);
+    expect(find.byIcon(Icons.payments_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+
+    final collapsedHeight = tester.getSize(arcaFinder).height;
+
+    // Tap expands smoothly.
+    await tester.tap(arcaFinder);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(arcaFinder).height, greaterThan(collapsedHeight + 20));
+    expect(tester.takeException(), isNull);
+
+    // ListView still scrolls cleanly while expanded.
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('p:proj-7')), findsOneWidget);
+
+    // Scroll back up and collapse on second tap.
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    await tester.tap(arcaFinder);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(arcaFinder).height, closeTo(collapsedHeight, 0.5));
+    await tester.pumpWidget(const SizedBox());
+  });
 }

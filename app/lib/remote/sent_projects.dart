@@ -104,7 +104,7 @@ class SentProjects extends ChangeNotifier {
   static Map<String, Object?> projectToJson(ProjectInfo p) => {
         'name': p.name,
         'summary': _cut(p.summary, 200),
-        'status': _cut(p.status, 300),
+        'status': _cut(p.status, 500),
         if (p.statusUpdated != null) 'status_at': p.statusUpdated!.millisecondsSinceEpoch,
         'modified': p.modified.millisecondsSinceEpoch,
         // Its latest worker when none runs (the running ones are in `running`).

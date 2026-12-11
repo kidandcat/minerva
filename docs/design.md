@@ -1624,11 +1624,19 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
     `ProjectsPanel.layout` distributes them cleanly across both left and right columns (balancing
     heights and stepping `full` → `snug` → `line` until all fit, leaving out only the least recent
     past two `line` columns with a `"+N más"` line counted in the height).
-  - **One-line project status & integrated active worker info** (`ProjectCard`):
-    - Idle project: name, optional status icon + relative time, and a single concise line of status
+  - **Multi-line rich project status & integrated active worker info** (`ProjectCard`, `ProjectStatusText`):
+    - Idle project: name, optional status icon + relative time, and up to 2–3 lines of status
       (`project_status`, else distilled from the latest finished worker's result/progress, else the
-      README's first line). In `full` (~56 px, 8 apart) and `snug` (~50 px, 6 apart) the status
-      sits on its own line; in `line` (~30 px, 4 apart) it follows `name · status` on the same row.
+      README's first line). `ProjectsPanel.layout` steps cleanly from `full` (3 lines, then 2 lines)
+      → `snug` (2 lines, then 1 line) → `line` (single inline `name · status` row) as needed; mobile
+      `RemoteProjectsPage` shows 3 lines in `full`. When a status still overflows, hovering (macOS)
+      or tapping/clicking smoothly expands the card in place (`AnimatedSize` + `Scrollable.ensureVisible`)
+      to reveal the full status without breaking surrounding layout or scroll.
+    - Rich inline status markup (`ProjectStatusMarkup` in `app/lib/app/project_status_text.dart`):
+      supports native Unicode emojis, Material vector icon shortcodes (`:users:`, `:people:`,
+      `:sales:`, `:euro:`, `:up:`, `:down:`, `:live:`, `:check:`, `:warn:`, `:star:`, `:rocket:`),
+      and inline Minerva theme color tags (`[green]`, `[red]`, `[amber]`, `[blue]`, `[accent]`,
+      `[muted]`), remaining 100 % backwards-compatible with plain text.
     - Active project: each running worker gets its own individual card with an amber border
       (`ProjectsPanel.expand` on both desktop and phone, so multiple concurrent workers in the same
       project are never collapsed into `+N más`) showing its own spinner + elapsed time, worker title

@@ -9,11 +9,15 @@ import '../workers/workers.dart';
 /// How wide a column of cards at the side of the orb is.
 double sidePanelWidth(BuildContext context) => (MediaQuery.sizeOf(context).width * 0.3).clamp(220.0, 340.0);
 
-/// A side or top card's box: dark, rounded, its border lit while [active].
-BoxDecoration sideCardDecoration({bool active = false}) => BoxDecoration(
+/// A side or top card's box: dark, rounded, its border lit while [active] or [highlighted].
+BoxDecoration sideCardDecoration({bool active = false, bool highlighted = false}) => BoxDecoration(
       color: const Color(0xFF141019),
       borderRadius: BorderRadius.circular(10),
-      border: Border.all(color: active ? kPresenceWorkerAccent.withValues(alpha: 0.35) : Colors.white10),
+      border: Border.all(
+        color: active
+            ? kPresenceWorkerAccent.withValues(alpha: 0.35)
+            : (highlighted ? Colors.white24 : Colors.white10),
+      ),
     );
 
 /// A worker's status as the cards show it: its name and color.
