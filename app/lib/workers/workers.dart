@@ -1631,17 +1631,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         runningWorkers: running,
       ));
     }
-    out.sort((a, b) {
-      if (a.running != b.running) return a.running ? -1 : 1;
-      if (a.running && b.running) {
-        final aw = a.worker, bw = b.worker;
-        if (aw != null && bw != null) {
-          final byId = bw.id.compareTo(aw.id);
-          if (byId != 0) return byId;
-        }
-      }
-      return b.active.compareTo(a.active);
-    });
+    out.sort(ProjectInfo.compareForBoard);
     return out.take(limit).toList();
   }
 
@@ -1807,18 +1797,45 @@ class ProjectInfo {
 
   bool get running => runningWorkers.isNotEmpty || (worker?.running ?? false);
 
-  /// When it last saw activity: its worker running now, else the latest of the worker's end,
-  /// [statusUpdated], and the folder's change.
-  DateTime get active {
-    if (running) return DateTime.now();
-    var best = modified;
+  /// Timestamp used to order idle projects: the latest worker's finish/start time (matching the
+  /// card's status tick), falling back to [statusUpdated] only when the project has never had a
+  /// worker (null when it has neither).
+  DateTime? get idleSortTime {
     final w = worker;
-    if (w != null) {
-      final at = w.finished ?? w.started;
-      if (at.isAfter(best)) best = at;
+    if (w != null) return w.finished ?? w.started;
+    return statusUpdated;
+  }
+
+  /// When it last saw activity: now if a worker runs, else [idleSortTime], else [modified].
+  DateTime get active => running ? DateTime.now() : (idleSortTime ?? modified);
+
+  /// Orders two projects for the board: running projects first (newest running worker id first),
+  /// then idle projects by [compareIdle].
+  static int compareForBoard(ProjectInfo a, ProjectInfo b) {
+    if (a.running != b.running) return a.running ? -1 : 1;
+    if (a.running && b.running) {
+      final aw = a.worker, bw = b.worker;
+      if (aw != null && bw != null) {
+        final byId = bw.id.compareTo(aw.id);
+        if (byId != 0) return byId;
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
     }
-    if (statusUpdated != null && statusUpdated!.isAfter(best)) best = statusUpdated!;
-    return best;
+    return compareIdle(a, b);
+  }
+
+  /// Orders two idle projects by latest worker time descending, falling back to [statusUpdated]
+  /// when a project never had a worker, then projects with neither, tie-broken alphabetically.
+  static int compareIdle(ProjectInfo a, ProjectInfo b) {
+    final at = a.idleSortTime;
+    final bt = b.idleSortTime;
+    if (at != null && bt != null) {
+      final byTime = bt.compareTo(at);
+      if (byTime != 0) return byTime;
+    } else if (at != null || bt != null) {
+      return at != null ? -1 : 1;
+    }
+    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
   }
 }
 

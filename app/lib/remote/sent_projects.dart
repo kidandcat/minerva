@@ -53,9 +53,9 @@ class SentProjects extends ChangeNotifier {
   /// Ad-hoc workers that finished recently.
   List<WorkerInfo> get finishedAdHoc => [for (final w in adHoc) if (!w.running) w];
 
-  /// The other projects, most recently active first.
+  /// The other projects, ordered by latest worker time, falling back to status update then name.
   List<ProjectInfo> get idleProjects => [for (final p in projects) if (!p.running) p]
-    ..sort((a, b) => b.active.compareTo(a.active));
+    ..sort(ProjectInfo.compareIdle);
 
   /// How many workers run now.
   int get runningCount =>

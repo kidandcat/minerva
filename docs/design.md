@@ -1619,7 +1619,9 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   the orb (`OrbLayout` in `main_view.dart`, keeping the visible `0.6 * shortestSide` orb clear) and
   never scrolls:
   - **Projects in up to two columns** (`Workers.projectsBoard`, up to 60: running projects first,
-    then the most recently active by worker end, `project_status` update, or folder change): when
+    then idle projects by latest worker time matching the card's status tick, falling back to
+    `project_status.updated` when a project never had a worker, then alphabetically — shared with
+    the phone's `SentProjects.idleProjects` via `ProjectInfo.compareIdle`): when
     all fit in one column at `ProjectDensity.full`, only the left column is used; when more exist,
     `ProjectsPanel.layout` distributes them cleanly across both left and right columns (balancing
     heights and stepping `full` → `snug` → `line` until all fit, leaving out only the least recent

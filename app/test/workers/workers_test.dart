@@ -433,6 +433,48 @@ void main() {
     expect(sent.runningCount, 2);
   });
 
+  test('idle projects order by latest worker time (not status_updated), then status_updated fallback, then alphabetically',
+      () {
+    final dir = '${tmp.path}/projects';
+    for (final name in ['tokunen', 'menta', 'arca', 'nuevo', 'viejo-sin-worker', 'zeta', 'Alfa', 'beta']) {
+      write('$dir/$name/README.md', 'Proyecto $name.\n');
+    }
+    // Touch zeta most recently to verify folder mtime does not override worker/status/alphabetical order.
+    touch('$dir/zeta/README.md', DateTime.now());
+    touch('$dir/zeta', DateTime.now());
+    touch('$dir/Alfa/README.md', DateTime.now().subtract(const Duration(days: 30)));
+    touch('$dir/Alfa', DateTime.now().subtract(const Duration(days: 30)));
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    // Workers with different finish times; tokunen & arca get fresh daily-metric status updates that must NOT bump them.
+    add('Trabajo menta', 'done',
+        ago: const Duration(hours: 3), finishedAgo: const Duration(hours: 2), cwd: '$dir/menta');
+    add('Trabajo arca', 'done',
+        ago: const Duration(hours: 4), finishedAgo: const Duration(hours: 3), cwd: '$dir/arca');
+    add('Trabajo tokunen', 'done',
+        ago: const Duration(days: 6, hours: 1), finishedAgo: const Duration(days: 6), cwd: '$dir/tokunen');
+    store.setProjectStatus('menta', 'Estable.', updated: nowMs - const Duration(hours: 2).inMilliseconds);
+    store.setProjectStatus('arca', ':users: 200', updated: nowMs - const Duration(seconds: 30).inMilliseconds);
+    store.setProjectStatus('tokunen', ':users: 50', updated: nowMs - const Duration(minutes: 1).inMilliseconds);
+
+    // Projects with no worker ever -> fallback to project_status.updated.
+    store.setProjectStatus('nuevo', 'Recién creado.', updated: nowMs - const Duration(hours: 1).inMilliseconds);
+    store.setProjectStatus(
+      'viejo-sin-worker',
+      'Estado antiguo.',
+      updated: nowMs - const Duration(days: 10).inMilliseconds,
+    );
+
+    const expected = ['nuevo', 'menta', 'arca', 'tokunen', 'viejo-sin-worker', 'Alfa', 'beta', 'zeta'];
+    final board = workers.projectsBoard();
+    expect(board.map((p) => p.name), expected);
+
+    // Mobile SentProjects must produce the exact same idle order even if input arrives reversed.
+    final payload = jsonDecode(jsonEncode(SentProjects.message(board.reversed.toList(), const []))) as Map<String, dynamic>;
+    final sent = SentProjects()..apply(payload);
+    expect(sent.idleProjects.map((p) => p.name), expected);
+  });
+
   test('adHocBoard returns running and recently finished non-project workers only', () {
     final dir = '${tmp.path}/projects';
     write('$dir/Casa/README.md', 'Obra.\n');
@@ -780,6 +822,16 @@ void main() {
           ':users: 165 ([green]+86 30d[/green] · +11 24h) · :sales: 1 · :live: 1.0.25 · '
           'conversión de paywall estable en iOS y Android con seguimiento diario de retención y reseñas en tiendas · '
           '[amber]:warn: revisar capturas localizadas antes del próximo lanzamiento[/amber]';
+      for (var i = 0; i < 12; i++) {
+        final name = 'proyecto-${i.toString().padLeft(2, '0')}';
+        if (i != 0 && i != 11) {
+          store.setProjectStatus(
+            name,
+            'Estado breve $i.',
+            updated: DateTime.now().subtract(Duration(hours: i)).millisecondsSinceEpoch,
+          );
+        }
+      }
       store.setProjectStatus(
         'proyecto-00',
         longRich,

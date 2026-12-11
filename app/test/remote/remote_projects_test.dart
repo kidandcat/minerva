@@ -91,8 +91,54 @@ void main() {
     expect(b.runningCount, 3);
     expect(b.runningAdHoc.single.title, 'Check the weather');
     expect(b.finishedAdHoc.single.status, 'failed');
-    // The idle ones, most recently active first (sparkden's worker ended after oshimeku changed).
+    // Idle projects order by latest worker time first, then status_at fallback, then alphabetically.
     expect(b.idleProjects.map((p) => p.name), ['sparkden', 'oshimeku']);
+  });
+
+  test('phone idleProjects orders by last worker time, ignoring newer status_at, with status_at and alphabetical fallbacks',
+      () {
+    final b = SentProjects()
+      ..apply({
+        't': 'projects',
+        'projects': [
+          {
+            'name': 'tokunen',
+            'status': ':users: 42',
+            'status_at': _t0.millisecondsSinceEpoch,
+            'modified': _t0.millisecondsSinceEpoch,
+            'worker': {
+              'id': 1,
+              'title': 'Old task',
+              'status': 'done',
+              'started': _t0.subtract(const Duration(days: 6, hours: 1)).millisecondsSinceEpoch,
+              'finished': _t0.subtract(const Duration(days: 6)).millisecondsSinceEpoch,
+            },
+          },
+          {
+            'name': 'arca',
+            'status': ':users: 165',
+            'status_at': _t0.add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+            'modified': _t0.millisecondsSinceEpoch,
+            'worker': {
+              'id': 2,
+              'title': 'Recent task',
+              'status': 'done',
+              'started': _t0.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
+              'finished': _t0.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+            },
+          },
+          {
+            'name': 'nuevo',
+            'status': 'Solo estado',
+            'status_at': _t0.subtract(const Duration(hours: 1)).millisecondsSinceEpoch,
+            'modified': _t0.subtract(const Duration(days: 10)).millisecondsSinceEpoch,
+          },
+          {'name': 'zeta', 'modified': _t0.millisecondsSinceEpoch},
+          {'name': 'Alfa', 'modified': _t0.subtract(const Duration(days: 30)).millisecondsSinceEpoch},
+        ],
+        'workers': <Object>[],
+      });
+    expect(b.idleProjects.map((p) => p.name), ['nuevo', 'arca', 'tokunen', 'Alfa', 'zeta']);
   });
 
   test('a board with missing or broken entries keeps what it can read', () {
@@ -234,10 +280,17 @@ void main() {
       ..handleMessage({
         't': 'projects',
         'projects': [
-          {'name': 'arca', 'status': longRich, 'icon': 'phone', 'modified': _t0.millisecondsSinceEpoch},
+          {
+            'name': 'arca',
+            'status': longRich,
+            'status_at': _t0.millisecondsSinceEpoch,
+            'icon': 'phone',
+            'modified': _t0.millisecondsSinceEpoch,
+          },
           {
             'name': 'animux',
             'status': longRich,
+            'status_at': _t0.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch,
             'icon': 'phone',
             'modified': _t0.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch,
           },
@@ -245,6 +298,7 @@ void main() {
             {
               'name': 'proj-$i',
               'status': 'Estado normal del proyecto $i',
+              'status_at': _t0.subtract(Duration(hours: i + 1)).millisecondsSinceEpoch,
               'modified': _t0.subtract(Duration(hours: i + 1)).millisecondsSinceEpoch,
             },
         ],
