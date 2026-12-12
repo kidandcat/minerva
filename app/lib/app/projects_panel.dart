@@ -51,6 +51,7 @@ class ProjectsPanel extends StatefulWidget {
                 summary: p.summary,
                 status: p.status,
                 statusUpdated: p.statusUpdated,
+                stats: p.stats,
                 icon: p.icon,
                 modified: p.modified,
                 worker: w,
@@ -462,11 +463,13 @@ class ProjectCardExpansion extends ChangeNotifier {
 
 /// A project's card in [ProjectsPanel] or [RemoteProjectsPage], at a [ProjectDensity].
 ///
-/// Idle cards show up to [effectiveStatusMaxLines] lines of [ProjectInfo.status] (3 by default in
-/// [ProjectDensity.full], 2 in [ProjectDensity.snug], 1 inline in [ProjectDensity.line]). When the
-/// status still overflows, hovering (macOS) or tapping smoothly expands the card to show the full
-/// status without breaking surrounding layout or scroll. When [expansion] is shared across cards,
-/// expanding one card automatically collapses any previously expanded card.
+/// Idle cards show [ProjectInfo.stats] when set (up to 2 lines in [ProjectDensity.full]/[ProjectDensity.snug],
+/// or 1 inline in [ProjectDensity.line]), otherwise up to [effectiveStatusMaxLines] lines of
+/// [ProjectInfo.status] (3 by default in [ProjectDensity.full], 2 in [ProjectDensity.snug], 1 inline
+/// in [ProjectDensity.line]). Hovering (macOS) or tapping smoothly expands the card to show the full
+/// [ProjectInfo.status] (with compact [ProjectInfo.stats] above it when both exist) without breaking
+/// surrounding layout or scroll. When [expansion] is shared across cards, expanding one card
+/// automatically collapses any previously expanded card.
 class ProjectCard extends StatefulWidget {
   const ProjectCard({
     super.key,
@@ -476,6 +479,10 @@ class ProjectCard extends StatefulWidget {
     this.statusMaxLines,
     this.expansion,
   });
+
+  /// Widget keys for the compact stats and full status blocks inside an expanded card with both.
+  static const expandedStatsKey = ValueKey('project-expanded-stats');
+  static const expandedStatusKey = ValueKey('project-expanded-status');
 
   final ProjectInfo project;
   final ProjectDensity density;
@@ -528,7 +535,8 @@ class ProjectCard extends StatefulWidget {
     final name = (scaler.scale(_nameSize) * _nameHeight).ceilToDouble();
     final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
     final notes = (scaler.scale(_smallSize) * _noteHeight * 2).ceilToDouble();
-    final lines = statusMaxLines ?? defaultStatusMaxLines(density);
+    final baseLines = statusMaxLines ?? defaultStatusMaxLines(density);
+    final lines = p.hasStats ? math.min(baseLines, 2) : baseLines;
     final statusBlock = small * lines;
     final box = 2 + 2 * density.padding;
     final row1 = math.max(name, math.max(_icon, small));
@@ -546,10 +554,11 @@ class ProjectCard extends StatefulWidget {
             ProjectDensity.snug || ProjectDensity.line => row1 + 2 + small + 2 + small,
           };
     }
+    final hasBody = p.hasStats || p.status.isNotEmpty;
     return box +
         switch (density) {
-          ProjectDensity.full => row1 + (p.status.isNotEmpty ? 4 + statusBlock : 0),
-          ProjectDensity.snug => row1 + (p.status.isNotEmpty ? 2 + statusBlock : 0),
+          ProjectDensity.full => row1 + (hasBody ? 4 + statusBlock : 0),
+          ProjectDensity.snug => row1 + (hasBody ? 2 + statusBlock : 0),
           ProjectDensity.line => row1,
         };
   }
@@ -649,6 +658,7 @@ class _ProjectCardState extends State<ProjectCard> {
 
   bool _lineStatusOverflows({
     required ProjectInfo p,
+    required String text,
     required double contentWidth,
     required bool hasStatusIcon,
     required String whenText,
@@ -657,7 +667,7 @@ class _ProjectCardState extends State<ProjectCard> {
     required TextDirection textDirection,
     required TextScaler textScaler,
   }) {
-    if (p.status.isEmpty || !contentWidth.isFinite || contentWidth <= 0) return false;
+    if (text.isEmpty || !contentWidth.isFinite || contentWidth <= 0) return false;
     final whenPainter = TextPainter(
       text: TextSpan(text: whenText, style: resolvedSmall),
       maxLines: 1,
@@ -673,7 +683,7 @@ class _ProjectCardState extends State<ProjectCard> {
     if (titleWidth <= 0) return true;
 
     final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
-    final built = ProjectStatusMarkup.buildSpans(p.status, inlineStatusStyle, textScaler: textScaler);
+    final built = ProjectStatusMarkup.buildSpans(text, inlineStatusStyle, textScaler: textScaler);
     final painter = TextPainter(
       text: TextSpan(
         style: resolvedName,
@@ -841,52 +851,92 @@ class _ProjectCardState extends State<ProjectCard> {
       );
     }
 
-    // Idle project card: rich status with 2-3 adaptive lines and smooth expand on hover/tap.
+    // Idle project card: shows stats (up to 2 lines) when present, else status (2-3 adaptive lines);
+    // expanding via hover/tap reveals full status (with compact stats above it when both exist).
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final collapsedLines = widget.effectiveStatusMaxLines;
+    final stats = p.stats?.trim() ?? '';
+    final hasStats = stats.isNotEmpty;
+    final hasDistinctStatus = p.status.isNotEmpty && p.status.trim() != stats;
+    final collapsedText = hasStats ? stats : p.status;
+    final collapsedLimit = hasStats ? math.min(collapsedLines, 2) : collapsedLines;
     final statusStyle = small?.copyWith(
       color: density == ProjectDensity.snug ? Colors.white60 : Colors.white70,
     );
+    final compactStatsStyle = small?.copyWith(
+      fontSize: 11.0,
+      height: 1.25,
+      color: Colors.white60,
+    );
+    final expandedStatusStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.85));
     final resolvedStatus = defaultText.merge(statusStyle);
     final resolvedName = defaultText.merge(nameStyle);
     final resolvedSmall = defaultText.merge(small);
 
+    Widget buildExpandedBody() {
+      if (hasStats && hasDistinctStatus) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ProjectStatusText(
+              stats,
+              key: ProjectCard.expandedStatsKey,
+              style: compactStatsStyle,
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 5),
+              child: Divider(height: 1, thickness: 1, color: Colors.white12),
+            ),
+            ProjectStatusText(
+              p.status,
+              key: ProjectCard.expandedStatusKey,
+              style: expandedStatusStyle,
+            ),
+          ],
+        );
+      }
+      return ProjectStatusText(collapsedText, style: statusStyle);
+    }
+
     return LayoutBuilder(
       builder: (context, box) {
         final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
-        final canExpand = p.status.isNotEmpty &&
-            (density == ProjectDensity.line
-                ? _lineStatusOverflows(
-                    p: p,
-                    contentWidth: contentWidth,
-                    hasStatusIcon: statusWidget != null,
-                    whenText: whenText,
-                    resolvedName: resolvedName,
-                    resolvedSmall: resolvedSmall,
-                    textDirection: textDirection,
-                    textScaler: textScaler,
-                  )
-                : ProjectStatusMarkup.exceedsMaxLines(
-                    p.status,
-                    style: resolvedStatus,
-                    maxLines: collapsedLines,
-                    maxWidth: contentWidth,
-                    textDirection: textDirection,
-                    textScaler: textScaler,
-                  ));
+        final canExpand = collapsedText.isNotEmpty &&
+            ((hasStats && hasDistinctStatus) ||
+                (density == ProjectDensity.line
+                    ? _lineStatusOverflows(
+                        p: p,
+                        text: collapsedText,
+                        contentWidth: contentWidth,
+                        hasStatusIcon: statusWidget != null,
+                        whenText: whenText,
+                        resolvedName: resolvedName,
+                        resolvedSmall: resolvedSmall,
+                        textDirection: textDirection,
+                        textScaler: textScaler,
+                      )
+                    : ProjectStatusMarkup.exceedsMaxLines(
+                        collapsedText,
+                        style: resolvedStatus,
+                        maxLines: collapsedLimit,
+                        maxWidth: contentWidth,
+                        textDirection: textDirection,
+                        textScaler: textScaler,
+                      )));
         final expanded = canExpand && _wantsExpanded;
 
         final Widget titleWidget;
         if (density == ProjectDensity.line && !expanded) {
           final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
-          final built = ProjectStatusMarkup.hasMarkup(p.status)
-              ? ProjectStatusMarkup.buildSpans(p.status, inlineStatusStyle, textScaler: textScaler).spans
-              : <InlineSpan>[TextSpan(text: p.status)];
+          final built = ProjectStatusMarkup.hasMarkup(collapsedText)
+              ? ProjectStatusMarkup.buildSpans(collapsedText, inlineStatusStyle, textScaler: textScaler).spans
+              : <InlineSpan>[TextSpan(text: collapsedText)];
           titleWidget = Text.rich(
             TextSpan(children: [
               TextSpan(text: p.name),
-              if (p.status.isNotEmpty) ...[
+              if (collapsedText.isNotEmpty) ...[
                 const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
                 TextSpan(
                   style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.normal),
@@ -907,7 +957,7 @@ class _ProjectCardState extends State<ProjectCard> {
         if (density == ProjectDensity.line) {
           children = [
             header,
-            if (p.status.isNotEmpty)
+            if (collapsedText.isNotEmpty)
               AnimatedSize(
                 duration: _expandDuration,
                 curve: Curves.easeOutCubic,
@@ -920,7 +970,7 @@ class _ProjectCardState extends State<ProjectCard> {
                         width: double.infinity,
                         child: Padding(
                           padding: const EdgeInsets.only(top: 3),
-                          child: ProjectStatusText(p.status, style: statusStyle),
+                          child: buildExpandedBody(),
                         ),
                       )
                     : const SizedBox(width: double.infinity, height: 0),
@@ -929,7 +979,7 @@ class _ProjectCardState extends State<ProjectCard> {
         } else {
           children = [
             header,
-            if (p.status.isNotEmpty) ...[
+            if (collapsedText.isNotEmpty) ...[
               SizedBox(height: density == ProjectDensity.full ? 4 : 2),
               AnimatedSize(
                 duration: _expandDuration,
@@ -940,11 +990,13 @@ class _ProjectCardState extends State<ProjectCard> {
                 },
                 child: SizedBox(
                   width: double.infinity,
-                  child: ProjectStatusText(
-                    p.status,
-                    style: statusStyle,
-                    maxLines: expanded ? null : collapsedLines,
-                  ),
+                  child: expanded
+                      ? buildExpandedBody()
+                      : ProjectStatusText(
+                          collapsedText,
+                          style: statusStyle,
+                          maxLines: collapsedLimit,
+                        ),
                 ),
               ),
             ],

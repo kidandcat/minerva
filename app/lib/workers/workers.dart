@@ -492,18 +492,23 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     ),
     McpTool(
       'project_status',
-      'Set or clear the status and/or icon shown on a project card on the board (status is auto-updated when a '
-      'project worker finishes; icon persists independently). Pass status, icon, or both. Status supports Unicode '
-      'emojis, inline icons (:users:, :people:, :sales:, :euro:, :up:, :down:, :live:, :check:, :warn:, :star:, '
-      ':rocket:) and inline theme colors ([green]..[/green], [red]..[/red], [amber]..[/amber], [blue]..[/blue], '
-      '[accent]..[/accent], [muted]..[/muted]).',
+      'Set or clear the status, stats and/or icon on a project card (independent fields: status is auto-updated '
+      'when a project worker finishes without touching stats/icon; stats shows on the collapsed card while '
+      'expanding shows full status). Both status and stats support Unicode emojis, inline icons (:users:, '
+      ':people:, :sales:, :euro:, :up:, :down:, :live:, :check:, :warn:, :star:, :rocket:) and inline theme '
+      'colors ([green]..[/green], [red]..[/red], [amber]..[/amber], [blue]..[/blue], [accent]..[/accent], '
+      '[muted]..[/muted]).',
       {
         'type': 'object',
         'properties': {
           'project': {'type': 'string', 'description': 'Project name.'},
           'status': {
             'type': 'string',
-            'description': 'Optional concise status (may include emojis, :icon: shortcodes and [color]...[/color] tags), or empty to clear.',
+            'description': 'Optional latest work/activity status (emojis, :icon:, [color]..[/color]), or empty to clear.',
+          },
+          'stats': {
+            'type': 'string',
+            'description': 'Optional compact metrics line shown on the collapsed card (emojis, :icon:, [color]..[/color]), or empty to clear.',
           },
           'icon': {
             'type': 'string',
@@ -585,12 +590,16 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
           return ToolResult.error('error: no project "$project". Projects: ${list.map((p) => p.name).join(', ')}');
         }
         final hasStatus = args.containsKey('status') && args['status'] != null;
+        final hasStats = args.containsKey('stats') && args['stats'] != null;
         final hasIcon = args.containsKey('icon') && args['icon'] != null;
-        if (!hasStatus && !hasIcon) {
-          return const ToolResult.error('error: status or icon is required');
+        if (!hasStatus && !hasStats && !hasIcon) {
+          return const ToolResult.error('error: status, stats or icon is required');
         }
         if (hasStatus && args['status'] is! String) {
           return const ToolResult.error('error: status must be a string');
+        }
+        if (hasStats && args['stats'] is! String) {
+          return const ToolResult.error('error: stats must be a string');
         }
         if (hasIcon && args['icon'] is! String) {
           return const ToolResult.error('error: icon must be a string');
@@ -615,6 +624,17 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
           } else {
             store.setProjectStatus(canonical, line);
             parts.add('updated status of project $canonical: $line');
+          }
+        }
+        if (hasStats) {
+          final raw = (args['stats'] as String).trim();
+          final line = raw.isEmpty ? null : summarizeStatus(result: raw, maxChars: 240);
+          if (line == null || line.isEmpty) {
+            store.setProjectStats(canonical, null);
+            parts.add('cleared stats of project $canonical');
+          } else {
+            store.setProjectStats(canonical, line);
+            parts.add('updated stats of project $canonical: $line');
           }
         }
         if (hasIcon) {
@@ -1567,6 +1587,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     if (list.isEmpty) return const [];
     final known = {for (final p in list) p.name.toLowerCase(): p.name};
     final saved = store.projectStatuses();
+    final savedStats = store.projectStats();
     final icons = store.projectIcons();
     final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
 
@@ -1625,6 +1646,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         summary: p.summary,
         status: derived,
         statusUpdated: st?.updated,
+        stats: savedStats[p.name.toLowerCase()],
         icon: icons[p.name.toLowerCase()],
         modified: Projects.modified('$cleanDir/${p.name}'),
         worker: running.isNotEmpty ? running.first : latest,
@@ -1767,6 +1789,7 @@ class ProjectInfo {
     required this.modified,
     String? status,
     this.statusUpdated,
+    this.stats,
     this.icon,
     this.worker,
     this.runningWorkers = const [],
@@ -1777,14 +1800,20 @@ class ProjectInfo {
   /// The first line of its README.md.
   final String summary;
 
-  /// Concise one-line status shown on the idle card.
+  /// Concise latest-activity status shown on the idle card (or when expanded if [stats] is set).
   final String status;
 
   /// When [status] was explicitly saved or auto-updated (null when derived without a saved row).
   final DateTime? statusUpdated;
 
+  /// Optional compact metrics line shown on the collapsed card independently of [status].
+  final String? stats;
+
   /// Optional curated icon name for the card (see [ProjectIcon]; null means default `folder`).
   final String? icon;
+
+  /// Whether this project has a non-empty [stats] line.
+  bool get hasStats => stats != null && stats!.trim().isNotEmpty;
 
   /// When its folder last changed.
   final DateTime modified;

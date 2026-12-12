@@ -190,6 +190,15 @@ class Store {
       }
       db.execute('PRAGMA user_version = 11');
     }
+    if (version < 12) {
+      // Optional compact stats line (users/sales/version) shown on the collapsed project card,
+      // independent from the latest worker/activity status shown when expanded.
+      final cols = db.select('PRAGMA table_info(project_status)').map((r) => r['name']).toSet();
+      if (!cols.contains('stats')) {
+        db.execute('ALTER TABLE project_status ADD COLUMN stats TEXT');
+      }
+      db.execute('PRAGMA user_version = 12');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -232,19 +241,21 @@ class Store {
     return s.isEmpty ? null : s;
   }
 
-  /// Saves [status] as [project]'s status (preserving any saved icon), or clears [status] when
-  /// [status] is null or empty (removing the row only when no icon is saved).
+  /// Saves [status] as [project]'s status (preserving any saved stats and icon), or clears [status]
+  /// when [status] is null or empty (removing the row only when neither stats nor icon are saved).
   void setProjectStatus(String project, String? status, {int? updated}) {
     final p = project.trim();
     if (p.isEmpty) return;
     final t = status?.trim();
     if (t == null || t.isEmpty) {
       db.execute(
-        "UPDATE project_status SET status = '', updated = 0 WHERE project = ? AND icon IS NOT NULL AND icon != ''",
+        "UPDATE project_status SET status = '', updated = 0 WHERE project = ? "
+        "AND ((icon IS NOT NULL AND icon != '') OR (stats IS NOT NULL AND stats != ''))",
         [p],
       );
       db.execute(
-        "DELETE FROM project_status WHERE project = ? AND (icon IS NULL OR icon = '')",
+        "DELETE FROM project_status WHERE project = ? "
+        "AND (icon IS NULL OR icon = '') AND (stats IS NULL OR stats = '')",
         [p],
       );
     } else {
@@ -253,6 +264,48 @@ class Store {
         'ON CONFLICT(project) DO UPDATE SET project = excluded.project, status = excluded.status, '
         'updated = excluded.updated',
         [p, t, updated ?? now()],
+      );
+    }
+  }
+
+  /// Every saved project stats line, keyed by lowercase project name.
+  Map<String, String> projectStats() {
+    final rows = db.select("SELECT project, stats FROM project_status WHERE stats IS NOT NULL AND stats != ''");
+    return {
+      for (final r in rows) (r['project'] as String).toLowerCase(): r['stats'] as String,
+    };
+  }
+
+  /// The saved stats line of [project] (case-insensitive), or null when none is saved.
+  String? projectStatsFor(String project) {
+    final r = db.select('SELECT stats FROM project_status WHERE project = ?', [project.trim()]);
+    if (r.isEmpty) return null;
+    final s = (r.first['stats'] as String?)?.trim();
+    return s == null || s.isEmpty ? null : s;
+  }
+
+  /// Saves [stats] for [project] (preserving any saved status, timestamp and icon), or clears
+  /// [stats] when [stats] is null or empty (removing the row only when no status or icon is saved).
+  void setProjectStats(String project, String? stats) {
+    final p = project.trim();
+    if (p.isEmpty) return;
+    final t = stats?.trim();
+    if (t == null || t.isEmpty) {
+      db.execute(
+        "UPDATE project_status SET stats = NULL WHERE project = ? "
+        "AND (status != '' OR (icon IS NOT NULL AND icon != ''))",
+        [p],
+      );
+      db.execute(
+        "DELETE FROM project_status WHERE project = ? "
+        "AND status = '' AND (icon IS NULL OR icon = '')",
+        [p],
+      );
+    } else {
+      db.execute(
+        "INSERT INTO project_status(project, status, updated, stats) VALUES (?, '', 0, ?) "
+        'ON CONFLICT(project) DO UPDATE SET project = excluded.project, stats = excluded.stats',
+        [p, t],
       );
     }
   }
@@ -273,15 +326,24 @@ class Store {
     return icon == null || icon.isEmpty ? null : icon;
   }
 
-  /// Saves [icon] for [project] (preserving any saved status and timestamp), or resets to default
-  /// folder when [icon] is null, empty, or `'folder'` (removing the row when no status is saved).
+  /// Saves [icon] for [project] (preserving any saved status, timestamp and stats), or resets to
+  /// default folder when [icon] is null, empty, or `'folder'` (removing the row only when no
+  /// status or stats are saved).
   void setProjectIcon(String project, String? icon) {
     final p = project.trim();
     if (p.isEmpty) return;
     final v = icon?.trim().toLowerCase();
     if (v == null || v.isEmpty || v == 'folder') {
-      db.execute("UPDATE project_status SET icon = NULL WHERE project = ? AND status != ''", [p]);
-      db.execute("DELETE FROM project_status WHERE project = ? AND status = ''", [p]);
+      db.execute(
+        "UPDATE project_status SET icon = NULL WHERE project = ? "
+        "AND (status != '' OR (stats IS NOT NULL AND stats != ''))",
+        [p],
+      );
+      db.execute(
+        "DELETE FROM project_status WHERE project = ? "
+        "AND status = '' AND (stats IS NULL OR stats = '')",
+        [p],
+      );
     } else {
       db.execute(
         "INSERT INTO project_status(project, status, updated, icon) VALUES (?, '', 0, ?) "

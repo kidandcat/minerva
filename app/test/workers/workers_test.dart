@@ -272,21 +272,29 @@ void main() {
       };
     addTearDown(w.dispose);
 
+    store.setProjectStats('Casa', ':users: 45 ([green]+29 30d[/green]) · :sales: 1');
+    store.setProjectIcon('Casa', 'home');
+
     await w.call('start_worker', {'title': 'Presupuestos', 'task': 'Compara', 'project': 'casa'});
     sessions.last.finish('Hecho.\nPresupuesto de cocina cerrado en 9.400 euros.\nDetalles...');
     await pumpEventQueue();
     expect(store.projectStatus('Casa'), 'Hecho: Presupuesto de cocina cerrado en 9.400 euros.');
+    expect(store.projectStatsFor('Casa'), ':users: 45 ([green]+29 30d[/green]) · :sales: 1');
+    expect(store.projectIcon('Casa'), 'home');
 
-    // Stopped worker does not overwrite saved status.
+    // Stopped worker does not overwrite saved status or stats.
     await w.call('start_worker', {'title': 'Otro', 'task': 'Algo', 'project': 'Casa'});
     await w.call('stop_worker', {'id': 2});
     expect(store.projectStatus('Casa'), 'Hecho: Presupuesto de cocina cerrado en 9.400 euros.');
+    expect(store.projectStatsFor('Casa'), ':users: 45 ([green]+29 30d[/green]) · :sales: 1');
 
-    // Failed worker updates status.
+    // Failed worker updates status while preserving stats and icon.
     await w.call('start_worker', {'title': 'Fallido', 'task': 'Rompe', 'project': 'Casa'});
     sessions.last.finish('', error: 'No se encontró el archivo de planos.');
     await pumpEventQueue();
     expect(store.projectStatus('Casa'), 'No se encontró el archivo de planos.');
+    expect(store.projectStatsFor('Casa'), ':users: 45 ([green]+29 30d[/green]) · :sales: 1');
+    expect(store.projectIcon('Casa'), 'home');
   });
 
   test('project_status tool updates, notifies and clears project status', () async {
@@ -361,8 +369,31 @@ void main() {
     expect(badIcon.text, contains('unknown icon'));
     expect(store.projectStatus('Casa'), 'Con estado.');
 
-    final missingBoth = await workers.call('project_status', {'project': 'Casa'});
-    expect(missingBoth.isError, isTrue);
+    // Stats-only update preserves status and icon; status update preserves stats.
+    const statsLine = ':users: 169 ([green]+91 30d[/green] · +6 24h) · :sales: 0 · :live: 1.0.26';
+    final statsOnly = await workers.call('project_status', {'project': 'Casa', 'stats': statsLine});
+    expect(statsOnly.isError, isFalse);
+    expect(store.projectStatsFor('Casa'), statsLine);
+    expect(store.projectStatus('Casa'), 'Con estado.');
+    final boardWithStats = workers.projectsBoard();
+    expect(boardWithStats.single.stats, statsLine);
+    expect(boardWithStats.single.status, 'Con estado.');
+
+    final statusKeepStats = await workers.call('project_status', {'project': 'Casa', 'status': 'Nuevo resumen.'});
+    expect(statusKeepStats.isError, isFalse);
+    expect(store.projectStatus('Casa'), 'Nuevo resumen.');
+    expect(store.projectStatsFor('Casa'), statsLine);
+
+    final clearStats = await workers.call('project_status', {'project': 'Casa', 'stats': ''});
+    expect(clearStats.isError, isFalse);
+    expect(store.projectStatsFor('Casa'), isNull);
+    expect(store.projectStatus('Casa'), 'Nuevo resumen.');
+
+    final badStats = await workers.call('project_status', {'project': 'Casa', 'stats': 123});
+    expect(badStats.isError, isTrue);
+
+    final missingAll = await workers.call('project_status', {'project': 'Casa'});
+    expect(missingAll.isError, isTrue);
   });
 
   test('the projects board has the most recently active first, each with its latest worker', () {

@@ -41,6 +41,7 @@ WorkerInfo _worker(int id, String title, {String status = 'running', String? pro
           name: 'sparkden',
           summary: 'Games',
           status: 'Released 2.6.0',
+          stats: ':users: 120 ([green]+15 30d[/green]) · :live: 2.6.0',
           icon: 'phone',
           modified: _t0.subtract(const Duration(days: 3)),
           worker: _worker(2, 'Release', status: 'done', project: 'sparkden', result: 'Done: shipped\nlong report…'),
@@ -79,6 +80,7 @@ void main() {
     expect(m.worker!.started, _t0.add(const Duration(minutes: 7)));
     final s = b.projects[1];
     expect(s.running, isFalse);
+    expect(s.stats, ':users: 120 ([green]+15 30d[/green]) · :live: 2.6.0');
     expect(s.icon, 'phone');
     expect(s.worker!.status, 'done');
     // Only the report's first line travels: it is what the card shows.
@@ -86,6 +88,7 @@ void main() {
     expect(s.worker!.latest, 'Done: shipped');
     // No saved status: the summary, as on the desktop.
     expect(b.projects[2].status, 'Cards');
+    expect(b.projects[2].stats, isNull);
     expect(b.projects[2].icon, isNull);
     expect(b.projects[2].worker, isNull);
     expect(b.runningCount, 3);
@@ -230,7 +233,9 @@ void main() {
     expect(find.text('Usage rings'), findsOneWidget);
     expect(find.text('step 6'), findsOneWidget);
     expect(find.textContaining('+1 más'), findsNothing);
-    expect(find.text('Released 2.6.0'), findsOneWidget);
+    // Sparkden has stats -> shows stats collapsed, reveals full status on tap.
+    expect(find.textContaining('120', findRichText: true), findsOneWidget);
+    expect(find.text('Released 2.6.0'), findsNothing);
     // Custom icons survive the wire protocol and ProjectsPanel.expand (2 minerva cards -> 2 ai icons).
     expect(find.byIcon(Icons.auto_awesome_rounded), findsNWidgets(2));
     expect(find.byIcon(Icons.smartphone_rounded), findsOneWidget);
@@ -351,6 +356,66 @@ void main() {
     await tester.tap(animuxFinder);
     await tester.pumpAndSettle();
     expect(tester.getSize(animuxFinder).height, closeTo(collapsedAnimux, 0.5));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('phone project cards with stats show stats collapsed and reveal compact stats + full status on tap',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({
+        't': 'projects',
+        'projects': [
+          {
+            'name': 'arca',
+            'status': 'Hecho: límite gratis bajado a 30 docs/mes y desplegado en vps3.',
+            'stats': ':users: 45 ([green]+29 30d[/green] · +0 24h) · :sales: 0/100 · :live: 1.0.17',
+            'status_at': _t0.millisecondsSinceEpoch,
+            'icon': 'phone',
+            'modified': _t0.millisecondsSinceEpoch,
+          },
+          {
+            'name': 'oshimeku',
+            'status': 'Hecho: Nano Banana 3 desplegado en producción en vps2.',
+            'stats': ':users: 3 ([green]+2 30d[/green] · +0 24h) · :sales: 1 · :live: 0.3.8',
+            'status_at': _t0.subtract(const Duration(minutes: 10)).millisecondsSinceEpoch,
+            'icon': 'phone',
+            'modified': _t0.subtract(const Duration(minutes: 10)).millisecondsSinceEpoch,
+          },
+        ],
+        'workers': <Object>[],
+      });
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    final arcaFinder = find.byKey(const ValueKey('p:arca'));
+    final oshimekuFinder = find.byKey(const ValueKey('p:oshimeku'));
+    expect(find.textContaining('30 docs/mes'), findsNothing);
+    expect(find.textContaining('Nano Banana 3'), findsNothing);
+    expect(find.byIcon(Icons.people_outline), findsNWidgets(2));
+
+    // Tap arca -> shows compact stats + full status.
+    await tester.tap(arcaFinder);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('30 docs/mes'), findsOneWidget);
+    expect(find.textContaining('Nano Banana 3'), findsNothing);
+
+    // Tap oshimeku -> accordion collapses arca and expands oshimeku.
+    await tester.tap(oshimekuFinder);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('30 docs/mes'), findsNothing);
+    expect(find.textContaining('Nano Banana 3'), findsOneWidget);
+
     await tester.pumpWidget(const SizedBox());
   });
 }

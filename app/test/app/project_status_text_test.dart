@@ -12,10 +12,11 @@ import 'package:minerva/workers/workers.dart';
 
 final _t0 = DateTime(2026, 12, 11, 12);
 
-ProjectInfo _project(String name, String status, {String? icon, WorkerInfo? worker}) => ProjectInfo(
+ProjectInfo _project(String name, String status, {String? stats, String? icon, WorkerInfo? worker}) => ProjectInfo(
       name: name,
       summary: status,
       status: status,
+      stats: stats,
       icon: icon,
       worker: worker,
       runningWorkers: worker != null && worker.running ? [worker] : const [],
@@ -388,6 +389,151 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getSize(finderA).height, closeTo(collapsedA, 0.5));
       expect(tester.getSize(finderB).height, closeTo(collapsedB, 0.5));
+    });
+
+    testWidgets('card with stats shows stats (up to 2 lines) collapsed and compact stats + full status expanded',
+        (tester) async {
+      const stats = ':users: 45 ([green]+29 30d[/green] · +0 24h) · :sales: 0/100 · :live: 1.0.17';
+      const status = 'Hecho: actualizadas las descripciones de Arca en Google Play a 30 documentos/mes.';
+      final proj = _project('arca', status, stats: stats, icon: 'phone');
+
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: proj, density: ProjectDensity.full, now: _t0),
+        width: 260,
+      ));
+
+      // Collapsed: shows stats capped at 2 lines (even though full defaults to 3) and hides status.
+      final collapsedText = tester.widget<ProjectStatusText>(find.byType(ProjectStatusText));
+      expect(collapsedText.text, stats);
+      expect(collapsedText.maxLines, 2);
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byIcon(Icons.payments_outlined), findsOneWidget);
+      expect(find.textContaining('30 documentos/mes', findRichText: true), findsNothing);
+
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler) + 0.01));
+
+      // Even though stats fits in 2 lines without overflowing, hover expands to reveal compact stats + full status.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(find.byType(ProjectCard)));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(ProjectCard.expandedStatsKey), findsOneWidget);
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsOneWidget);
+      expect(tester.widget<ProjectStatusText>(find.byKey(ProjectCard.expandedStatsKey)).text, stats);
+      expect(tester.widget<ProjectStatusText>(find.byKey(ProjectCard.expandedStatusKey)).text, status);
+      expect(find.textContaining('30 documentos/mes'), findsOneWidget);
+      final expandedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(expandedHeight, greaterThan(collapsedHeight + 16));
+      // Compact stats sits above full status.
+      expect(
+        tester.getTopLeft(find.byKey(ProjectCard.expandedStatsKey)).dy,
+        lessThan(tester.getTopLeft(find.byKey(ProjectCard.expandedStatusKey)).dy),
+      );
+
+      // Moving pointer away collapses back to stats only.
+      await mouse.moveTo(const Offset(500, 500));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+      expect(find.textContaining('30 documentos/mes'), findsNothing);
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
+    });
+
+    testWidgets('line density with stats shows inline stats collapsed and compact stats + full status expanded on tap',
+        (tester) async {
+      const stats = ':users: 169 ([green]+91 30d[/green]) · :live: 1.0.26';
+      const status = 'Hecho: Animux 1.0.26 publicada en Google Play y enviada a App Store.';
+      final proj = _project('animux', status, stats: stats, icon: 'phone');
+
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(project: proj, density: ProjectDensity.line, now: _t0),
+        width: 260,
+      ));
+
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+      expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.line, scaler) + 0.01));
+      expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ProjectCard.expandedStatsKey), findsOneWidget);
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsOneWidget);
+      expect(find.textContaining('Animux 1.0.26 publicada'), findsOneWidget);
+      expect(tester.getSize(find.byType(ProjectCard)).height, greaterThan(collapsedHeight + 20));
+
+      await tester.tap(find.byType(ProjectCard));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
+    });
+
+    testWidgets('stats card respects ProjectCard.extent at textScaleFactor 1.0 and 1.3', (tester) async {
+      const stats = ':users: 45 ([green]+29 30d[/green] · +0 24h) · :sales: 0/100 · :live: 1.0.17 · :warn: [amber]falta clave RC[/amber]';
+      final proj = _project('arca', 'Último despliegue completado.', stats: stats, icon: 'phone');
+
+      for (final scale in [1.0, 1.3]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        await tester.pumpWidget(_cardHarness(
+          ProjectCard(project: proj, density: ProjectDensity.full, now: _t0),
+          width: 240,
+        ));
+        final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+        final h = tester.getSize(find.byType(ProjectCard)).height;
+        expect(h, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler) + 0.01),
+            reason: 'stats card exceeded extent at scale $scale');
+      }
+    });
+
+    testWidgets('accordion expansion works between a stats card and a plain status card', (tester) async {
+      final expansion = ProjectCardExpansion();
+      addTearDown(expansion.dispose);
+      final longStatus = List.generate(5, (i) => 'bloque$i con texto largo').join(' · ');
+
+      await tester.pumpWidget(_cardHarness(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ProjectCard(
+              key: const ValueKey('card-stats'),
+              project: _project('arca', 'Hecho: límite gratis a 30 docs.', stats: ':users: 45 · :live: 1.0.17'),
+              density: ProjectDensity.full,
+              now: _t0,
+              expansion: expansion,
+            ),
+            const SizedBox(height: 8),
+            ProjectCard(
+              key: const ValueKey('card-plain'),
+              project: _project('kernite', longStatus),
+              density: ProjectDensity.full,
+              now: _t0,
+              expansion: expansion,
+            ),
+          ],
+        ),
+        width: 240,
+      ));
+
+      final statsCard = find.byKey(const ValueKey('card-stats'));
+      final plainCard = find.byKey(const ValueKey('card-plain'));
+      final collapsedPlain = tester.getSize(plainCard).height;
+
+      await tester.tap(statsCard);
+      await tester.pumpAndSettle();
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsOneWidget);
+      expect(tester.getSize(plainCard).height, closeTo(collapsedPlain, 0.5));
+
+      await tester.tap(plainCard);
+      await tester.pumpAndSettle();
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+      expect(tester.getSize(plainCard).height, greaterThan(collapsedPlain + 20));
     });
   });
 }

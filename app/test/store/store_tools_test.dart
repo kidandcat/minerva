@@ -432,31 +432,59 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 11);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 12);
     final r = s.db.select('SELECT name, project, level, check_script FROM routines').single;
     expect((r['name'], r['project'], r['level'], r['check_script']), ('Agua', null, null, null));
     expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
     expect(s.projectStatuses(), isEmpty);
+    expect(s.projectStats(), isEmpty);
     expect(s.projectIcons(), isEmpty);
     s.close();
   });
 
-  test('a v10 database gains project_status.icon keeping existing statuses intact', () async {
+  test('a v10 database gains project_status.icon and stats keeping existing statuses intact', () async {
     final dir = '${tmp.path}/v10';
     final old = await Store.open(dir);
     old.setProjectStatus('Minerva', 'Estado previo.', updated: 12345);
     old.db.execute('''
+      ALTER TABLE project_status DROP COLUMN stats;
       ALTER TABLE project_status DROP COLUMN icon;
       PRAGMA user_version = 10;
     ''');
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 11);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 12);
     expect(s.projectStatus('minerva'), 'Estado previo.');
     expect(s.projectIcon('minerva'), isNull);
+    expect(s.projectStatsFor('minerva'), isNull);
     s.setProjectIcon('minerva', 'ai');
+    s.setProjectStats('minerva', ':users: 42');
     expect(s.projectStatus('minerva'), 'Estado previo.');
     expect(s.projectIcon('Minerva'), 'ai');
+    expect(s.projectStatsFor('Minerva'), ':users: 42');
+    s.close();
+  });
+
+  test('a v11 database gains project_status.stats keeping existing status and icon intact', () async {
+    final dir = '${tmp.path}/v11';
+    final old = await Store.open(dir);
+    old.setProjectStatus('Arca', 'Desplegado en vps3.', updated: 54321);
+    old.setProjectIcon('Arca', 'phone');
+    old.db.execute('''
+      ALTER TABLE project_status DROP COLUMN stats;
+      PRAGMA user_version = 11;
+    ''');
+    old.close();
+    final s = await Store.open(dir);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 12);
+    expect(s.projectStatus('arca'), 'Desplegado en vps3.');
+    expect(s.projectIcon('arca'), 'phone');
+    expect(s.projectStatsFor('arca'), isNull);
+    s.setProjectStats('arca', ':users: 45 ([green]+29 30d[/green])');
+    expect(s.projectStatus('arca'), 'Desplegado en vps3.');
+    expect(s.projectStatuses()['arca']?.updated, DateTime.fromMillisecondsSinceEpoch(54321));
+    expect(s.projectIcon('arca'), 'phone');
+    expect(s.projectStatsFor('Arca'), ':users: 45 ([green]+29 30d[/green])');
     s.close();
   });
 
@@ -514,6 +542,46 @@ void main() {
 
     // Clearing both removes the row cleanly.
     store.setProjectStatus('Casa', null);
+    expect(store.db.select('SELECT * FROM project_status'), isEmpty);
+  });
+
+  test('project stats persist independently of status, timestamp and icon', () {
+    // Setting stats alone does not pollute projectStatuses() or projectIcons().
+    store.setProjectStats('Arca', ':users: 45 · :sales: 0/100');
+    expect(store.projectStatsFor('arca'), ':users: 45 · :sales: 0/100');
+    expect(store.projectStats(), {'arca': ':users: 45 · :sales: 0/100'});
+    expect(store.projectStatus('Arca'), isNull);
+    expect(store.projectStatuses(), isEmpty);
+    expect(store.projectIcon('Arca'), isNull);
+
+    // Updating status preserves stats, and updating stats preserves status + timestamp + icon.
+    store.setProjectStatus('Arca', 'Paywall actualizado.', updated: 8000);
+    store.setProjectIcon('Arca', 'phone');
+    expect(store.projectStatsFor('Arca'), ':users: 45 · :sales: 0/100');
+    expect(store.projectStatus('Arca'), 'Paywall actualizado.');
+    expect(store.projectIcon('Arca'), 'phone');
+
+    store.setProjectStats('arca', ':users: 50 · :sales: 1/100');
+    expect(store.projectStatsFor('Arca'), ':users: 50 · :sales: 1/100');
+    expect(store.projectStatuses()['arca'], (
+      status: 'Paywall actualizado.',
+      updated: DateTime.fromMillisecondsSinceEpoch(8000),
+    ));
+    expect(store.projectIcon('Arca'), 'phone');
+
+    // Clearing status keeps stats and icon; resetting icon keeps stats; clearing stats removes row.
+    store.setProjectStatus('Arca', '');
+    expect(store.projectStatus('Arca'), isNull);
+    expect(store.projectStatsFor('Arca'), ':users: 50 · :sales: 1/100');
+    expect(store.projectIcon('Arca'), 'phone');
+
+    store.setProjectIcon('Arca', 'folder');
+    expect(store.projectIcon('Arca'), isNull);
+    expect(store.projectStatsFor('Arca'), ':users: 50 · :sales: 1/100');
+
+    store.setProjectStats('Arca', '  ');
+    expect(store.projectStatsFor('Arca'), isNull);
+    expect(store.projectStats(), isEmpty);
     expect(store.db.select('SELECT * FROM project_status'), isEmpty);
   });
 }

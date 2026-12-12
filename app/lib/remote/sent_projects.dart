@@ -106,6 +106,7 @@ class SentProjects extends ChangeNotifier {
         'summary': _cut(p.summary, 200),
         'status': _cut(p.status, 500),
         if (p.statusUpdated != null) 'status_at': p.statusUpdated!.millisecondsSinceEpoch,
+        if (p.stats != null && p.stats!.trim().isNotEmpty) 'stats': _cut(p.stats, 500),
         if (p.icon != null && p.icon!.isNotEmpty) 'icon': p.icon,
         'modified': p.modified.millisecondsSinceEpoch,
         // Its latest worker when none runs (the running ones are in `running`).
@@ -116,6 +117,7 @@ class SentProjects extends ChangeNotifier {
   static ProjectInfo? projectFromJson(Object? j) {
     if (j case {'name': final String name, 'modified': final num modified}) {
       final statusAt = j['status_at'];
+      final rawStats = j['stats'] is String ? (j['stats'] as String).trim() : null;
       final rawIcon = j['icon'] is String ? (j['icon'] as String).trim() : null;
       final running = [
         for (final w in j['running'] is List ? j['running'] as List : const [])
@@ -126,6 +128,7 @@ class SentProjects extends ChangeNotifier {
         summary: j['summary'] is String ? j['summary'] as String : '',
         status: j['status'] as String?,
         statusUpdated: statusAt is num ? DateTime.fromMillisecondsSinceEpoch(statusAt.toInt()) : null,
+        stats: rawStats != null && rawStats.isNotEmpty ? rawStats : null,
         icon: rawIcon != null && rawIcon.isNotEmpty ? rawIcon : null,
         modified: DateTime.fromMillisecondsSinceEpoch(modified.toInt()),
         worker: running.isNotEmpty ? running.first : workerFromJson(j['worker']),
