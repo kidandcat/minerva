@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/project_status_text.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/settings.dart';
 import 'package:minerva/app/workers_panel.dart';
@@ -269,7 +270,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('phone project cards render rich status up to 3 lines and expand on tap without breaking scroll',
+  testWidgets('phone project cards permanently render 2 collapsed lines and expand on tap without breaking scroll',
       (tester) async {
     tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
@@ -327,6 +328,8 @@ void main() {
     expect(find.byIcon(Icons.people_outline), findsNWidgets(2));
     expect(find.byIcon(Icons.payments_outlined), findsNWidgets(2));
     expect(find.byIcon(Icons.check_circle_outline), findsNWidgets(2));
+    expect(tester.widget<ProjectCard>(arcaFinder).effectiveStatusMaxLines, 2);
+    expect(tester.widget<ProjectCard>(animuxFinder).effectiveStatusMaxLines, 2);
 
     final collapsedArca = tester.getSize(arcaFinder).height;
     final collapsedAnimux = tester.getSize(animuxFinder).height;
@@ -403,6 +406,9 @@ void main() {
     expect(find.textContaining('30 docs/mes'), findsNothing);
     expect(find.textContaining('Nano Banana 3'), findsNothing);
     expect(find.byIcon(Icons.people_outline), findsNWidgets(2));
+    for (final st in tester.widgetList<ProjectStatusText>(find.byType(ProjectStatusText))) {
+      expect(st.maxLines, 2);
+    }
 
     // Tap arca -> shows compact stats + full status.
     await tester.tap(arcaFinder);

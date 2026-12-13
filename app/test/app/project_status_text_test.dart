@@ -143,23 +143,27 @@ void main() {
   });
 
   group('ProjectCard multi-line status & hover/tap expansion', () {
-    testWidgets('full density defaults to 3 lines and shows 2-3 line status without truncating', (tester) async {
-      const twoLine = '165 usuarios activos (+86 en 30d · +11 en 24h) · 1 venta real';
-      await tester.pumpWidget(_cardHarness(
-        ProjectCard(project: _project('arca', twoLine), density: ProjectDensity.full, now: _t0),
-        width: 280,
-      ));
+    testWidgets('all densities default permanently to 2 lines and show 2-line metrics without truncating',
+        (tester) async {
+      const twoLine = ':users: 45 ([green]+25[/green]) · :sales: 0 · :live: 1.0';
+      for (final density in ProjectDensity.values) {
+        final proj = _project('arca', twoLine);
+        await tester.pumpWidget(_cardHarness(
+          ProjectCard(key: ValueKey(density), project: proj, density: density, now: _t0),
+          width: 280,
+        ));
 
-      final statusText = tester.widget<ProjectStatusText>(find.byType(ProjectStatusText));
-      expect(statusText.maxLines, 3);
-      final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
-      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
-      expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(_project('arca', twoLine), ProjectDensity.full, scaler) + 0.01));
+        final statusText = tester.widget<ProjectStatusText>(find.byType(ProjectStatusText));
+        expect(statusText.maxLines, 2, reason: 'collapsed $density should keep 2 lines');
+        final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
+        final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+        expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, density, scaler) + 0.01));
 
-      // Does not overflow 3 lines -> tapping does not change height.
-      await tester.tap(find.byType(ProjectCard));
-      await tester.pumpAndSettle();
-      expect(tester.getSize(find.byType(ProjectCard)).height, collapsedHeight);
+        // Fits cleanly within 2 lines -> tapping does not expand.
+        await tester.tap(find.byType(ProjectCard));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(find.byType(ProjectCard)).height, collapsedHeight);
+      }
     });
 
     testWidgets('overflowing status expands smoothly on mouse hover (macOS) and collapses on exit', (tester) async {
@@ -170,7 +174,7 @@ void main() {
       ));
 
       final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
-      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
 
       // Hover over the card -> expands smoothly to full status.
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -187,7 +191,7 @@ void main() {
       // Move mouse away -> collapses smoothly back.
       await mouse.moveTo(const Offset(500, 500));
       await tester.pumpAndSettle();
-      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
       expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
     });
 
@@ -203,7 +207,7 @@ void main() {
       ));
 
       final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
-      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
 
       // Tap to expand.
       await tester.tap(find.byType(ProjectCard));
@@ -217,14 +221,15 @@ void main() {
       // Second tap collapses cleanly back.
       await tester.tap(find.byType(ProjectCard));
       await tester.pumpAndSettle();
-      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 3);
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
       expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
     });
 
-    testWidgets('line density with overflowing status expands on tap to reveal full status below header',
+    testWidgets('line density keeps 2 collapsed lines and expands on tap when status overflows 2 lines',
         (tester) async {
       const longStatus =
-          ':users: 210 ([green]+40 30d[/green]) · :sales: 3 · :live: 1.4.1 · esperando revisión de tienda en producción';
+          ':users: 210 ([green]+40 30d[/green]) · :sales: 3 · :live: 1.4.1 · '
+          'esperando revisión de tienda en producción con capturas actualizadas en iOS y Android para el lanzamiento';
       final proj = _project('oshimeku', longStatus);
       await tester.pumpWidget(_cardHarness(
         ProjectCard(project: proj, density: ProjectDensity.line, now: _t0),
@@ -234,15 +239,17 @@ void main() {
       final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
       final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
       expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.line, scaler) + 0.01));
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
 
       await tester.tap(find.byType(ProjectCard));
       await tester.pumpAndSettle();
       final expandedHeight = tester.getSize(find.byType(ProjectCard)).height;
       expect(expandedHeight, greaterThan(collapsedHeight + 20));
-      expect(find.byType(ProjectStatusText), findsOneWidget);
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, isNull);
 
       await tester.tap(find.byType(ProjectCard));
       await tester.pumpAndSettle();
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
       expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
     });
 
@@ -402,7 +409,7 @@ void main() {
         width: 260,
       ));
 
-      // Collapsed: shows stats capped at 2 lines (even though full defaults to 3) and hides status.
+      // Collapsed: shows stats up to 2 lines and hides status.
       final collapsedText = tester.widget<ProjectStatusText>(find.byType(ProjectStatusText));
       expect(collapsedText.text, stats);
       expect(collapsedText.maxLines, 2);
@@ -443,9 +450,9 @@ void main() {
       expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedHeight, 0.5));
     });
 
-    testWidgets('line density with stats shows inline stats collapsed and compact stats + full status expanded on tap',
+    testWidgets('line density with stats keeps 2 collapsed lines and shows compact stats + full status on tap',
         (tester) async {
-      const stats = ':users: 169 ([green]+91 30d[/green]) · :live: 1.0.26';
+      const stats = ':users: 169 ([green]+91 30d[/green] · +8 24h) · :sales: 0 · :live: 1.0.26';
       const status = 'Hecho: Animux 1.0.26 publicada en Google Play y enviada a App Store.';
       final proj = _project('animux', status, stats: stats, icon: 'phone');
 
@@ -457,7 +464,10 @@ void main() {
       final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
       final collapsedHeight = tester.getSize(find.byType(ProjectCard)).height;
       expect(collapsedHeight, lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.line, scaler) + 0.01));
+      expect(tester.widget<ProjectStatusText>(find.byType(ProjectStatusText)).maxLines, 2);
       expect(find.byIcon(Icons.people_outline), findsOneWidget);
+      expect(find.byIcon(Icons.payments_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
       expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
 
       await tester.tap(find.byType(ProjectCard));

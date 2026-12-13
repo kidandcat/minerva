@@ -796,7 +796,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('status gets 3 lines with few projects, 2 lines at 19 projects, and expands on hover in ProjectsPanel',
+    testWidgets('collapsed cards permanently keep 2 lines across 4, 19 and 24 projects and expand on hover',
         (tester) async {
       manyProjects(4);
       const longRich =
@@ -811,7 +811,7 @@ void main() {
       final cardFinder = find.byKey(cardKey);
       final targetCard = tester.widget<ProjectCard>(cardFinder);
       expect(targetCard.density, ProjectDensity.full);
-      expect(targetCard.effectiveStatusMaxLines, 3);
+      expect(targetCard.effectiveStatusMaxLines, 2);
       final collapsedH = tester.getRect(cardFinder).height;
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -829,7 +829,7 @@ void main() {
       expect(tester.getRect(cardFinder).height, closeTo(collapsedH, 0.5));
       await tester.pumpWidget(const SizedBox());
 
-      // With 19 projects at 1512x930, layout steps smoothly to full/2-lines across both columns.
+      // With 19 projects at 1512x930, layout stays at full/2-lines across both columns.
       manyProjects(19);
       await panel(tester, const Size(1512, 930));
       final visible19 = verifyProjectCards(tester, const Size(1512, 930));
@@ -837,6 +837,18 @@ void main() {
       final card19 = tester.widget<ProjectCard>(find.byKey(ProjectCard.keyFor(visible19.first)));
       expect(card19.density, ProjectDensity.full);
       expect(card19.effectiveStatusMaxLines, 2);
+      await tester.pumpWidget(const SizedBox());
+
+      // With 24 projects at a tight 1512x860 desktop height, density tightens without ever dropping to 1 line.
+      manyProjects(24);
+      store.setProjectStats('proyecto-00', ':users: 45 ([green]+25 30d[/green] · +0 24h) · :sales: 0/100 · :live: 1.0.17');
+      await panel(tester, const Size(1512, 860));
+      final visible24 = verifyProjectCards(tester, const Size(1512, 860));
+      expect(visible24, hasLength(24));
+      for (final p in visible24) {
+        final c = tester.widget<ProjectCard>(find.byKey(ProjectCard.keyFor(p)));
+        expect(c.effectiveStatusMaxLines, 2);
+      }
       await tester.pumpWidget(const SizedBox());
     });
 

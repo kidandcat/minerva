@@ -22,9 +22,9 @@ typedef ProjectsBoardLayout = ({
 /// The board floating around the idle orb:
 /// - up to two side columns of projects ([Workers.projectsBoard]), using the left column first
 ///   and spilling cleanly across left and right when needed;
-/// - each project shows a 2–3 line persistent status (stepping down with density when tight, and
-///   expanding smoothly on hover or tap when truncated), or integrated active worker info while a
-///   worker runs in it;
+/// - each project permanently shows up to 2 lines of stats (or status when stats are unset) in
+///   its collapsed state, stepping down only padding/gaps when tight and expanding smoothly on
+///   hover or tap to show the full status, or integrated active worker info while a worker runs;
 /// - a temporary strip above the orb ([AdHocWorkersStrip]) for running or recently finished
 ///   ad-hoc workers that do not belong to a project.
 class ProjectsPanel extends StatefulWidget {
@@ -33,11 +33,9 @@ class ProjectsPanel extends StatefulWidget {
   final Workers workers;
 
   static const _steps = <(ProjectDensity, int)>[
-    (ProjectDensity.full, 3),
-    (ProjectDensity.full, 2),
-    (ProjectDensity.snug, 2),
-    (ProjectDensity.snug, 1),
-    (ProjectDensity.line, 1),
+    (ProjectDensity.full, ProjectCard.collapsedMaxLines),
+    (ProjectDensity.snug, ProjectCard.collapsedMaxLines),
+    (ProjectDensity.line, ProjectCard.collapsedMaxLines),
   ];
 
   /// Expands any project with multiple running workers into one card per running worker so each
@@ -62,10 +60,10 @@ class ProjectsPanel extends StatefulWidget {
       ];
 
   /// Distributes [projects] (expanding multi-worker projects into one card per running worker)
-  /// across one column (at [ProjectDensity.full] with 3 status lines when all fit) or two columns
-  /// (stepping from [ProjectDensity.full] 3/2 lines through [ProjectDensity.snug] 2/1 lines down
-  /// to [ProjectDensity.line] until all fit, else capping at two columns of [ProjectDensity.line]
-  /// plus [overflow]).
+  /// across one column (at [ProjectDensity.full] with 2 collapsed lines when all fit) or two
+  /// columns (stepping [ProjectDensity.full] → [ProjectDensity.snug] → [ProjectDensity.line]
+  /// while keeping 2 collapsed lines permanently until all fit, else capping at two columns of
+  /// [ProjectDensity.line] plus [overflow]).
   static ProjectsBoardLayout layout(
     List<ProjectInfo> projects,
     double height,
@@ -74,7 +72,13 @@ class ProjectsPanel extends StatefulWidget {
   }) {
     final cards = expand(projects);
     if (cards.isEmpty || height <= 0) {
-      return (density: ProjectDensity.full, statusMaxLines: 3, left: const [], right: const [], overflow: 0);
+      return (
+        density: ProjectDensity.full,
+        statusMaxLines: ProjectCard.collapsedMaxLines,
+        left: const [],
+        right: const [],
+        overflow: 0,
+      );
     }
 
     double colHeight(List<ProjectInfo> items, ProjectDensity d, int lines) {
@@ -100,8 +104,14 @@ class ProjectsPanel extends StatefulWidget {
       return n;
     }
 
-    if (colHeight(cards, ProjectDensity.full, 3) <= height) {
-      return (density: ProjectDensity.full, statusMaxLines: 3, left: cards, right: const [], overflow: 0);
+    if (colHeight(cards, ProjectDensity.full, ProjectCard.collapsedMaxLines) <= height) {
+      return (
+        density: ProjectDensity.full,
+        statusMaxLines: ProjectCard.collapsedMaxLines,
+        left: cards,
+        right: const [],
+        overflow: 0,
+      );
     }
 
     if (twoColumns) {
@@ -147,7 +157,7 @@ class ProjectsPanel extends StatefulWidget {
     }
 
     const d = ProjectDensity.line;
-    const lines = 1;
+    const lines = ProjectCard.collapsedMaxLines;
     if (!twoColumns) {
       final fitAll = fittingCount(cards, d, lines, height);
       if (fitAll >= cards.length) {
@@ -189,17 +199,17 @@ class ProjectsPanel extends StatefulWidget {
 
 /// How much a project card says, from the most to the least.
 enum ProjectDensity {
-  /// Idle: name, status icon/time, and up to 2–3 lines of status.
-  /// Active: name, spinner + elapsed, worker title, 2-line progress note, model (+extra) (~113 px).
+  /// Idle: name, status icon/time, and up to 2 lines of stats/status (~72 px).
+  /// Active: name, spinner + elapsed, worker title, 2-line progress note, model (~113 px).
   full(8, 8),
 
-  /// Idle: tighter padding with up to 1–2 lines of status.
+  /// Idle: tighter padding with up to 2 lines of stats/status (~66 px).
   /// Active: name, spinner + elapsed, 1-line title + model, 1-line progress note (~68 px).
   snug(6, 6),
 
-  /// Idle: single row with name · status + time (~30 px).
+  /// Idle: compact padding while still keeping up to 2 lines of stats/status (~62 px).
   /// Active cards never go below [snug], so active worker progress stays visible.
-  line(5, 4);
+  line(4, 4);
 
   const ProjectDensity(this.padding, this.gap);
 
@@ -356,7 +366,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
             ? ProjectsPanel.layout(_projects, math.max(0.0, box.maxHeight - 26), scaler)
             : (
                 density: ProjectDensity.full,
-                statusMaxLines: 3,
+                statusMaxLines: ProjectCard.collapsedMaxLines,
                 left: const <ProjectInfo>[],
                 right: const <ProjectInfo>[],
                 overflow: 0,
@@ -463,13 +473,13 @@ class ProjectCardExpansion extends ChangeNotifier {
 
 /// A project's card in [ProjectsPanel] or [RemoteProjectsPage], at a [ProjectDensity].
 ///
-/// Idle cards show [ProjectInfo.stats] when set (up to 2 lines in [ProjectDensity.full]/[ProjectDensity.snug],
-/// or 1 inline in [ProjectDensity.line]), otherwise up to [effectiveStatusMaxLines] lines of
-/// [ProjectInfo.status] (3 by default in [ProjectDensity.full], 2 in [ProjectDensity.snug], 1 inline
-/// in [ProjectDensity.line]). Hovering (macOS) or tapping smoothly expands the card to show the full
-/// [ProjectInfo.status] (with compact [ProjectInfo.stats] above it when both exist) without breaking
-/// surrounding layout or scroll. When [expansion] is shared across cards, expanding one card
-/// automatically collapses any previously expanded card.
+/// Idle cards permanently show up to [collapsedMaxLines] (2) lines of [ProjectInfo.stats] when
+/// set, otherwise up to [effectiveStatusMaxLines] (2 by default across all densities) lines of
+/// [ProjectInfo.status], so metrics stay readable without premature clipping. Hovering (macOS) or
+/// tapping smoothly expands the card to show the full [ProjectInfo.status] (with compact
+/// [ProjectInfo.stats] above it when both exist) without breaking surrounding layout or scroll.
+/// When [expansion] is shared across cards, expanding one card automatically collapses any
+/// previously expanded card.
 class ProjectCard extends StatefulWidget {
   const ProjectCard({
     super.key,
@@ -499,12 +509,11 @@ class ProjectCard extends StatefulWidget {
   static const _smallSize = 12.0, _smallHeight = 1.3, _noteHeight = 1.35;
   static const _icon = 14.0, _detailIcon = 12.0;
 
-  /// Default collapsed line budget for an idle project's status at [density].
-  static int defaultStatusMaxLines(ProjectDensity density) => switch (density) {
-        ProjectDensity.full => 3,
-        ProjectDensity.snug => 2,
-        ProjectDensity.line => 1,
-      };
+  /// Permanent collapsed line budget for idle project cards on macOS and mobile.
+  static const collapsedMaxLines = 2;
+
+  /// Default collapsed line budget for an idle project's body at [density].
+  static int defaultStatusMaxLines(ProjectDensity density) => collapsedMaxLines;
 
   int get effectiveStatusMaxLines => statusMaxLines ?? defaultStatusMaxLines(density);
 
@@ -536,7 +545,7 @@ class ProjectCard extends StatefulWidget {
     final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
     final notes = (scaler.scale(_smallSize) * _noteHeight * 2).ceilToDouble();
     final baseLines = statusMaxLines ?? defaultStatusMaxLines(density);
-    final lines = p.hasStats ? math.min(baseLines, 2) : baseLines;
+    final lines = p.hasStats ? math.min(baseLines, collapsedMaxLines) : baseLines;
     final statusBlock = small * lines;
     final box = 2 + 2 * density.padding;
     final row1 = math.max(name, math.max(_icon, small));
@@ -555,12 +564,8 @@ class ProjectCard extends StatefulWidget {
           };
     }
     final hasBody = p.hasStats || p.status.isNotEmpty;
-    return box +
-        switch (density) {
-          ProjectDensity.full => row1 + (hasBody ? 4 + statusBlock : 0),
-          ProjectDensity.snug => row1 + (hasBody ? 2 + statusBlock : 0),
-          ProjectDensity.line => row1,
-        };
+    final bodyGap = density == ProjectDensity.full ? 4.0 : 2.0;
+    return box + row1 + (hasBody ? bodyGap + statusBlock : 0);
   }
 
   /// "ahora mismo", "hace 5 min", "hace 2 h", "ayer", "hace 3 días".
@@ -654,56 +659,6 @@ class _ProjectCardState extends State<ProjectCard> {
         alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
       );
     }
-  }
-
-  bool _lineStatusOverflows({
-    required ProjectInfo p,
-    required String text,
-    required double contentWidth,
-    required bool hasStatusIcon,
-    required String whenText,
-    required TextStyle resolvedName,
-    required TextStyle resolvedSmall,
-    required TextDirection textDirection,
-    required TextScaler textScaler,
-  }) {
-    if (text.isEmpty || !contentWidth.isFinite || contentWidth <= 0) return false;
-    final whenPainter = TextPainter(
-      text: TextSpan(text: whenText, style: resolvedSmall),
-      maxLines: 1,
-      textDirection: textDirection,
-      textScaler: textScaler,
-    )..layout();
-    final whenW = whenPainter.width.ceilToDouble();
-    whenPainter.dispose();
-
-    // folder (14) + gap (8) + gap before status/time (8) + optional status icon (14 + 5) + time.
-    final fixed = ProjectCard._icon + 8 + 8 + (hasStatusIcon ? ProjectCard._icon + 5 : 0) + whenW;
-    final titleWidth = math.max(0.0, contentWidth - fixed);
-    if (titleWidth <= 0) return true;
-
-    final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
-    final built = ProjectStatusMarkup.buildSpans(text, inlineStatusStyle, textScaler: textScaler);
-    final painter = TextPainter(
-      text: TextSpan(
-        style: resolvedName,
-        children: [
-          TextSpan(text: p.name),
-          const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
-          TextSpan(style: inlineStatusStyle, children: built.spans),
-        ],
-      ),
-      maxLines: 1,
-      textDirection: textDirection,
-      textScaler: textScaler,
-    );
-    if (built.placeholders.isNotEmpty) {
-      painter.setPlaceholderDimensions(built.placeholders);
-    }
-    painter.layout(maxWidth: titleWidth);
-    final exceeded = painter.didExceedMaxLines;
-    painter.dispose();
-    return exceeded;
   }
 
   @override
@@ -851,8 +806,8 @@ class _ProjectCardState extends State<ProjectCard> {
       );
     }
 
-    // Idle project card: shows stats (up to 2 lines) when present, else status (2-3 adaptive lines);
-    // expanding via hover/tap reveals full status (with compact stats above it when both exist).
+    // Idle project card: permanently shows up to 2 lines of stats when present, else up to 2 lines
+    // of status; expanding via hover/tap reveals full status (with compact stats above it when both exist).
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final collapsedLines = widget.effectiveStatusMaxLines;
@@ -860,9 +815,9 @@ class _ProjectCardState extends State<ProjectCard> {
     final hasStats = stats.isNotEmpty;
     final hasDistinctStatus = p.status.isNotEmpty && p.status.trim() != stats;
     final collapsedText = hasStats ? stats : p.status;
-    final collapsedLimit = hasStats ? math.min(collapsedLines, 2) : collapsedLines;
+    final collapsedLimit = hasStats ? math.min(collapsedLines, ProjectCard.collapsedMaxLines) : collapsedLines;
     final statusStyle = small?.copyWith(
-      color: density == ProjectDensity.snug ? Colors.white60 : Colors.white70,
+      color: density == ProjectDensity.full ? Colors.white70 : Colors.white60,
     );
     final compactStatsStyle = small?.copyWith(
       fontSize: 11.0,
@@ -871,8 +826,6 @@ class _ProjectCardState extends State<ProjectCard> {
     );
     final expandedStatusStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.85));
     final resolvedStatus = defaultText.merge(statusStyle);
-    final resolvedName = defaultText.merge(nameStyle);
-    final resolvedSmall = defaultText.merge(small);
 
     Widget buildExpandedBody() {
       if (hasStats && hasDistinctStatus) {
@@ -905,103 +858,41 @@ class _ProjectCardState extends State<ProjectCard> {
         final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
         final canExpand = collapsedText.isNotEmpty &&
             ((hasStats && hasDistinctStatus) ||
-                (density == ProjectDensity.line
-                    ? _lineStatusOverflows(
-                        p: p,
-                        text: collapsedText,
-                        contentWidth: contentWidth,
-                        hasStatusIcon: statusWidget != null,
-                        whenText: whenText,
-                        resolvedName: resolvedName,
-                        resolvedSmall: resolvedSmall,
-                        textDirection: textDirection,
-                        textScaler: textScaler,
-                      )
-                    : ProjectStatusMarkup.exceedsMaxLines(
-                        collapsedText,
-                        style: resolvedStatus,
-                        maxLines: collapsedLimit,
-                        maxWidth: contentWidth,
-                        textDirection: textDirection,
-                        textScaler: textScaler,
-                      )));
+                ProjectStatusMarkup.exceedsMaxLines(
+                  collapsedText,
+                  style: resolvedStatus,
+                  maxLines: collapsedLimit,
+                  maxWidth: contentWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ));
         final expanded = canExpand && _wantsExpanded;
 
-        final Widget titleWidget;
-        if (density == ProjectDensity.line && !expanded) {
-          final inlineStatusStyle = resolvedName.copyWith(color: Colors.white54, fontWeight: FontWeight.normal);
-          final built = ProjectStatusMarkup.hasMarkup(collapsedText)
-              ? ProjectStatusMarkup.buildSpans(collapsedText, inlineStatusStyle, textScaler: textScaler).spans
-              : <InlineSpan>[TextSpan(text: collapsedText)];
-          titleWidget = Text.rich(
-            TextSpan(children: [
-              TextSpan(text: p.name),
-              if (collapsedText.isNotEmpty) ...[
-                const TextSpan(text: ' · ', style: TextStyle(color: Colors.white38)),
-                TextSpan(
-                  style: const TextStyle(color: Colors.white54, fontWeight: FontWeight.normal),
-                  children: built,
-                ),
-              ],
-            ]),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: nameStyle,
-          );
-        } else {
-          titleWidget = Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle);
-        }
-
-        final header = buildHeader(titleWidget);
-        final List<Widget> children;
-        if (density == ProjectDensity.line) {
-          children = [
-            header,
-            if (collapsedText.isNotEmpty)
-              AnimatedSize(
-                duration: _expandDuration,
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topLeft,
-                onEnd: () {
-                  if (expanded) _ensureVisible();
-                },
+        final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
+        final children = [
+          header,
+          if (collapsedText.isNotEmpty) ...[
+            SizedBox(height: density == ProjectDensity.full ? 4 : 2),
+            AnimatedSize(
+              duration: _expandDuration,
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              onEnd: () {
+                if (expanded) _ensureVisible();
+              },
+              child: SizedBox(
+                width: double.infinity,
                 child: expanded
-                    ? SizedBox(
-                        width: double.infinity,
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: buildExpandedBody(),
-                        ),
-                      )
-                    : const SizedBox(width: double.infinity, height: 0),
+                    ? buildExpandedBody()
+                    : ProjectStatusText(
+                        collapsedText,
+                        style: statusStyle,
+                        maxLines: collapsedLimit,
+                      ),
               ),
-          ];
-        } else {
-          children = [
-            header,
-            if (collapsedText.isNotEmpty) ...[
-              SizedBox(height: density == ProjectDensity.full ? 4 : 2),
-              AnimatedSize(
-                duration: _expandDuration,
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topLeft,
-                onEnd: () {
-                  if (expanded) _ensureVisible();
-                },
-                child: SizedBox(
-                  width: double.infinity,
-                  child: expanded
-                      ? buildExpandedBody()
-                      : ProjectStatusText(
-                          collapsedText,
-                          style: statusStyle,
-                          maxLines: collapsedLimit,
-                        ),
-                ),
-              ),
-            ],
-          ];
-        }
+            ),
+          ],
+        ];
 
         return MouseRegion(
           cursor: canExpand ? SystemMouseCursors.click : MouseCursor.defer,

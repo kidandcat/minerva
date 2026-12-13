@@ -117,6 +117,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     key: ValueKey('p:${p.name}'),
                     project: p,
                     density: ProjectDensity.full,
+                    statusMaxLines: ProjectCard.collapsedMaxLines,
                     now: now,
                     expansion: _expansion,
                   )),

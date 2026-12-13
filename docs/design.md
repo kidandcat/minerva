@@ -1629,14 +1629,14 @@ full-screen JARVIS-style animation that reacts to sound. It is the app's "face".
   - **Multi-line rich project status & integrated active worker info** (`ProjectCard`, `ProjectStatusText`):
     - Idle project: name, optional status icon + relative time, and a two-view body separating
       metrics (`stats`) from latest activity (`status`):
-      - Collapsed: when `stats` is set (`project_status.stats`, synced to mobile via `SentProjects`),
-        shows `stats` in up to 2 lines (`full`/`snug`, or inline `name · stats` in `line`);
-        otherwise shows up to 2–3 lines of `status` (`project_status.status`, else distilled from the
-        latest finished worker's result/progress, else the README's first line). `ProjectsPanel.layout`
-        steps cleanly from `full` (3 lines / 2 lines for stats, then 2 lines) → `snug` (2 lines, then
-        1 line) → `line` (single inline row) as needed; mobile `RemoteProjectsPage` uses `full`.
-        Each card shows the project's custom Material icon (`ProjectIcons.resolve(p.icon)`, defaulting
-        to `Icons.folder_outlined`).
+      - Collapsed: permanently shows up to 2 lines (`ProjectCard.collapsedMaxLines = 2`, never
+        stepping down to 1 line or inline truncation) of `stats` when set (`project_status.stats`,
+        synced to mobile via `SentProjects`), otherwise up to 2 lines of `status`
+        (`project_status.status`, else distilled from the latest finished worker's result/progress,
+        else the README's first line). `ProjectsPanel.layout` steps padding/gaps cleanly from `full`
+        → `snug` → `line` while keeping 2 collapsed lines throughout; mobile `RemoteProjectsPage`
+        uses `full` with `statusMaxLines: 2`. Each card shows the project's custom Material icon
+        (`ProjectIcons.resolve(p.icon)`, defaulting to `Icons.folder_outlined`).
       - Expanded (hover on macOS or tap/click, coordinated accordion-style via `ProjectCardExpansion`
         across both desktop columns and the mobile list so at most one card is expanded at a time):
         cards with `stats` are always expandable to show compact `stats` on top (separated by a
