@@ -1,10 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/voice/speech_hold.dart';
 
 void main() {
   group('waits', () {
-    test('only with the wake word mode or mic muted, somebody talking and her voice not out yet', () {
+    test('waits whenever somebody is already speaking (any mode) or during mic-muted cooldown', () {
       expect(SpeechHold.waits(wakeActive: true, userSpeaking: true, speaking: false, telegram: false), isTrue);
+      expect(SpeechHold.waits(wakeActive: false, userSpeaking: true, speaking: false, telegram: false), isTrue);
       expect(
         SpeechHold.waits(wakeActive: false, micMuted: true, userSpeaking: true, speaking: false, telegram: false),
         isTrue,
@@ -45,8 +48,8 @@ void main() {
       );
     });
 
-    test('not without the wake word mode, nor when nobody talks', () {
-      expect(SpeechHold.waits(wakeActive: false, userSpeaking: true, speaking: false, telegram: false), isFalse);
+    test('does not wait when nobody talks', () {
+      expect(SpeechHold.waits(wakeActive: false, userSpeaking: false, speaking: false, telegram: false), isFalse);
       expect(SpeechHold.waits(wakeActive: true, userSpeaking: false, speaking: false, telegram: false), isFalse);
     });
 
@@ -56,11 +59,59 @@ void main() {
     });
   });
 
-  group('defaults', () {
-    test('uses 600 ms for normal wake-word silence and 4500 ms for mic-muted silence', () {
-      final hold = SpeechHold(release: (_) {});
+  group('defaults and CSMA/CD random backoff', () {
+    test('uses 600 ms normal silence and random 3–6 s retry backoff by default', () {
+      final hold = SpeechHold(release: (_) {}, random: math.Random(42));
       expect(hold.silence, const Duration(milliseconds: 600));
-      expect(hold.mutedSilence, const Duration(milliseconds: 4500));
+      expect(hold.mutedSilenceMin, const Duration(seconds: 3));
+      expect(hold.mutedSilenceMax, const Duration(seconds: 6));
+      expect(hold.fixedMutedSilence, isNull);
+
+      final samples = {for (var i = 0; i < 40; i++) hold.nextMutedSilence()};
+      for (final d in samples) {
+        expect(d.inMilliseconds, greaterThanOrEqualTo(3000));
+        expect(d.inMilliseconds, lessThanOrEqualTo(6000));
+      }
+      expect(samples.length, greaterThan(10), reason: 'backoff must vary randomly to desynchronize peer Minervas');
+    });
+
+    test('randomBackoff stays within [min, max] and degenerates cleanly when min >= max', () {
+      expect(
+        SpeechHold.randomBackoff(
+          min: const Duration(milliseconds: 500),
+          max: const Duration(milliseconds: 500),
+        ),
+        const Duration(milliseconds: 500),
+      );
+
+      final rng = math.Random(7);
+      for (var i = 0; i < 100; i++) {
+        final d = SpeechHold.randomBackoff(
+          min: const Duration(seconds: 3),
+          max: const Duration(seconds: 6),
+          random: rng,
+        );
+        expect(d.inMilliseconds, inInclusiveRange(3000, 6000));
+      }
+    });
+
+    test('userStopped(muted: true) uses randomized backoff range when no fixed override is set', () async {
+      final released = <List<HeldSentence>>[];
+      final hold = SpeechHold(
+        release: released.add,
+        silence: const Duration(milliseconds: 10),
+        mutedSilenceMin: const Duration(milliseconds: 60),
+        mutedSilenceMax: const Duration(milliseconds: 120),
+        random: math.Random(1),
+      );
+      addTearDown(hold.clear);
+
+      hold.add(1, 'Hola.', capped: false);
+      hold.userStopped(muted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+      expect(released, isEmpty, reason: 'must wait at least mutedSilenceMin');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(released, hasLength(1));
     });
   });
 

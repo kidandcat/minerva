@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -422,11 +423,18 @@ void main() {
       return (assistant, audioCalls);
     }
 
-    test('default silence durations keep 600 ms unmuted and use 4500 ms while micMuted', () {
-      final assistant = Assistant(models: ModelStore());
+    test('default silence durations keep 600 ms unmuted and use random 3–6 s retry backoff', () {
+      final assistant = Assistant(models: ModelStore(), retryRandom: math.Random(123));
       addTearDown(assistant.dispose);
       expect(assistant.speechSilence, const Duration(milliseconds: 600));
-      expect(assistant.mutedSpeechSilence, const Duration(milliseconds: 4500));
+      expect(assistant.mutedSpeechSilenceMin, const Duration(seconds: 3));
+      expect(assistant.mutedSpeechSilenceMax, const Duration(seconds: 6));
+
+      final samples = {for (var i = 0; i < 30; i++) assistant.nextRetrySilence()};
+      for (final d in samples) {
+        expect(d.inMilliseconds, inInclusiveRange(3000, 6000));
+      }
+      expect(samples.length, greaterThan(10));
     });
 
     test('waits before speaking while someone is talking in micMuted, then speaks after silence', () async {
@@ -675,6 +683,159 @@ void main() {
       // Should release after normalSilence (well before mutedSpeechSilence).
       await Future<void>.delayed(normalSilence * 2);
       expect(spoken, ['Respuesta normal.']);
+    });
+
+    test('pre-check holds reply in unmuted mode when VAD already detected speech before speaking', () async {
+      final (assistant, audioCalls) = await startAudioAssistant();
+      final spoken = <String>[];
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+
+      // Somebody is already speaking (VAD SpeechStarted) before Minerva starts her reply.
+      assistant.handleHeardForTest(SpeechStarted());
+      expect(assistant.userSpeakingForTest, isTrue);
+
+      assistant.sayForTest('Hola, tengo una noticia.');
+      expect(spoken, isEmpty, reason: 'must not start TTS over active VAD speech');
+      expect(assistant.speechHoldingForTest, isTrue);
+      expect(audioCalls.where((c) => c == 'play'), isEmpty);
+
+      // Once room speech drops and backoff elapses, Minerva speaks cleanly.
+      assistant.handleHeardForTest(SpeechDropped());
+      await Future<void>.delayed(silence * 2);
+      expect(assistant.speechHoldingForTest, isFalse);
+      expect(spoken, ['Hola, tengo una noticia.']);
+    });
+
+    test('pre-check before TTS playback holds audio when live incoming voice starts mid-synthesis', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final audioCalls = <String>[];
+      messenger.setMockMethodCallHandler(audioChannel, (call) async {
+        audioCalls.add(call.method);
+        if (call.method == 'start') return 'in=16000Hz play=1000Hz';
+        return null;
+      });
+      messenger.setMockStreamHandler(
+        audioEvents,
+        MockStreamHandler.inline(onListen: (args, events) {}, onCancel: (args) {}),
+      );
+      messenger.setMockMethodCallHandler(windowChannel, (call) async => null);
+
+      final assistant = Assistant(
+        models: ModelStore(),
+        speechSilence: normalSilence,
+        mutedSpeechSilence: silence,
+        incomingVoiceEndSilence: const Duration(milliseconds: 50),
+      );
+      addTearDown(() async {
+        await assistant.audio.shutdown();
+        assistant.dispose();
+      });
+      await assistant.audio.start(playRate: 1000);
+      assistant.speakForTest = (gen, text, lang) {};
+      final gen = assistant.generationForTest;
+
+      // TTS synthesis starts while quiet, then live incoming voice arrives before Silero VAD fires.
+      assistant.sayForTest('Aviso antes de hablar.');
+      final loud = Float32List(512)..fillRange(0, 512, 0.14);
+      assistant.handleMicForTest(loud);
+      assistant.handleMicForTest(loud);
+      assistant.handleMicForTest(loud);
+      expect(assistant.incomingVoiceActiveForTest, isTrue);
+
+      // TTS audio chunk arrives right now: pre-check pauses & buffers instead of calling audio.play.
+      assistant.handleSpeechForTest(Speech(gen, 'Aviso antes de hablar.', Float32List(200)));
+      await pumpEventQueue();
+      expect(audioCalls.where((c) => c == 'play'), isEmpty);
+      expect(assistant.speechPausedForTest, isTrue);
+
+      // Incoming voice stops (50 ms) + backoff (120 ms) -> plays buffered TTS cleanly.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(assistant.speechPausedForTest, isFalse);
+      expect(audioCalls.where((c) => c == 'play'), hasLength(1));
+    });
+
+    test('pre-check detects live incoming mic voice before Silero VAD onset and waits before speaking', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final audioCalls = <String>[];
+      messenger.setMockMethodCallHandler(audioChannel, (call) async {
+        audioCalls.add(call.method);
+        if (call.method == 'start') return 'in=16000Hz play=1000Hz';
+        return null;
+      });
+      messenger.setMockStreamHandler(
+        audioEvents,
+        MockStreamHandler.inline(onListen: (args, events) {}, onCancel: (args) {}),
+      );
+      messenger.setMockMethodCallHandler(windowChannel, (call) async => null);
+
+      final assistant = Assistant(
+        models: ModelStore(),
+        speechSilence: normalSilence,
+        mutedSpeechSilence: silence,
+        incomingVoiceEndSilence: const Duration(milliseconds: 50),
+      );
+      addTearDown(() async {
+        await assistant.audio.shutdown();
+        assistant.dispose();
+      });
+      await assistant.audio.start(playRate: 1000);
+      final spoken = <String>[];
+      assistant.speakForTest = (gen, text, lang) => spoken.add(text);
+
+      // Feed 3 frames of 512 samples (96 ms) with clear incoming speech energy (no SpeechStarted yet).
+      final loud = Float32List(512)..fillRange(0, 512, 0.14);
+      assistant.handleMicForTest(loud);
+      assistant.handleMicForTest(loud);
+      assistant.handleMicForTest(loud);
+      expect(assistant.incomingVoiceActiveForTest, isTrue);
+      expect(assistant.userSpeakingForTest, isFalse);
+
+      // Reply becomes ready: pre-check holds it instead of starting TTS over the incoming voice.
+      assistant.sayForTest('Te cuento luego.');
+      expect(spoken, isEmpty);
+      expect(assistant.speechHoldingForTest, isTrue);
+      expect(audioCalls.where((c) => c == 'play'), isEmpty);
+
+      // Incoming voice stops (50 ms end silence) + backoff (120 ms) -> finally speaks cleanly.
+      await Future<void>.delayed(const Duration(milliseconds: 240));
+      expect(assistant.incomingVoiceActiveForTest, isFalse);
+      expect(spoken, ['Te cuento luego.']);
+    });
+
+    test('retry backoff samples fresh random values in [3 s, 6 s] when no fixed override is given', () async {
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(audioChannel, (call) async {
+        if (call.method == 'start') return 'in=16000Hz play=1000Hz';
+        return null;
+      });
+      messenger.setMockStreamHandler(
+        audioEvents,
+        MockStreamHandler.inline(onListen: (args, events) {}, onCancel: (args) {}),
+      );
+      messenger.setMockMethodCallHandler(windowChannel, (call) async => null);
+
+      final a = Assistant(models: ModelStore(), retryRandom: math.Random(11));
+      final b = Assistant(models: ModelStore(), retryRandom: math.Random(99));
+      addTearDown(() {
+        a.dispose();
+        b.dispose();
+      });
+      a.flushListenerForTest = () async {};
+      b.flushListenerForTest = () async {};
+      a.setMicMuted(true);
+      b.setMicMuted(true);
+      await pumpEventQueue();
+
+      a.handleHeardForTest(SpeechStarted());
+      a.handleHeardForTest(SpeechDropped());
+      b.handleHeardForTest(SpeechStarted());
+      b.handleHeardForTest(SpeechDropped());
+
+      final delayA = a.activeRetryDelayForTest!;
+      final delayB = b.activeRetryDelayForTest!;
+      expect(delayA.inMilliseconds, inInclusiveRange(3000, 6000));
+      expect(delayB.inMilliseconds, inInclusiveRange(3000, 6000));
+      expect(delayA, isNot(delayB), reason: 'independent Minervas must pick different backoff delays');
     });
   });
 }

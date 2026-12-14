@@ -58,6 +58,7 @@ import '../voice/model_store.dart';
 import '../voice/biometrics.dart';
 import '../voice/speaker.dart';
 import '../voice/speaker_id.dart';
+import '../voice/noise_floor.dart';
 import '../voice/speech_hold.dart';
 import '../voice/voice_gate.dart';
 import '../voice/voice_levels.dart';
@@ -84,8 +85,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     this.voice = defaultVoice,
     DesktopWindow? window,
     this.speechSilence = const Duration(milliseconds: 600),
-    this.mutedSpeechSilence = const Duration(milliseconds: 4500),
-  }) : window = window ?? DesktopWindow();
+    Duration? mutedSpeechSilence,
+    this.mutedSpeechSilenceMin = SpeechHold.defaultMinBackoff,
+    this.mutedSpeechSilenceMax = SpeechHold.defaultMaxBackoff,
+    this.retryRandom,
+    this.incomingVoiceOnset = const Duration(milliseconds: 96),
+    this.incomingVoiceEndSilence = const Duration(milliseconds: 400),
+    this.incomingVoiceThreshold = 0.03,
+  })  : window = window ?? DesktopWindow(),
+        _fixedMutedSpeechSilence = mutedSpeechSilence;
 
   final ModelStore models;
 
@@ -241,6 +249,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   @visibleForTesting
   bool get speechHoldingForTest => _speechHold.holding;
+
+  @visibleForTesting
+  bool get incomingVoiceActiveForTest => _incomingVoiceActive;
+
+  @visibleForTesting
+  Duration? get activeRetryDelayForTest => _activeRetryDelay;
 
   @visibleForTesting
   int get generationForTest => _generation;
@@ -543,22 +557,55 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Float32List? _earcon;
 
   final Duration speechSilence;
-  final Duration mutedSpeechSilence;
+  final Duration? _fixedMutedSpeechSilence;
+  final Duration mutedSpeechSilenceMin;
+  final Duration mutedSpeechSilenceMax;
+  final math.Random? retryRandom;
 
-  /// With the wake word mode on or the mic muted, a reply ready while somebody speaks waits
-  /// for them to stop before Minerva starts talking (see [SpeechHold]).
+  /// Fast local pre-check parameters for detecting incoming room voice before Silero VAD's
+  /// `minSpeechDuration` elapses, preventing Minerva from starting TTS playback over active speech.
+  final Duration incomingVoiceOnset;
+  final Duration incomingVoiceEndSilence;
+  final double incomingVoiceThreshold;
+
+  /// Samples the next randomized CSMA/CD retry backoff in `[mutedSpeechSilenceMin, mutedSpeechSilenceMax]`
+  /// (3–6 s by default), or returns the fixed test override if one was passed.
+  Duration nextRetrySilence() =>
+      _fixedMutedSpeechSilence ??
+      SpeechHold.randomBackoff(
+        min: mutedSpeechSilenceMin,
+        max: mutedSpeechSilenceMax,
+        random: retryRandom,
+      );
+
+  /// A reply ready while somebody speaks waits for them to stop before Minerva starts talking
+  /// (see [SpeechHold]).
   late final _speechHold = SpeechHold(
     release: _sayHeld,
     silence: speechSilence,
-    mutedSilence: mutedSpeechSilence,
+    mutedSilence: _fixedMutedSpeechSilence,
+    mutedSilenceMin: mutedSpeechSilenceMin,
+    mutedSilenceMax: mutedSpeechSilenceMax,
+    random: retryRandom,
   );
 
-  /// While [micMuted], Minerva pauses playback instead of cancelling her reply when somebody
-  /// starts speaking; any TTS chunks that finish meanwhile queue here and resume after silence.
+  /// While [micMuted] or when the pre-check detects incoming speech right before TTS playback
+  /// begins, Minerva pauses playback and queues audio chunks here until silence + backoff.
   bool _speechPaused = false;
   final _pausedAudio = <Float32List>[];
   Timer? _resumeTimer;
   DateTime? _lastMutedSpeechEnd;
+  Duration? _activeRetryDelay;
+
+  final _micNoiseGate = NoiseFloorGate();
+  int _incomingOnsetSamples = 0;
+  bool _incomingVoiceActive = false;
+  Timer? _incomingVoiceSilenceTimer;
+
+  /// Whether VAD or live incoming mic energy currently indicates somebody is speaking.
+  bool get _someoneSpeaking => _userSpeaking || _incomingVoiceActive;
+
+  int get _incomingOnsetTargetSamples => (16000 * incomingVoiceOnset.inMilliseconds) ~/ 1000;
 
   /// Remaining silence required after the last detected room voice while [micMuted], or null if
   /// not muted or enough silence has already elapsed.
@@ -566,7 +613,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (!_micMuted) return null;
     final ended = _lastMutedSpeechEnd;
     if (ended == null) return null;
-    final left = mutedSpeechSilence - DateTime.now().difference(ended);
+    final wait = _activeRetryDelay ??= nextRetrySilence();
+    final left = wait - DateTime.now().difference(ended);
     return left > Duration.zero ? left : null;
   }
 
@@ -1527,6 +1575,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _onPhoneMic(Float32List samples) {
     if (_muted) return;
+    _observeIncomingVoice(samples);
     final hook = addListenerAudioForTest;
     if (hook != null) {
       hook(samples);
@@ -1731,6 +1780,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     unawaited(window.setMicMuted(m));
     if (m) {
       _lastMutedSpeechEnd = null;
+      _activeRetryDelay = null;
       if (!_playing || _speechPaused) presence.reset();
       if (_listenerReady || flushListenerForTest != null) {
         _flushingMic++;
@@ -1751,6 +1801,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       }
     } else {
       _lastMutedSpeechEnd = null;
+      _activeRetryDelay = null;
       _setListenerVadOnly(false);
       if (_flushingMic == 0) {
         if (_userSpeaking) _userSpeaking = false;
@@ -1800,6 +1851,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _onMic(Float32List samples) {
     if (_muted || onPhone) return;
+    _observeIncomingVoice(samples);
     final hook = addListenerAudioForTest;
     if (hook != null) {
       hook(samples);
@@ -1807,6 +1859,68 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _listener.add(samples);
     }
     if (!_micMuted && !audio.isPlaying) presence.addAudio(samples, 16000);
+  }
+
+  /// Tracks live incoming voice energy while Minerva is not playing so TTS playback pre-checks
+  /// catch ongoing speech immediately without waiting for Silero VAD's 250 ms onset + isolate hop.
+  void _observeIncomingVoice(Float32List samples) {
+    if (_playing) {
+      _incomingOnsetSamples = 0;
+      return;
+    }
+    _micNoiseGate.process(samples, speechActive: _someoneSpeaking);
+    final rms = NoiseFloorGate.rmsOf(samples);
+    final openThresh = math.max(incomingVoiceThreshold, _micNoiseGate.openThreshold);
+    final closeThresh = math.max(incomingVoiceThreshold * 0.6, _micNoiseGate.closeThreshold);
+
+    if (_incomingVoiceActive) {
+      if (rms >= closeThresh) _armIncomingVoiceSilenceTimer();
+      return;
+    }
+    if (rms >= openThresh) {
+      _incomingOnsetSamples += samples.length;
+      if (_incomingOnsetSamples >= _incomingOnsetTargetSamples) {
+        _incomingOnsetSamples = 0;
+        _incomingVoiceActive = true;
+        _lastMutedSpeechEnd = null;
+        _speechHold.userStarted();
+        _resumeTimer?.cancel();
+        _resumeTimer = null;
+        _armIncomingVoiceSilenceTimer();
+      }
+    } else if (_incomingOnsetSamples > 0 && rms < closeThresh) {
+      _incomingOnsetSamples = 0;
+    }
+  }
+
+  void _armIncomingVoiceSilenceTimer() {
+    _incomingVoiceSilenceTimer?.cancel();
+    _incomingVoiceSilenceTimer = Timer(incomingVoiceEndSilence, _onIncomingVoiceEnded);
+  }
+
+  void _clearIncomingVoice() {
+    _incomingOnsetSamples = 0;
+    _incomingVoiceActive = false;
+    _incomingVoiceSilenceTimer?.cancel();
+    _incomingVoiceSilenceTimer = null;
+  }
+
+  void _onIncomingVoiceEnded() {
+    _incomingVoiceSilenceTimer = null;
+    if (!_incomingVoiceActive) return;
+    _incomingVoiceActive = false;
+    if (_userSpeaking) return;
+    if (_micMuted || _speechPaused || _speechHold.holding) {
+      final delay = _activeRetryDelay = nextRetrySilence();
+      if (_micMuted) _lastMutedSpeechEnd = DateTime.now();
+      if (_speechHold.holding) {
+        _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : delay);
+      }
+      _scheduleResumeIfPaused(wait: delay);
+      _updatePresence();
+      _drainNotices();
+      notifyListeners();
+    }
   }
 
   void _onHeard(HeardEvent e) {
@@ -1824,11 +1938,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         case SpeechDropped():
         case Utterance():
           // Mic is muted: never dispatch commands, only track end of room speech so held or
-          // paused speech can proceed once silence returns.
+          // paused speech can proceed once silence + randomized backoff returns.
           _userSpeaking = false;
+          _clearIncomingVoice();
+          final delay = _activeRetryDelay = nextRetrySilence();
           _lastMutedSpeechEnd = DateTime.now();
-          _speechHold.userStopped(muted: true);
-          _scheduleResumeIfPaused();
+          _speechHold.userStopped(wait: delay);
+          _scheduleResumeIfPaused(wait: delay);
           _updatePresence();
           _drainNotices();
           notifyListeners();
@@ -1848,7 +1964,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _heardNothing();
       case Utterance():
         _userSpeaking = false;
-        _speechHold.userStopped(muted: _micMuted);
+        _clearIncomingVoice();
+        final utteranceDelay = _activeRetryDelay = nextRetrySilence();
+        _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : utteranceDelay);
         final wasBargeIn = _barged;
         _barged = false;
         // Not what is heard over Minerva's own voice (it may carry its echo).
@@ -1967,7 +2085,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// and whatever waited for the silence (notices, the status line) goes on.
   void _heardNothing() {
     _userSpeaking = false;
-    _speechHold.userStopped(muted: _micMuted);
+    _clearIncomingVoice();
+    final delay = _activeRetryDelay = nextRetrySilence();
+    _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : delay);
+    _scheduleResumeIfPaused(wait: delay);
     _barged = false;
     _carry = '';
     _updatePresence();
@@ -1995,16 +2116,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     presence.reset();
   }
 
-  void _scheduleResumeIfPaused() {
-    if (!_speechPaused || _userSpeaking) return;
+  void _scheduleResumeIfPaused({Duration? wait}) {
+    if (!_speechPaused || _someoneSpeaking) return;
     _resumeTimer?.cancel();
-    _resumeTimer = Timer(mutedSpeechSilence, _resumeSpeech);
+    final delay = wait ?? (_activeRetryDelay = nextRetrySilence());
+    _resumeTimer = Timer(delay, _resumeSpeech);
   }
 
   void _resumeSpeech() {
     _resumeTimer?.cancel();
     _resumeTimer = null;
     if (!_speechPaused) return;
+    if (_someoneSpeaking) {
+      debugPrint('voice: somebody is still talking before resume, staying paused');
+      return;
+    }
     debugPrint('voice: silence, resuming paused playback (${_pausedAudio.length} queued chunk(s))');
     _speechPaused = false;
     _resumeAudio();
@@ -2332,7 +2458,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         SpeechHold.waits(
           wakeActive: wakeActive,
           micMuted: _micMuted,
-          userSpeaking: _userSpeaking,
+          userSpeaking: _someoneSpeaking,
           recentlySpoke: mutedWait != null,
           speaking: speaking,
           telegram: _telegramTurn,
@@ -2340,7 +2466,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final wasHolding = _speechHold.holding;
       if (!wasHolding) debugPrint('voice: somebody is talking, the reply waits for silence');
       _speechHold.add(_generation, text, lang: lang, capped: !_micMuted);
-      if (!wasHolding && !_userSpeaking && mutedWait != null) {
+      if (!wasHolding && !_someoneSpeaking && mutedWait != null) {
         _speechHold.userStopped(wait: mutedWait);
       }
       return _updatePresence();
@@ -2369,7 +2495,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// in its turn instead if the sound went off meanwhile.
   void _sayHeld(List<HeldSentence> sentences) {
     final current = sentences.where((s) => s.generation == _generation).toList();
-    debugPrint('voice: ${_userSpeaking ? 'still talking after ${_speechHold.cap.inSeconds}s' : 'silence'}, '
+    if (_micMuted && _someoneSpeaking) {
+      // Uncapped polite mode: someone started talking right as the backoff timer fired — re-hold.
+      for (final s in current) {
+        _speechHold.add(s.generation, s.text, lang: s.lang, capped: false);
+      }
+      _updatePresence();
+      return;
+    }
+    debugPrint('voice: ${_someoneSpeaking ? 'still talking after ${_speechHold.cap.inSeconds}s' : 'silence'}, '
         'speaking ${current.length} held sentence(s)');
     for (final s in current) {
       _muted ? _hold(s.text) : _speak(s.text, lang: s.lang);
@@ -2606,11 +2740,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _updatePresence();
       return;
     }
-    if (_micMuted && _userSpeaking && !_telegramTurn) {
-      // Somebody started talking while TTS was synthesizing.
+    final mutedWait = _mutedSilenceRemaining;
+    if (!_playing && !_telegramTurn && (_someoneSpeaking || mutedWait != null)) {
+      // Pre-check before starting TTS playback: somebody is already speaking (VAD or live mic
+      // voice) or just finished within the backoff window. Hold playback instead of starting for
+      // an instant and immediately cutting off.
+      debugPrint('voice: pre-check detected incoming speech before TTS playback; waiting for silence');
       _speechPaused = true;
       _pausedAudio.add(s.samples);
+      if (!_someoneSpeaking) {
+        _scheduleResumeIfPaused(wait: mutedWait);
+      }
       _updatePresence();
+      notifyListeners();
       return;
     }
     if (_firstAudioAt == null) {
@@ -2722,7 +2864,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _pendingTts == 0 &&
       !_playing &&
       !_speechPaused &&
-      !_userSpeaking &&
+      !_someoneSpeaking &&
       _mutedSilenceRemaining == null &&
       !_muted &&
       !_speechHold.holding;
@@ -2777,6 +2919,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _projectsTick?.cancel();
     _speechHold.clear();
     _clearPause();
+    _clearIncomingVoice();
     _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();

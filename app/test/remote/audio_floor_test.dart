@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -329,15 +330,59 @@ void main() {
   });
 
   group('user-voice priority in multi-Minerva', () {
-    test('defaults use 450 ms pre-roll and 4500 ms post-interruption hold', () {
+    test('defaults use 450 ms pre-roll and randomized 3–6 s post-interruption hold', () {
       final backend = _FakeAudioBackend();
-      final floor = AudioFloor(backend: backend);
+      final floor = AudioFloor(backend: backend, random: math.Random(77));
       addTearDown(() async {
         floor.dispose();
         await backend.close();
       });
       expect(floor.preRollDuration, const Duration(milliseconds: 450));
-      expect(floor.userHoldDuration, const Duration(milliseconds: 4500));
+      expect(floor.userHoldMin, const Duration(seconds: 3));
+      expect(floor.userHoldMax, const Duration(seconds: 6));
+      expect(floor.fixedUserHoldDuration, isNull);
+
+      final samples = {for (var i = 0; i < 30; i++) floor.nextUserHoldDuration()};
+      for (final d in samples) {
+        expect(d.inMilliseconds, inInclusiveRange(3000, 6000));
+      }
+      expect(samples.length, greaterThan(10));
+    });
+
+    test('pre-check detects incoming speech before any Minerva starts playing and buffers TTS', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(
+        backend: backend,
+        postSpeechGuard: Duration.zero,
+        userVoiceEndSilence: const Duration(milliseconds: 60),
+      );
+      addTearDown(() async {
+        floor.dispose();
+        await backend.close();
+      });
+
+      floor.register('a', onMic: (_) {}, onOutput: (_, _) {}, onIdle: () {});
+      await floor.ensureStarted('a', 24000);
+
+      // Someone is already speaking in the room while AudioFloor is idle (no active speaker yet).
+      for (var i = 0; i < 3; i++) {
+        backend.emitMic(_chunk(0.14, 512));
+      }
+      await pumpEventQueue();
+      expect(floor.userSpeaking, isTrue);
+
+      // Minerva A tries to start speaking: must NOT call backend.play while voice is active.
+      final voiceA = _chunk(0.2);
+      floor.enqueueVoice('a', voiceA);
+      await pumpEventQueue();
+      expect(backend.played, isEmpty, reason: 'must wait before starting TTS when someone is already talking');
+      expect(floor.activeSpeaker, isNull);
+
+      // Once incoming speech ends, buffered audio plays cleanly.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(floor.userSpeaking, isFalse);
+      expect(floor.activeSpeaker, 'a');
+      expect(backend.played, [voiceA]);
     });
 
     test('A speaks -> user speaks over AEC -> A pauses immediately, B gets pre-roll + full phrase, A holds >= hold window', () async {

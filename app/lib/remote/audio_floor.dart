@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'dart:math' show max;
+import 'dart:math' show Random, max;
 
 import 'package:flutter/foundation.dart';
 
 import '../audio/native_audio.dart';
 import '../voice/noise_floor.dart';
+import '../voice/speech_hold.dart';
 
 /// Minimal audio engine contract shared by [NativeAudio] and test fakes behind [AudioFloor].
 abstract interface class AudioFloorBackend {
@@ -60,12 +61,16 @@ class AudioFloor extends ChangeNotifier {
     AudioFloorBackend? backend,
     this.postSpeechGuard = const Duration(milliseconds: 250),
     this.preRollDuration = const Duration(milliseconds: 450),
-    this.userHoldDuration = const Duration(milliseconds: 4500),
+    Duration? userHoldDuration,
+    this.userHoldMin = SpeechHold.defaultMinBackoff,
+    this.userHoldMax = SpeechHold.defaultMaxBackoff,
+    this.random,
     this.userVoiceOnset = const Duration(milliseconds: 96),
     this.userVoiceEndSilence = const Duration(milliseconds: 400),
     this.userVoiceThreshold = 0.03,
     this.micSampleRate = 16000,
-  }) : backend = backend ?? NativeAudio() {
+  })  : backend = backend ?? NativeAudio(),
+        _fixedUserHoldDuration = userHoldDuration {
     _subs
       ..add(this.backend.mic.listen(_onMic))
       ..add(this.backend.output.listen(_onOutput))
@@ -82,9 +87,26 @@ class AudioFloor extends ChangeNotifier {
   /// rolling buffer and flushed to peers as soon as the user interrupts.
   final Duration preRollDuration;
 
-  /// Minimum silence after the user stops speaking before an interrupted or queued Minerva may
-  /// resume speaking (gives comfortable time to finish talking to another Minerva).
-  final Duration userHoldDuration;
+  /// Randomized CSMA/CD hold bounds (3–6 s by default) after the user stops speaking before an
+  /// interrupted or queued Minerva may resume speaking, preventing multiple Minervas from
+  /// synchronizing and interrupting each other.
+  final Duration userHoldMin;
+  final Duration userHoldMax;
+  final Duration? _fixedUserHoldDuration;
+  final Random? random;
+  Duration? _lastUserHoldDuration;
+
+  /// Fixed override when supplied (tests), else null (randomized in `[userHoldMin, userHoldMax]`).
+  Duration? get fixedUserHoldDuration => _fixedUserHoldDuration;
+
+  /// Last hold duration sampled by [_onUserSpeechEnded], for diagnostics and tests.
+  Duration? get lastUserHoldDuration => _lastUserHoldDuration;
+
+  /// Samples the next post-interruption hold duration: fixed override if configured, else
+  /// uniformly random in `[userHoldMin, userHoldMax]`.
+  Duration nextUserHoldDuration() =>
+      _fixedUserHoldDuration ??
+      SpeechHold.randomBackoff(min: userHoldMin, max: userHoldMax, random: random);
 
   /// Sustained post-AEC voice duration required to confirm user speech locally on the phone
   /// (prevents brief residual echo clicks from unblocking peers).
@@ -532,18 +554,28 @@ class AudioFloor extends ChangeNotifier {
       return;
     }
 
-    _onsetSamples = 0;
-    if (multi && (_userSpeaking || _userHoldTimer != null)) {
-      final voiceNow = _userSpeaking ? rms >= closeThresh : rms >= openThresh;
-      if (voiceNow) {
-        if (!_userSpeaking) {
-          _userHoldTimer?.cancel();
-          _userHoldTimer = null;
-          _userSpeaking = true;
-          notifyListeners();
-        }
+    // Pre-check incoming voice even while no Minerva is speaking so a host about to start
+    // playback waits instead of talking over someone for an instant and getting cut off.
+    final voiceNow = _userSpeaking ? rms >= closeThresh : rms >= openThresh;
+    if (_userSpeaking) {
+      if (voiceNow) _armUserSilenceTimer();
+    } else if (_userHoldTimer != null && voiceNow) {
+      _onsetSamples = 0;
+      _userHoldTimer?.cancel();
+      _userHoldTimer = null;
+      _userSpeaking = true;
+      _armUserSilenceTimer();
+      notifyListeners();
+    } else if (voiceNow) {
+      _onsetSamples += samples.length;
+      if (_onsetSamples >= _onsetTargetSamples) {
+        _onsetSamples = 0;
+        _userSpeaking = true;
         _armUserSilenceTimer();
+        notifyListeners();
       }
+    } else if (_onsetSamples > 0 && rms < closeThresh) {
+      _onsetSamples = 0;
     }
 
     for (final p in _participants.values) {
@@ -590,9 +622,10 @@ class AudioFloor extends ChangeNotifier {
     _userSpeaking = false;
 
     if (_heldSpeakers.isNotEmpty) {
-      if (userHoldDuration > Duration.zero) {
+      final hold = _lastUserHoldDuration = nextUserHoldDuration();
+      if (hold > Duration.zero) {
         _userHoldTimer?.cancel();
-        _userHoldTimer = Timer(userHoldDuration, _onUserHoldExpired);
+        _userHoldTimer = Timer(hold, _onUserHoldExpired);
       } else {
         _onUserHoldExpired();
         return;
@@ -621,7 +654,7 @@ class AudioFloor extends ChangeNotifier {
 
   void _onUserHoldExpired() {
     _userHoldTimer = null;
-    if (_disposed) return;
+    if (_disposed || _userSpeaking) return;
     _heldSpeakers.clear();
 
     final readyYielded = [for (final id in _yieldedPaused) if (!_pausedQueued.contains(id)) id];
