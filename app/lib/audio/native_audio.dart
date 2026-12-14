@@ -61,6 +61,9 @@ class NativeAudio implements AudioFloorBackend {
   /// Only the microphone input is muted (speaker playback keeps running).
   bool get micMuted => _micMuted;
 
+  /// Playback sample rate configured on [start] (Hz).
+  int get playRate => _playRate;
+
   @override
   Future<String> start({required int playRate}) async {
     _sub ??= _events.receiveBroadcastStream().listen((e) {

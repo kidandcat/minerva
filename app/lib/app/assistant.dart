@@ -60,6 +60,7 @@ import '../voice/speaker.dart';
 import '../voice/speaker_id.dart';
 import '../voice/noise_floor.dart';
 import '../voice/speech_hold.dart';
+import '../voice/speech_tracker.dart';
 import '../voice/voice_gate.dart';
 import '../voice/voice_levels.dart';
 import '../voice/voice_pin.dart';
@@ -92,8 +93,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     this.incomingVoiceOnset = const Duration(milliseconds: 96),
     this.incomingVoiceEndSilence = const Duration(milliseconds: 400),
     this.incomingVoiceThreshold = 0.03,
+    DateTime Function()? clock,
   })  : window = window ?? DesktopWindow(),
-        _fixedMutedSpeechSilence = mutedSpeechSilence;
+        _fixedMutedSpeechSilence = mutedSpeechSilence,
+        _clock = clock ?? DateTime.now;
 
   final ModelStore models;
 
@@ -255,6 +258,23 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   @visibleForTesting
   Duration? get activeRetryDelayForTest => _activeRetryDelay;
+
+  @visibleForTesting
+  InterruptedSpeech? get pendingInterruptedForTest => _speechTracker.pending;
+
+  @visibleForTesting
+  String? takeInterruptedNoteForTest() => _speechTracker.takeContextNote();
+
+  @visibleForTesting
+  void Function(String sent)? sendToBrainForTest;
+
+  /// Formats the interrupted-speech context note (consuming it once) for a user turn.
+  @visibleForTesting
+  String formatInterruptedPrefix({required bool isUserTurn}) {
+    if (!isUserTurn) return '';
+    final note = _speechTracker.takeContextNote();
+    return note == null ? '' : '$note ';
+  }
 
   @visibleForTesting
   int get generationForTest => _generation;
@@ -567,6 +587,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   final Duration incomingVoiceOnset;
   final Duration incomingVoiceEndSilence;
   final double incomingVoiceThreshold;
+  final DateTime Function() _clock;
 
   /// Samples the next randomized CSMA/CD retry backoff in `[mutedSpeechSilenceMin, mutedSpeechSilenceMax]`
   /// (3–6 s by default), or returns the fixed test override if one was passed.
@@ -589,10 +610,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     random: retryRandom,
   );
 
+  /// Tracks what was actually played vs. cut off on barge-in so the next turn knows what
+  /// remained unsaid.
+  late final _speechTracker = SpeechTracker(now: _clock);
+
   /// While [micMuted] or when the pre-check detects incoming speech right before TTS playback
   /// begins, Minerva pauses playback and queues audio chunks here until silence + backoff.
   bool _speechPaused = false;
-  final _pausedAudio = <Float32List>[];
+  final _pausedAudio = <Speech>[];
   Timer? _resumeTimer;
   DateTime? _lastMutedSpeechEnd;
   Duration? _activeRetryDelay;
@@ -1585,6 +1610,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onAudioIdle() {
+    _speechTracker.onIdle();
     if (_speechPaused && _pausedAudio.isEmpty && _pendingTts == 0 && !(ready && _brain.busy)) {
       _clearPause();
     }
@@ -1994,7 +2020,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
             return _heardNothing();
           }
           if (rest.isNotEmpty && rest != said) debugPrint('wake word: "$said"');
-          if (busy && !wasBargeIn) _stopTurn();
+          if (busy && !wasBargeIn) _stopTurn(bargeIn: speaking || _speechHold.holding);
           if (rest.isEmpty && said.isNotEmpty) {
             debugPrint('wake word: "$said", the next utterance is for $assistantName');
             if (_micMuted) {
@@ -2112,6 +2138,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (_speechPaused) return;
     debugPrint('voice: mic muted, pausing playback while somebody is talking');
     _speechPaused = true;
+    _speechTracker.onPaused();
     _pauseAudio();
     presence.reset();
   }
@@ -2133,13 +2160,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     debugPrint('voice: silence, resuming paused playback (${_pausedAudio.length} queued chunk(s))');
     _speechPaused = false;
+    _speechTracker.onResumed();
     _resumeAudio();
     if (_pausedAudio.isNotEmpty) {
-      final queued = List<Float32List>.of(_pausedAudio);
+      final queued = List<Speech>.of(_pausedAudio);
       _pausedAudio.clear();
       _firstAudioAt ??= DateTime.now();
-      for (final samples in queued) {
-        _play(samples);
+      for (final s in queued) {
+        _playSpeech(s.text, s.samples, fromPaused: true);
       }
     }
     _updatePresence();
@@ -2156,6 +2184,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _stopTurn({bool bargeIn = false}) {
     _logReply(interrupted: true);
+    if (bargeIn && !_telegramTurn) {
+      final held = [
+        for (final s in _speechHold.pending)
+          if (s.generation == _generation) s.text,
+      ];
+      final captured = _speechTracker.captureInterruption(
+        heldSentences: held,
+        partialSentence: _sentence.toString(),
+      );
+      if (captured != null) {
+        debugPrint('voice: interrupted (said: "${captured.said}", unsaid: "${captured.unsaid}")');
+      }
+    } else {
+      _speechTracker.clearActive();
+    }
     // What a Telegram turn already wrote goes out, marked as cut short: it was lost before, and
     // the answer is often all there is (the brain has no other place to put it).
     if (_telegramTurn) _sendTelegramText(interrupted: true);
@@ -2210,6 +2253,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _sentence.clear();
     _speechHold.clear();
     _clearPause();
+    _speechTracker.clearActive();
     _firstAudioAt = null;
     _telegramTurn = written;
     _telegramText.clear();
@@ -2218,7 +2262,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     // Back to the first choice whose provider is not out (the preferred one once its limit is over).
     final want = limits.pick(brainChain, unavailable: unavailableProviders);
     if (want != activeBrainModel && !_brain.busy) _runBrainOn(want);
-    _lastSent = '[${formatStamp(DateTime.now())}]$where $tag$text';
+    final interrupted = formatInterruptedPrefix(isUserTurn: !notice && !event);
+    _lastSent = '[${formatStamp(_clock())}]$where $interrupted$tag$text';
     _sendToBrain(_lastSent!);
     _updatePresence();
     notifyListeners();
@@ -2230,7 +2275,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _sendToBrain(String text) {
     final note = _switchNote;
     _switchNote = null;
-    unawaited(_brain.send(note == null ? text : '$note\n$text'));
+    final full = note == null ? text : '$note\n$text';
+    final hook = sendToBrainForTest;
+    if (hook != null) {
+      hook(full);
+      return;
+    }
+    unawaited(_brain.send(full));
   }
 
   /// The brain's turn ended: its provider answered (any limit is over), or it is out (usage
@@ -2477,6 +2528,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _speak(String text, {String? lang}) {
     _spokenStatus = '';
     _pendingTts++;
+    _speechTracker.onQueuedForTts(text);
     final hook = speakForTest;
     if (hook != null) {
       hook(_generation, text, lang);
@@ -2736,7 +2788,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (s.generation != _generation) return; // interrupted turn
     _pendingTts = math.max(0, _pendingTts - 1);
     if (_speechPaused) {
-      _pausedAudio.add(s.samples);
+      _pausedAudio.add(s);
+      _speechTracker.onPausedChunk(s.text);
       _updatePresence();
       return;
     }
@@ -2747,7 +2800,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       // an instant and immediately cutting off.
       debugPrint('voice: pre-check detected incoming speech before TTS playback; waiting for silence');
       _speechPaused = true;
-      _pausedAudio.add(s.samples);
+      _speechTracker.onPaused();
+      _pausedAudio.add(s);
+      _speechTracker.onPausedChunk(s.text);
       if (!_someoneSpeaking) {
         _scheduleResumeIfPaused(wait: mutedWait);
       }
@@ -2760,8 +2815,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final end = _turnSpeechEnd;
       if (end != null) debugPrint('first voice ${_firstAudioAt!.difference(end).inMilliseconds}ms after speech end');
     }
-    _play(s.samples);
+    _playSpeech(s.text, s.samples);
     _updatePresence();
+  }
+
+  int get _speechSampleRate => ready ? _speaker.sampleRate : audio.playRate;
+
+  Duration _audioDuration(Float32List samples) {
+    final rate = _speechSampleRate;
+    if (rate <= 0 || samples.isEmpty) return Duration.zero;
+    return Duration(microseconds: (samples.length * Duration.microsecondsPerSecond) ~/ rate);
+  }
+
+  void _playSpeech(String text, Float32List samples, {bool fromPaused = false}) {
+    _speechTracker.onPlayed(text, _audioDuration(samples), fromPaused: fromPaused);
+    _play(samples);
   }
 
   void _play(Float32List samples) {
@@ -2919,6 +2987,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _projectsTick?.cancel();
     _speechHold.clear();
     _clearPause();
+    _speechTracker.clearActive();
+    _speechTracker.clearPending();
     _clearIncomingVoice();
     _logRotation?.cancel();
     _endPinEntry(null);

@@ -63,7 +63,7 @@ Context:
 - The user's messages are transcriptions of their speech made by local speech recognition: they can contain misheard words, homophones, wrong names or numbers and cut-off sentences. Guess the intended meaning. "Cloud Code" or similar means Claude Code.
 - "[muted: …]" after the time means the Mac's sound is off (muted or at volume 0; separate from the mic-only mute, the space bar or a click on the orb in Minerva's window, which stops listening while you keep speaking) and Telegram can't be written to: the user can't hear you, the mic is off and nothing you say is spoken; it is held until the sound comes back. Keep working as usual (the display still works). A message that starts with "[unmuted]" carries what you would have said: tell it briefly. (With Telegram set up, a muted turn is tagged "[telegram] [muted]" instead and answered there, see Telegram.) If the user asks you to mute or be quiet for a while, lower the Mac's volume to 0 (e.g. run_command `osascript -e 'set volume output volume 0'`); raise it again when they ask.
 - You can search and read the web.
-- If the user interrupts you, stop and attend to the new request.
+- If the user interrupts you, stop and attend to the new request. When a message includes "[interrupted …; unsaid: "…"]", your previous reply was cut off before the user heard the unsaid part: attend to what they just said first, and unless they moved on or asked you to skip it, briefly finish or restate what was left unsaid.
 ''';
 
 /// Tells the brain which assistant name and wake word the user configured for this instance.

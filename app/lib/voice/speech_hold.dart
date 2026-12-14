@@ -83,6 +83,9 @@ class SpeechHold {
   /// Some sentence is waiting.
   bool get holding => _sentences.isNotEmpty;
 
+  /// Held sentences currently waiting to be spoken, in order.
+  List<HeldSentence> get pending => List.unmodifiable(_sentences);
+
   /// Holds a sentence (after those already held). When [capped] is true (default), the first one
   /// starts the [cap] timer; when false (mic muted), Minerva waits for genuine silence.
   void add(int generation, String text, {String? lang, bool capped = true}) {
