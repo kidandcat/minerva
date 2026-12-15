@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/main_view.dart';
+import 'package:minerva/app/project_status_text.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/settings.dart';
 import 'package:minerva/display/display_runner.dart';
@@ -360,6 +361,50 @@ void main() {
       await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(5)));
       await tester.pump();
       expect(toggled, [5]);
+    });
+
+    testWidgets('TodoCountBadge uses Minerva warning amber fill with dark text on project & generic cards',
+        (tester) async {
+      final idleProject = ProjectInfo(
+        name: 'minerva',
+        summary: 'Asistente',
+        status: 'Listo.',
+        modified: _t0,
+        todos: [_todo(1, 'Revisar alerta', project: 'minerva')],
+      );
+      await tester.pumpWidget(_harness(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            GenericTodosCard(
+              key: GenericTodosCard.cardKey,
+              todos: [_todo(2, 'Tarea general')],
+              density: ProjectDensity.full,
+            ),
+            const SizedBox(height: 8),
+            ProjectCard(project: idleProject, density: ProjectDensity.full, now: _t0),
+          ],
+        ),
+        size: const Size(280, 400),
+        looseHeight: true,
+      ));
+
+      for (final key in [GenericTodosCard.badgeKey, ProjectCard.todoBadgeKey('minerva')]) {
+        final badgeFinder = find.byKey(key);
+        expect(badgeFinder, findsOneWidget);
+        final container = tester.widget<Container>(
+          find.descendant(of: badgeFinder, matching: find.byType(Container)),
+        );
+        final decoration = container.decoration! as BoxDecoration;
+        expect(decoration.color, ProjectStatusMarkup.amber);
+        expect(decoration.color, TodoCountBadge.backgroundColor);
+
+        final label = tester.widget<Text>(
+          find.descendant(of: badgeFinder, matching: find.byType(Text)),
+        );
+        expect(label.style?.color, TodoCountBadge.foregroundColor);
+        expect(label.style?.fontWeight, FontWeight.w700);
+      }
     });
   });
 

@@ -787,7 +787,6 @@ class _ProjectCardState extends State<ProjectCard> {
                         TodoCountBadge(
                           key: ProjectCard.todoBadgeKey(p.name),
                           count: openTodos.length,
-                          active: active != null,
                         ),
                       ],
                     ],
@@ -1076,31 +1075,37 @@ class _ProjectCardState extends State<ProjectCard> {
 }
 
 /// Compact pill badge displaying the count of open to-dos next to a card title.
+///
+/// Uses Minerva's warning amber ([ProjectStatusMarkup.amber]) as a solid pill with dark text so
+/// pending to-dos stand out immediately across both idle and active cards (macOS and mobile).
 class TodoCountBadge extends StatelessWidget {
-  const TodoCountBadge({super.key, required this.count, this.active = false});
+  const TodoCountBadge({super.key, required this.count});
+
+  /// High-contrast alert fill matching Minerva's warning amber (`#FBBF24`).
+  static const Color backgroundColor = ProjectStatusMarkup.amber;
+
+  /// Dark foreground matching Minerva's card surface (`#141019`) for >11:1 contrast on amber.
+  static const Color foregroundColor = Color(0xFF141019);
 
   final int count;
-  final bool active;
 
   @override
   Widget build(BuildContext context) {
-    final accent = active ? kPresenceWorkerAccent : kAccent;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.22),
+        color: backgroundColor,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: accent.withValues(alpha: 0.55), width: 0.9),
       ),
       child: Text(
         '$count',
         maxLines: 1,
-        style: TextStyle(
-          color: active ? const Color(0xFFFFE5B8) : const Color(0xFFE7DAFF),
+        style: const TextStyle(
+          color: foregroundColor,
           fontSize: 10.5,
           height: 1.15,
-          fontWeight: FontWeight.w600,
-          fontFeatures: const [FontFeature.tabularFigures()],
+          fontWeight: FontWeight.w700,
+          fontFeatures: [FontFeature.tabularFigures()],
         ),
       ),
     );
