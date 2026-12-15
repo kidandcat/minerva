@@ -894,4 +894,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteRemove => 'Remove';
+
+  @override
+  String get todosTitle => 'To-dos';
+
+  @override
+  String get todoMarkDone => 'Mark as done';
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../store/store.dart';
 import '../workers/workers.dart';
 
 /// The desktop's projects and workers board as it travels to the phone (the `projects` message,
@@ -17,10 +18,18 @@ class SentProjects extends ChangeNotifier {
   /// Running and recently finished workers outside any project, running first then newest.
   List<WorkerInfo> adHoc = const [];
 
-  /// The `projects` message for [projects] and [adHoc], from the desktop.
-  static Map<String, Object?> message(List<ProjectInfo> projects, List<WorkerInfo> adHoc) => {
+  /// Open generic to-dos (`project == ''`), in insertion order.
+  List<TodoItem> genericTodos = const [];
+
+  /// The `projects` message for [projects], [adHoc], and generic [todos], from the desktop.
+  static Map<String, Object?> message(
+    List<ProjectInfo> projects,
+    List<WorkerInfo> adHoc, {
+    List<TodoItem> todos = const [],
+  }) => {
         'projects': [for (final p in projects) projectToJson(p)],
         'workers': [for (final w in adHoc) workerToJson(w)],
+        if (todos.isNotEmpty) 'todos': [for (final t in todos) todoToJson(t)],
       };
 
   /// The board in a `projects` message.
@@ -34,15 +43,59 @@ class SentProjects extends ChangeNotifier {
       for (final w in m['workers'] is List ? m['workers'] as List : const [])
         ?workerFromJson(w),
     ];
+    genericTodos = [
+      for (final t in m['todos'] is List ? m['todos'] as List : const [])
+        ?todoFromJson(t, project: ''),
+    ];
     notifyListeners();
+  }
+
+  /// Optimistically updates local open to-dos when the user toggles a checkbox on the phone,
+  /// before the desktop pushes back the authoritative board.
+  void setTodoDoneLocal(int id, {bool done = true}) {
+    if (!done) return;
+    var changed = false;
+    final nextGeneric = [
+      for (final t in genericTodos)
+        if (t.id != id) t,
+    ];
+    if (nextGeneric.length != genericTodos.length) {
+      genericTodos = nextGeneric;
+      changed = true;
+    }
+    final nextProjects = <ProjectInfo>[];
+    for (final p in projects) {
+      if (p.todos.any((t) => t.id == id)) {
+        changed = true;
+        nextProjects.add(ProjectInfo(
+          name: p.name,
+          summary: p.summary,
+          status: p.status,
+          statusUpdated: p.statusUpdated,
+          stats: p.stats,
+          icon: p.icon,
+          todos: [for (final t in p.todos) if (t.id != id) t],
+          modified: p.modified,
+          worker: p.worker,
+          runningWorkers: p.runningWorkers,
+        ));
+      } else {
+        nextProjects.add(p);
+      }
+    }
+    if (changed) {
+      projects = nextProjects;
+      notifyListeners();
+    }
   }
 
   /// Forgets the board (the desktop left).
   void clear() {
-    if (!known && projects.isEmpty && adHoc.isEmpty) return;
+    if (!known && projects.isEmpty && adHoc.isEmpty && genericTodos.isEmpty) return;
     known = false;
     projects = const [];
     adHoc = const [];
+    genericTodos = const [];
     notifyListeners();
   }
 
@@ -108,6 +161,7 @@ class SentProjects extends ChangeNotifier {
         if (p.statusUpdated != null) 'status_at': p.statusUpdated!.millisecondsSinceEpoch,
         if (p.stats != null && p.stats!.trim().isNotEmpty) 'stats': _cut(p.stats, 500),
         if (p.icon != null && p.icon!.isNotEmpty) 'icon': p.icon,
+        if (p.todos.isNotEmpty) 'todos': [for (final t in p.todos) todoToJson(t)],
         'modified': p.modified.millisecondsSinceEpoch,
         // Its latest worker when none runs (the running ones are in `running`).
         if (p.worker != null && p.runningWorkers.isEmpty) 'worker': workerToJson(p.worker!),
@@ -123,6 +177,10 @@ class SentProjects extends ChangeNotifier {
         for (final w in j['running'] is List ? j['running'] as List : const [])
           ?workerFromJson(w),
       ];
+      final todos = [
+        for (final t in j['todos'] is List ? j['todos'] as List : const [])
+          ?todoFromJson(t, project: name),
+      ];
       return ProjectInfo(
         name: name,
         summary: j['summary'] is String ? j['summary'] as String : '',
@@ -130,9 +188,30 @@ class SentProjects extends ChangeNotifier {
         statusUpdated: statusAt is num ? DateTime.fromMillisecondsSinceEpoch(statusAt.toInt()) : null,
         stats: rawStats != null && rawStats.isNotEmpty ? rawStats : null,
         icon: rawIcon != null && rawIcon.isNotEmpty ? rawIcon : null,
+        todos: todos,
         modified: DateTime.fromMillisecondsSinceEpoch(modified.toInt()),
         worker: running.isNotEmpty ? running.first : workerFromJson(j['worker']),
         runningWorkers: running,
+      );
+    }
+    return null;
+  }
+
+  static Map<String, Object?> todoToJson(TodoItem t) => {
+        'id': t.id,
+        'text': _cut(t.text, 300),
+        'created_at': t.createdAt.millisecondsSinceEpoch,
+      };
+
+  static TodoItem? todoFromJson(Object? j, {required String project}) {
+    if (j case {'id': final num id, 'text': final String text}) {
+      final created = j['created_at'];
+      return TodoItem(
+        id: id.toInt(),
+        project: project,
+        text: text,
+        done: false,
+        createdAt: created is num ? DateTime.fromMillisecondsSinceEpoch(created.toInt()) : DateTime.fromMillisecondsSinceEpoch(0),
       );
     }
     return null;

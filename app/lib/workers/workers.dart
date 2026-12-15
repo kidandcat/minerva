@@ -1589,6 +1589,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     final saved = store.projectStatuses();
     final savedStats = store.projectStats();
     final icons = store.projectIcons();
+    final openTodos = store.openTodosByProject();
     final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
 
     final runningByProject = <String, List<WorkerInfo>>{};
@@ -1648,6 +1649,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         statusUpdated: st?.updated,
         stats: savedStats[p.name.toLowerCase()],
         icon: icons[p.name.toLowerCase()],
+        todos: openTodos[p.name.toLowerCase()] ?? const [],
         modified: Projects.modified('$cleanDir/${p.name}'),
         worker: running.isNotEmpty ? running.first : latest,
         runningWorkers: running,
@@ -1791,6 +1793,7 @@ class ProjectInfo {
     this.statusUpdated,
     this.stats,
     this.icon,
+    this.todos = const [],
     this.worker,
     this.runningWorkers = const [],
   }) : status = status ?? summary;
@@ -1811,6 +1814,12 @@ class ProjectInfo {
 
   /// Optional curated icon name for the card (see [ProjectIcon]; null means default `folder`).
   final String? icon;
+
+  /// Open to-do items linked to this project, shown as a numeric badge and inside the expanded card.
+  final List<TodoItem> todos;
+
+  /// Number of open to-dos attached to this project.
+  int get openTodoCount => todos.where((t) => !t.done).length;
 
   /// Whether this project has a non-empty [stats] line.
   bool get hasStats => stats != null && stats!.trim().isNotEmpty;

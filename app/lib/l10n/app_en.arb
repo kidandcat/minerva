@@ -1099,5 +1099,13 @@
   "remoteRemove": "Remove",
   "@remoteRemove": {
     "description": "Phone: button to remove a paired computer."
+  },
+  "todosTitle": "To-dos",
+  "@todosTitle": {
+    "description": "Title of the generic to-dos card or section."
+  },
+  "todoMarkDone": "Mark as done",
+  "@todoMarkDone": {
+    "description": "Tooltip/accessibility label for a to-do checkbox."
   }
 }

@@ -65,7 +65,8 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
           final runningAdHoc = b.runningAdHoc;
           final finishedAdHoc = b.finishedAdHoc;
           final idle = b.idleProjects;
-          final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty;
+          final genericTodos = b.genericTodos;
+          final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty && genericTodos.isEmpty;
           Widget gap(Widget child) => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: child);
           return ListView(
             padding: const EdgeInsets.only(bottom: 24),
@@ -99,6 +100,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     density: ProjectDensity.full,
                     now: now,
                     expansion: _expansion,
+                    onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
                   )),
                 for (final w in runningAdHoc)
                   gap(AdHocWorkerCard(
@@ -110,6 +112,18 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                   gap(AdHocWorkerCard(
                       key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
               ],
+              if (genericTodos.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                  child: GenericTodosCard(
+                    key: GenericTodosCard.cardKey,
+                    todos: genericTodos,
+                    density: ProjectDensity.full,
+                    maxCollapsedItems: null,
+                    expansion: _expansion,
+                    onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
+                  ),
+                ),
               if (idle.isNotEmpty) ...[
                 _Section(l.projectsAll, count: idle.length),
                 for (final p in idle)
@@ -120,6 +134,7 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     statusMaxLines: ProjectCard.collapsedMaxLines,
                     now: now,
                     expansion: _expansion,
+                    onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
                   )),
               ],
             ],

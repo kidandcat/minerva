@@ -199,6 +199,21 @@ class Store {
       }
       db.execute('PRAGMA user_version = 12');
     }
+    if (version < 13) {
+      // On-screen to-do items, generic (project == '') or scoped to a project (case-insensitive).
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS todos (
+          id INTEGER PRIMARY KEY,
+          project TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+          text TEXT NOT NULL,
+          done INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          done_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS todos_project_done ON todos(project, done, id);
+        PRAGMA user_version = 13;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -423,6 +438,95 @@ class Store {
   List<Row> essentialMemories() =>
       db.select('SELECT id, text FROM memories WHERE essential = 1 ORDER BY id');
 
+  // ------------------------------------------------------------------ todos
+
+  static TodoItem _todoFromRow(Row r) => TodoItem(
+        id: r['id'] as int,
+        project: r['project'] as String,
+        text: r['text'] as String,
+        done: (r['done'] as int) != 0,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+        doneAt: r['done_at'] is int ? DateTime.fromMillisecondsSinceEpoch(r['done_at'] as int) : null,
+      );
+
+  /// Lists to-do items. When [project] is null, returns all items (generic and project-scoped);
+  /// pass `''` for generic items only, or a project name (case-insensitive).
+  List<TodoItem> listTodos({String? project, bool includeDone = false}) {
+    final where = <String>[];
+    final params = <Object?>[];
+    if (project != null) {
+      where.add('project = ?');
+      params.add(project.trim());
+    }
+    if (!includeDone) {
+      where.add('done = 0');
+    }
+    final clause = where.isEmpty ? '' : ' WHERE ${where.join(' AND ')}';
+    final rows = db.select(
+      'SELECT id, project, text, done, created_at, done_at FROM todos$clause ORDER BY done ASC, id ASC',
+      params,
+    );
+    return [for (final r in rows) _todoFromRow(r)];
+  }
+
+  /// Returns the to-do with [id], or null if it does not exist.
+  TodoItem? todoById(int id) {
+    final rows = db.select(
+      'SELECT id, project, text, done, created_at, done_at FROM todos WHERE id = ?',
+      [id],
+    );
+    return rows.isEmpty ? null : _todoFromRow(rows.first);
+  }
+
+  /// Adds an open to-do item ([project] `''` for generic) and returns its id.
+  int addTodo(String text, {String project = '', int? createdAt}) {
+    final t = text.trim();
+    if (t.isEmpty) throw ArgumentError.value(text, 'text', 'todo text cannot be empty');
+    db.execute(
+      'INSERT INTO todos(project, text, done, created_at, done_at) VALUES (?, ?, 0, ?, NULL)',
+      [project.trim(), t, createdAt ?? now()],
+    );
+    return db.lastInsertRowId;
+  }
+
+  /// Marks to-do [id] as [done] (default true; false reopens it). Returns false if [id] is missing.
+  bool setTodoDone(int id, {bool done = true, int? doneAt}) {
+    db.execute(
+      'UPDATE todos SET done = ?, done_at = ? WHERE id = ?',
+      [done ? 1 : 0, done ? (doneAt ?? now()) : null, id],
+    );
+    return db.updatedRows > 0;
+  }
+
+  /// Deletes to-do [id]. Returns false if [id] is missing.
+  bool deleteTodo(int id) {
+    db.execute('DELETE FROM todos WHERE id = ?', [id]);
+    return db.updatedRows > 0;
+  }
+
+  /// Open to-do counts keyed by lowercase project name (`''` for generic to-dos).
+  Map<String, int> openTodoCountsByProject() {
+    final rows = db.select(
+      'SELECT LOWER(project) AS p, COUNT(*) AS n FROM todos WHERE done = 0 GROUP BY LOWER(project)',
+    );
+    return {
+      for (final r in rows) r['p'] as String: r['n'] as int,
+    };
+  }
+
+  /// Open to-dos grouped by lowercase project name (`''` for generic to-dos), in insertion order.
+  Map<String, List<TodoItem>> openTodosByProject() {
+    final rows = db.select(
+      'SELECT id, project, text, done, created_at, done_at FROM todos WHERE done = 0 ORDER BY id ASC',
+    );
+    final out = <String, List<TodoItem>>{};
+    for (final r in rows) {
+      final item = _todoFromRow(r);
+      (out[item.project.toLowerCase()] ??= []).add(item);
+    }
+    return out;
+  }
+
   /// Turns free text into an FTS5 query: every word as a prefix term, joined with OR, so a
   /// spoken query ("lo del dentista") finds rows with any of its words (best ranked first).
   static String ftsQuery(String text) {
@@ -434,3 +538,27 @@ class Store {
     return words.map((w) => '"$w"*').join(' OR ');
   }
 }
+
+/// A persisted to-do item, generic (`project == ''`) or linked to a project.
+class TodoItem {
+  const TodoItem({
+    required this.id,
+    required this.project,
+    required this.text,
+    required this.done,
+    required this.createdAt,
+    this.doneAt,
+  });
+
+  final int id;
+
+  /// Empty string `''` for a generic to-do; project folder name when scoped to a project.
+  final String project;
+  final String text;
+  final bool done;
+  final DateTime createdAt;
+  final DateTime? doneAt;
+
+  bool get isGeneric => project.isEmpty;
+}
+

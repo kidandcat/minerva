@@ -66,6 +66,9 @@ class PhoneHost extends ChangeNotifier {
   /// the desktop's space bar.
   void Function(bool on)? onMicMute;
 
+  /// The user toggled a to-do checkbox on the phone.
+  void Function(int id, bool done)? onTodoDone;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -152,6 +155,9 @@ class PhoneHost extends ChangeNotifier {
         if (active) onConfirmOwner?.call();
       case 'mic_mute':
         if (active) onMicMute?.call(m['on'] == true);
+      case 'todo_done':
+        final id = (m['id'] as num?)?.toInt();
+        if (active && id != null) onTodoDone?.call(id, m['done'] != false);
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }

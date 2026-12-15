@@ -1585,6 +1585,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove'**
   String get remoteRemove;
+
+  /// Title of the generic to-dos card or section.
+  ///
+  /// In en, this message translates to:
+  /// **'To-dos'**
+  String get todosTitle;
+
+  /// Tooltip/accessibility label for a to-do checkbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as done'**
+  String get todoMarkDone;
 }
 
 class _AppLocalizationsDelegate

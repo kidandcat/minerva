@@ -485,6 +485,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _send({'t': 'confirm_owner'});
   }
 
+  /// Marks to-do [id] done (or reopens it) on the desktop and updates the local board immediately.
+  void setTodoDone(int id, {bool done = true}) {
+    projects.setTodoDoneLocal(id, done: done);
+    _send({'t': 'todo_done', 'id': id, 'done': done});
+  }
+
 
   /// Asks for the phone's fingerprint (replaced in tests).
   @visibleForTesting

@@ -16,6 +16,7 @@ import 'package:minerva/store/secrets.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/telegram/telegram.dart';
 import 'package:minerva/telegram/telegram_tools.dart';
+import 'package:minerva/todos/todos.dart';
 import 'package:minerva/tools/command_tools.dart';
 import 'package:minerva/tools/history_tools.dart';
 import 'package:minerva/tools/memory_tools.dart';
@@ -70,6 +71,7 @@ void main() {
       SkillTools('${tmp.path}/skills'),
       workers,
       Routines(store: store, notify: (_) {}, projects: projects),
+      Todos(store: store, projects: projects),
       WebhookTools(Webhooks(relay: 'wss://example.com', dir: '${tmp.path}/webhooks', onWebhook: (_) {})),
       TelegramTools(Telegram(token: () => null, chatId: () => null, dir: '${tmp.path}/telegram', onMessage: (_) {})),
       CameraTools(onPhone: () => false, phone: (_) async => null),
@@ -187,6 +189,6 @@ void main() {
   test('the brain has every tool once', () {
     final names = [for (final t in brain) t.name];
     expect(names.toSet(), hasLength(names.length));
-    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker', 'routine', 'webhook', 'voice']));
+    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
   });
 }

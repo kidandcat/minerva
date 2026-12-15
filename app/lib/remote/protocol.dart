@@ -50,9 +50,11 @@ import 'dart:typed_data';
 ///                                         scope?, minutes?}]}]}
 ///                                                     the plan usage of the desktop's providers,
 ///                                                     when it changes (times: ms since epoch)
-///                     projects {projects: [{name, summary, status, status_at?, stats?, icon?, modified, worker?,
+///                     projects {projects: [{name, summary, status, status_at?, stats?, icon?,
+///                                           todos?: [{id, text, created_at}], modified, worker?,
 ///                                           running?: [worker]}],
-///                               workers: [worker]}
+///                               workers: [worker],
+///                               todos?: [{id, text, created_at}]}
 ///                                                     the desktop's projects board, when it
 ///                                                     changes: its projects with their one-line
 ///                                                     status, latest worker and running ones, and
@@ -88,6 +90,7 @@ import 'dart:typed_data';
 ///                     mic_mute {on}                   the user tapped the orb on the phone: mutes or
 ///                                                     unmutes the microphone (the desktop's space-bar
 ///                                                     mute; it also gates the phone's mic)
+///                     todo_done {id, done?}           the user toggled a to-do checkbox on the phone
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,
 ///                          wake_mode?}

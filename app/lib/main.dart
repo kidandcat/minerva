@@ -129,7 +129,7 @@ class HomePage extends StatelessWidget {
                 micKeys: a.ready && a.window.panelShown.value,
                 // Not in a narrow window, where the bar is full of buttons.
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
-                board: a.ready ? ProjectsPanel(workers: a.workers) : null,
+                board: a.ready ? ProjectsPanel(workers: a.workers, todos: a.todos) : null,
                 actions: [
                   if (a.ready) WakeSettingsButton(assistant: a),
                   if (a.ready) ModelButton(assistant: a),

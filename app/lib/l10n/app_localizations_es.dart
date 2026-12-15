@@ -899,4 +899,10 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get remoteRemove => 'Eliminar';
+
+  @override
+  String get todosTitle => 'Pendientes';
+
+  @override
+  String get todoMarkDone => 'Marcar como hecho';
 }

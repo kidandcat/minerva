@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
+import '../store/store.dart';
+import '../todos/todos.dart';
 import '../workers/workers.dart';
 import 'main_view.dart';
 import 'project_icons.dart';
@@ -28,9 +30,10 @@ typedef ProjectsBoardLayout = ({
 /// - a temporary strip above the orb ([AdHocWorkersStrip]) for running or recently finished
 ///   ad-hoc workers that do not belong to a project.
 class ProjectsPanel extends StatefulWidget {
-  const ProjectsPanel({super.key, required this.workers});
+  const ProjectsPanel({super.key, required this.workers, this.todos});
 
   final Workers workers;
+  final Todos? todos;
 
   static const _steps = <(ProjectDensity, int)>[
     (ProjectDensity.full, ProjectCard.collapsedMaxLines),
@@ -51,6 +54,7 @@ class ProjectsPanel extends StatefulWidget {
                 statusUpdated: p.statusUpdated,
                 stats: p.stats,
                 icon: p.icon,
+                todos: p.todos,
                 modified: p.modified,
                 worker: w,
                 runningWorkers: [w],
@@ -69,6 +73,7 @@ class ProjectsPanel extends StatefulWidget {
     double height,
     TextScaler scaler, {
     bool twoColumns = true,
+    double Function(ProjectDensity density)? leftReserved,
   }) {
     final cards = expand(projects);
     if (cards.isEmpty || height <= 0) {
@@ -80,6 +85,9 @@ class ProjectsPanel extends StatefulWidget {
         overflow: 0,
       );
     }
+
+    double reserved(ProjectDensity d) => leftReserved?.call(d) ?? 0.0;
+    double leftBudget(ProjectDensity d) => math.max(0.0, height - reserved(d));
 
     double colHeight(List<ProjectInfo> items, ProjectDensity d, int lines) {
       var h = 0.0;
@@ -104,7 +112,7 @@ class ProjectsPanel extends StatefulWidget {
       return n;
     }
 
-    if (colHeight(cards, ProjectDensity.full, ProjectCard.collapsedMaxLines) <= height) {
+    if (colHeight(cards, ProjectDensity.full, ProjectCard.collapsedMaxLines) <= leftBudget(ProjectDensity.full)) {
       return (
         density: ProjectDensity.full,
         statusMaxLines: ProjectCard.collapsedMaxLines,
@@ -116,22 +124,29 @@ class ProjectsPanel extends StatefulWidget {
 
     if (twoColumns) {
       for (final (d, lines) in _steps) {
+        final res = reserved(d);
+        final lb = leftBudget(d);
         if (cards.length == 1) {
-          if (colHeight(cards, d, lines) <= height) {
+          if (colHeight(cards, d, lines) <= lb) {
             return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
+          }
+          if (res > 0 && colHeight(cards, d, lines) <= height) {
+            return (density: d, statusMaxLines: lines, left: const [], right: cards, overflow: 0);
           }
           continue;
         }
         int? bestK;
         var bestDiff = double.infinity;
         var bestLeftHeavier = false;
-        for (var k = 1; k < cards.length; k++) {
-          final leftH = colHeight(cards.sublist(0, k), d, lines);
-          if (leftH > height) break;
+        final minK = res > 0 ? 0 : 1;
+        for (var k = minK; k < cards.length; k++) {
+          final leftItemsH = colHeight(cards.sublist(0, k), d, lines);
+          if (leftItemsH > lb) break;
           final rightH = colHeight(cards.sublist(k), d, lines);
           if (rightH > height) continue;
-          final diff = (leftH - rightH).abs();
-          final leftHeavier = leftH >= rightH;
+          final visualLeftH = res + leftItemsH;
+          final diff = (visualLeftH - rightH).abs();
+          final leftHeavier = visualLeftH >= rightH;
           if (diff < bestDiff - 0.01 || ((diff - bestDiff).abs() <= 0.01 && leftHeavier && !bestLeftHeavier)) {
             bestDiff = diff;
             bestK = k;
@@ -150,7 +165,7 @@ class ProjectsPanel extends StatefulWidget {
       }
     } else {
       for (final (d, lines) in _steps) {
-        if (colHeight(cards, d, lines) <= height) {
+        if (colHeight(cards, d, lines) <= leftBudget(d)) {
           return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
         }
       }
@@ -158,12 +173,13 @@ class ProjectsPanel extends StatefulWidget {
 
     const d = ProjectDensity.line;
     const lines = ProjectCard.collapsedMaxLines;
+    final lb = leftBudget(d);
     if (!twoColumns) {
-      final fitAll = fittingCount(cards, d, lines, height);
+      final fitAll = fittingCount(cards, d, lines, lb);
       if (fitAll >= cards.length) {
         return (density: d, statusMaxLines: lines, left: cards, right: const [], overflow: 0);
       }
-      final count = math.max(1, fittingCount(cards, d, lines, height - d.gap - ProjectCard.moreExtent(scaler)));
+      final count = math.max(1, fittingCount(cards, d, lines, lb - d.gap - ProjectCard.moreExtent(scaler)));
       return (
         density: d,
         statusMaxLines: lines,
@@ -173,7 +189,8 @@ class ProjectsPanel extends StatefulWidget {
       );
     }
 
-    final leftCount = math.max(1, fittingCount(cards, d, lines, height));
+    final rawLeft = fittingCount(cards, d, lines, lb);
+    final leftCount = reserved(d) > 0 ? rawLeft : math.max(1, rawLeft);
     final rem = cards.sublist(leftCount);
     if (rem.isEmpty) {
       return (density: d, statusMaxLines: lines, left: cards.sublist(0, leftCount), right: const [], overflow: 0);
@@ -230,6 +247,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   final _expansion = ProjectCardExpansion();
   late List<ProjectInfo> _projects;
   late List<WorkerInfo> _adHoc;
+  late List<TodoItem> _genericTodos;
   Timer? _tick;
   Timer? _fadeOut;
   bool _fadingAdHoc = false;
@@ -240,6 +258,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     super.initState();
     _load();
     widget.workers.addListener(_changed);
+    widget.todos?.addListener(_changed);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (++_ticks % _reload == 0) {
         _changed();
@@ -254,16 +273,24 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   @override
   void didUpdateWidget(ProjectsPanel old) {
     super.didUpdateWidget(old);
+    var reload = false;
     if (old.workers != widget.workers) {
       old.workers.removeListener(_changed);
       widget.workers.addListener(_changed);
-      _load();
+      reload = true;
     }
+    if (old.todos != widget.todos) {
+      old.todos?.removeListener(_changed);
+      widget.todos?.addListener(_changed);
+      reload = true;
+    }
+    if (reload) _load();
   }
 
   @override
   void dispose() {
     widget.workers.removeListener(_changed);
+    widget.todos?.removeListener(_changed);
     _tick?.cancel();
     _fadeOut?.cancel();
     _expansion.dispose();
@@ -272,9 +299,22 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
 
   List<WorkerInfo> _fetchAdHoc() => widget.workers.adHocBoard(limit: _mostAdHoc);
 
+  List<TodoItem> _fetchGenericTodos() =>
+      widget.todos?.openGeneric() ?? widget.workers.store.listTodos(project: '', includeDone: false);
+
   void _load() {
     _projects = widget.workers.projectsBoard(limit: _mostProjects);
     _adHoc = _fetchAdHoc();
+    _genericTodos = _fetchGenericTodos();
+  }
+
+  void _toggleTodo(TodoItem todo) {
+    final todos = widget.todos;
+    if (todos != null) {
+      todos.setDone(todo.id, done: !todo.done);
+    } else if (widget.workers.store.setTodoDone(todo.id, done: !todo.done)) {
+      _changed();
+    }
   }
 
   void _syncFade(List<WorkerInfo> nextAdHoc) {
@@ -297,6 +337,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     setState(() {
       _projects = widget.workers.projectsBoard(limit: _mostProjects);
       _adHoc = nextAdHoc;
+      _genericTodos = _fetchGenericTodos();
     });
   }
 
@@ -307,6 +348,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     int statusMaxLines, {
     required EdgeInsets padding,
     required DateTime now,
+    List<TodoItem> genericTodos = const [],
     int overflow = 0,
   }) {
     final l = AppLocalizations.of(context);
@@ -321,6 +363,16 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (genericTodos.isNotEmpty) ...[
+                GenericTodosCard(
+                  key: GenericTodosCard.cardKey,
+                  todos: genericTodos,
+                  density: density,
+                  expansion: _expansion,
+                  onToggleTodo: _toggleTodo,
+                ),
+                if (items.isNotEmpty) SizedBox(height: density.gap),
+              ],
               for (final (i, p) in items.indexed) ...[
                 if (i > 0) SizedBox(height: density.gap),
                 ProjectCard(
@@ -330,10 +382,11 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   statusMaxLines: statusMaxLines,
                   now: now,
                   expansion: _expansion,
+                  onToggleTodo: _toggleTodo,
                 ),
               ],
               if (overflow > 0) ...[
-                if (items.isNotEmpty) SizedBox(height: density.gap),
+                if (items.isNotEmpty || genericTodos.isNotEmpty) SizedBox(height: density.gap),
                 Center(
                   child: Text(
                     l.workersMore(overflow),
@@ -354,7 +407,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    if (_projects.isEmpty && _adHoc.isEmpty && !_fadingAdHoc) {
+    if (_projects.isEmpty && _genericTodos.isEmpty && _adHoc.isEmpty && !_fadingAdHoc) {
       return const SizedBox.shrink();
     }
     final now = DateTime.now();
@@ -363,7 +416,14 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
         final orb = OrbLayout.of(box.biggest);
         final scaler = MediaQuery.textScalerOf(context);
         final split = orb.showSides && _projects.isNotEmpty
-            ? ProjectsPanel.layout(_projects, math.max(0.0, box.maxHeight - 26), scaler)
+            ? ProjectsPanel.layout(
+                _projects,
+                math.max(0.0, box.maxHeight - 26),
+                scaler,
+                leftReserved: _genericTodos.isEmpty
+                    ? null
+                    : (d) => GenericTodosCard.extent(_genericTodos.length, d, scaler) + d.gap,
+              )
             : (
                 density: ProjectDensity.full,
                 statusMaxLines: ProjectCard.collapsedMaxLines,
@@ -374,7 +434,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            if (orb.showSides && split.left.isNotEmpty)
+            if (orb.showSides && (split.left.isNotEmpty || _genericTodos.isNotEmpty))
               Positioned(
                 left: 0,
                 top: 0,
@@ -387,6 +447,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   split.statusMaxLines,
                   padding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
                   now: now,
+                  genericTodos: _genericTodos,
                 ),
               ),
             if (orb.showSides && (split.right.isNotEmpty || split.overflow > 0))
@@ -488,11 +549,16 @@ class ProjectCard extends StatefulWidget {
     required this.now,
     this.statusMaxLines,
     this.expansion,
+    this.onToggleTodo,
   });
 
-  /// Widget keys for the compact stats and full status blocks inside an expanded card with both.
+  /// Widget keys for the compact stats, full status and to-dos blocks inside an expanded card.
   static const expandedStatsKey = ValueKey('project-expanded-stats');
   static const expandedStatusKey = ValueKey('project-expanded-status');
+  static const expandedTodosKey = ValueKey('project-expanded-todos');
+
+  /// Key for the numeric to-do badge pill on a project card's header.
+  static ValueKey<String> todoBadgeKey(String projectName) => ValueKey('project-todo-badge-$projectName');
 
   final ProjectInfo project;
   final ProjectDensity density;
@@ -503,6 +569,9 @@ class ProjectCard extends StatefulWidget {
 
   /// Optional shared accordion coordinator; when null, the card manages its own expansion state.
   final ProjectCardExpansion? expansion;
+
+  /// Called when the user toggles a to-do checkbox inside this expanded card.
+  final ValueChanged<TodoItem>? onToggleTodo;
 
   // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
   static const _nameSize = 14.0, _nameHeight = 1.25;
@@ -699,14 +768,66 @@ class _ProjectCardState extends State<ProjectCard> {
       color: (active != null ? kPresenceWorkerAccent : kAccent).withValues(alpha: 0.85),
     );
 
-    Widget buildHeader(Widget titleWidget) => Row(
+    final openTodos = [for (final t in p.todos) if (!t.done) t];
+    final todoTextStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.9));
+
+    Widget buildHeader(Widget titleWidget) => LayoutBuilder(
+          builder: (context, hc) {
+            final maxWhen = hc.maxWidth.isFinite ? math.max(56.0, hc.maxWidth * 0.45) : double.infinity;
+            return Row(
+              children: [
+                projectIcon,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(child: titleWidget),
+                      if (openTodos.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        TodoCountBadge(
+                          key: ProjectCard.todoBadgeKey(p.name),
+                          count: openTodos.length,
+                          active: active != null,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxWhen),
+                  child: Text(
+                    whenText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: small?.copyWith(color: statusColor),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+
+    Widget buildTodosSection({required bool showDivider}) => Column(
+          key: ProjectCard.expandedTodosKey,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            projectIcon,
-            const SizedBox(width: 8),
-            Expanded(child: titleWidget),
-            const SizedBox(width: 8),
-            if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
-            Text(whenText, maxLines: 1, style: small?.copyWith(color: statusColor)),
+            if (showDivider)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 5),
+                child: Divider(height: 1, thickness: 1, color: Colors.white12),
+              ),
+            for (final (i, todo) in openTodos.indexed) ...[
+              if (i > 0) const SizedBox(height: 4),
+              TodoCheckRow(
+                key: TodoCheckRow.keyFor(todo.id),
+                todo: todo,
+                style: todoTextStyle,
+                onToggle: widget.onToggleTodo,
+              ),
+            ],
           ],
         );
 
@@ -714,6 +835,8 @@ class _ProjectCardState extends State<ProjectCard> {
       final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
       final latest = active.question != null ? l.workerAsks(active.question!) : active.latest ?? l.workerStarting;
       final meta = active.model ?? '';
+      final canExpandActive = openTodos.isNotEmpty;
+      final expandedActive = canExpandActive && _wantsExpanded;
       final children = switch (density) {
         ProjectDensity.full => [
             header,
@@ -794,20 +917,48 @@ class _ProjectCardState extends State<ProjectCard> {
             ),
           ],
       };
-      return Container(
+      if (canExpandActive) {
+        children.add(
+          AnimatedSize(
+            duration: _expandDuration,
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            onEnd: () {
+              if (expandedActive) _ensureVisible();
+            },
+            child: SizedBox(
+              width: double.infinity,
+              child: expandedActive ? buildTodosSection(showDivider: true) : const SizedBox.shrink(),
+            ),
+          ),
+        );
+      }
+      final card = Container(
         width: double.infinity,
         padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
-        decoration: sideCardDecoration(active: true),
+        decoration: sideCardDecoration(active: true, highlighted: expandedActive),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: children,
         ),
       );
+      if (!canExpandActive) return card;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: _onEnter,
+        onExit: _onExit,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _onTap,
+          child: card,
+        ),
+      );
     }
 
     // Idle project card: permanently shows up to 2 lines of stats when present, else up to 2 lines
-    // of status; expanding via hover/tap reveals full status (with compact stats above it when both exist).
+    // of status; expanding via hover/tap reveals full status (with compact stats above it when both
+    // exist) and any open to-dos for this project with interactive checkboxes.
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final collapsedLines = widget.effectiveStatusMaxLines;
@@ -827,52 +978,52 @@ class _ProjectCardState extends State<ProjectCard> {
     final expandedStatusStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.85));
     final resolvedStatus = defaultText.merge(statusStyle);
 
-    Widget buildExpandedBody() {
-      if (hasStats && hasDistinctStatus) {
-        return Column(
+    Widget buildExpandedBody() => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            ProjectStatusText(
-              stats,
-              key: ProjectCard.expandedStatsKey,
-              style: compactStatsStyle,
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 5),
-              child: Divider(height: 1, thickness: 1, color: Colors.white12),
-            ),
-            ProjectStatusText(
-              p.status,
-              key: ProjectCard.expandedStatusKey,
-              style: expandedStatusStyle,
-            ),
+            if (hasStats && hasDistinctStatus) ...[
+              ProjectStatusText(
+                stats,
+                key: ProjectCard.expandedStatsKey,
+                style: compactStatsStyle,
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 5),
+                child: Divider(height: 1, thickness: 1, color: Colors.white12),
+              ),
+              ProjectStatusText(
+                p.status,
+                key: ProjectCard.expandedStatusKey,
+                style: expandedStatusStyle,
+              ),
+            ] else if (collapsedText.isNotEmpty)
+              ProjectStatusText(collapsedText, style: statusStyle),
+            if (openTodos.isNotEmpty) buildTodosSection(showDivider: collapsedText.isNotEmpty),
           ],
         );
-      }
-      return ProjectStatusText(collapsedText, style: statusStyle);
-    }
 
     return LayoutBuilder(
       builder: (context, box) {
         final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
-        final canExpand = collapsedText.isNotEmpty &&
-            ((hasStats && hasDistinctStatus) ||
-                ProjectStatusMarkup.exceedsMaxLines(
-                  collapsedText,
-                  style: resolvedStatus,
-                  maxLines: collapsedLimit,
-                  maxWidth: contentWidth,
-                  textDirection: textDirection,
-                  textScaler: textScaler,
-                ));
+        final canExpand = openTodos.isNotEmpty ||
+            (collapsedText.isNotEmpty &&
+                ((hasStats && hasDistinctStatus) ||
+                    ProjectStatusMarkup.exceedsMaxLines(
+                      collapsedText,
+                      style: resolvedStatus,
+                      maxLines: collapsedLimit,
+                      maxWidth: contentWidth,
+                      textDirection: textDirection,
+                      textScaler: textScaler,
+                    )));
         final expanded = canExpand && _wantsExpanded;
 
         final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
+        final showBody = collapsedText.isNotEmpty || expanded;
         final children = [
           header,
-          if (collapsedText.isNotEmpty) ...[
-            SizedBox(height: density == ProjectDensity.full ? 4 : 2),
+          if (collapsedText.isNotEmpty || openTodos.isNotEmpty)
             AnimatedSize(
               duration: _expandDuration,
               curve: Curves.easeOutCubic,
@@ -880,18 +1031,22 @@ class _ProjectCardState extends State<ProjectCard> {
               onEnd: () {
                 if (expanded) _ensureVisible();
               },
-              child: SizedBox(
-                width: double.infinity,
-                child: expanded
-                    ? buildExpandedBody()
-                    : ProjectStatusText(
-                        collapsedText,
-                        style: statusStyle,
-                        maxLines: collapsedLimit,
+              child: showBody
+                  ? Padding(
+                      padding: EdgeInsets.only(top: density == ProjectDensity.full ? 4 : 2),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: expanded
+                            ? buildExpandedBody()
+                            : ProjectStatusText(
+                                collapsedText,
+                                style: statusStyle,
+                                maxLines: collapsedLimit,
+                              ),
                       ),
-              ),
+                    )
+                  : const SizedBox(width: double.infinity),
             ),
-          ],
         ];
 
         return MouseRegion(
@@ -913,6 +1068,369 @@ class _ProjectCardState extends State<ProjectCard> {
                 children: children,
               ),
             ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Compact pill badge displaying the count of open to-dos next to a card title.
+class TodoCountBadge extends StatelessWidget {
+  const TodoCountBadge({super.key, required this.count, this.active = false});
+
+  final int count;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = active ? kPresenceWorkerAccent : kAccent;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: accent.withValues(alpha: 0.55), width: 0.9),
+      ),
+      child: Text(
+        '$count',
+        maxLines: 1,
+        style: TextStyle(
+          color: active ? const Color(0xFFFFE5B8) : const Color(0xFFE7DAFF),
+          fontSize: 10.5,
+          height: 1.15,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive checkbox row for a single to-do item. Tapping toggles the item without collapsing
+/// an enclosing accordion card.
+class TodoCheckRow extends StatefulWidget {
+  const TodoCheckRow({
+    super.key,
+    required this.todo,
+    this.style,
+    this.maxLines,
+    this.onToggle,
+  });
+
+  static const iconSize = 14.0;
+  static const verticalPad = 1.0;
+
+  static ValueKey<String> keyFor(int id) => ValueKey('todo-item-$id');
+  static ValueKey<String> checkboxKeyFor(int id) => ValueKey('todo-check-$id');
+
+  final TodoItem todo;
+  final TextStyle? style;
+  final int? maxLines;
+  final ValueChanged<TodoItem>? onToggle;
+
+  @override
+  State<TodoCheckRow> createState() => _TodoCheckRowState();
+}
+
+class _TodoCheckRowState extends State<TodoCheckRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final t = widget.todo;
+    final interactive = widget.onToggle != null;
+    final borderColor = t.done || _hovered ? kAccent : Colors.white38;
+    final fillColor = t.done
+        ? kAccent.withValues(alpha: 0.28)
+        : (_hovered ? kAccent.withValues(alpha: 0.14) : Colors.transparent);
+
+    return Semantics(
+      button: interactive,
+      checked: t.done,
+      label: '${l.todoMarkDone}: ${t.text}',
+      child: MouseRegion(
+        cursor: interactive ? SystemMouseCursors.click : MouseCursor.defer,
+        onEnter: interactive ? (_) => setState(() => _hovered = true) : null,
+        onExit: interactive ? (_) => setState(() => _hovered = false) : null,
+        child: GestureDetector(
+          key: TodoCheckRow.checkboxKeyFor(t.id),
+          behavior: HitTestBehavior.opaque,
+          onTap: interactive ? () => widget.onToggle!(t) : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: TodoCheckRow.verticalPad),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: TodoCheckRow.iconSize,
+                    height: TodoCheckRow.iconSize,
+                    decoration: BoxDecoration(
+                      color: fillColor,
+                      borderRadius: BorderRadius.circular(3.5),
+                      border: Border.all(color: borderColor, width: 1.2),
+                    ),
+                    child: t.done || _hovered
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 10,
+                            color: t.done ? const Color(0xFFE7DAFF) : kAccent.withValues(alpha: 0.75),
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    t.text,
+                    maxLines: widget.maxLines,
+                    overflow: widget.maxLines == null ? null : TextOverflow.ellipsis,
+                    style: widget.style?.copyWith(
+                      decoration: t.done ? TextDecoration.lineThrough : null,
+                      color: t.done ? Colors.white38 : widget.style?.color,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact card for generic to-dos (`project == ''`), shown only when at least one open generic
+/// to-do exists. Displays interactive checkboxes and expands on hover/tap when more than
+/// [maxCollapsedItems] items exist.
+class GenericTodosCard extends StatefulWidget {
+  const GenericTodosCard({
+    super.key,
+    required this.todos,
+    required this.density,
+    this.maxCollapsedItems = defaultCollapsedItems,
+    this.expansion,
+    this.onToggleTodo,
+  });
+
+  static const cardKey = ValueKey('generic-todos-card');
+  static const badgeKey = ValueKey('generic-todos-badge');
+  static const _cardId = '__generic_todos__';
+  static const defaultCollapsedItems = 3;
+  static const _itemGap = 3.0;
+
+  final List<TodoItem> todos;
+  final ProjectDensity density;
+
+  /// Maximum rows shown when collapsed (null shows every item wrapped with no collapse).
+  final int? maxCollapsedItems;
+  final ProjectCardExpansion? expansion;
+  final ValueChanged<TodoItem>? onToggleTodo;
+
+  /// Exact collapsed height for [count] open generic to-dos at [density], used by [ProjectsPanel.layout].
+  static double extent(
+    int count,
+    ProjectDensity density,
+    TextScaler scaler, {
+    int maxCollapsedItems = defaultCollapsedItems,
+  }) {
+    if (count <= 0) return 0;
+    final name = (scaler.scale(ProjectCard._nameSize) * ProjectCard._nameHeight).ceilToDouble();
+    final small = (scaler.scale(ProjectCard._smallSize) * ProjectCard._smallHeight).ceilToDouble();
+    final box = 2 + 2 * density.padding;
+    final row1 = math.max(name, math.max(ProjectCard._icon, small));
+    final bodyGap = density == ProjectDensity.full ? 4.0 : 2.0;
+    final shown = math.min(count, maxCollapsedItems);
+    final rowH = math.max(TodoCheckRow.iconSize + 1, small) + 2 * TodoCheckRow.verticalPad;
+    final itemsH = shown * rowH + (shown > 1 ? (shown - 1) * _itemGap : 0);
+    final moreH = count > maxCollapsedItems ? (_itemGap + small) : 0.0;
+    return box + row1 + bodyGap + itemsH + moreH;
+  }
+
+  @override
+  State<GenericTodosCard> createState() => _GenericTodosCardState();
+}
+
+class _GenericTodosCardState extends State<GenericTodosCard> {
+  static const _expandDuration = Duration(milliseconds: 180);
+
+  ProjectCardExpansion? _localExpansion;
+  bool _hovered = false;
+  bool _hoverSuppressed = false;
+  bool _wasExpanded = false;
+
+  ProjectCardExpansion get _expansion => widget.expansion ?? (_localExpansion ??= ProjectCardExpansion());
+  bool get _wantsExpanded => _expansion.isExpanded(GenericTodosCard._cardId);
+
+  @override
+  void initState() {
+    super.initState();
+    _expansion.addListener(_onExpansionChanged);
+    _wasExpanded = _wantsExpanded;
+  }
+
+  @override
+  void didUpdateWidget(GenericTodosCard old) {
+    super.didUpdateWidget(old);
+    if (old.expansion != widget.expansion) {
+      final prev = old.expansion ?? _localExpansion;
+      prev?.removeListener(_onExpansionChanged);
+      if (widget.expansion != null) {
+        _localExpansion?.dispose();
+        _localExpansion = null;
+      }
+      _expansion.addListener(_onExpansionChanged);
+    }
+    _wasExpanded = _wantsExpanded;
+  }
+
+  @override
+  void dispose() {
+    (widget.expansion ?? _localExpansion)?.removeListener(_onExpansionChanged);
+    _localExpansion?.dispose();
+    super.dispose();
+  }
+
+  void _onExpansionChanged() {
+    final nowExpanded = _wantsExpanded;
+    if (nowExpanded != _wasExpanded) {
+      setState(() => _wasExpanded = nowExpanded);
+    }
+  }
+
+  void _onEnter(PointerEvent _) {
+    _hovered = true;
+    if (!_hoverSuppressed) {
+      _expansion.hoverEnter(GenericTodosCard._cardId);
+    }
+  }
+
+  void _onExit(PointerEvent _) {
+    _hovered = false;
+    _hoverSuppressed = false;
+    _expansion.hoverExit(GenericTodosCard._cardId);
+  }
+
+  void _onTap() {
+    final collapsed = _expansion.toggleTap(GenericTodosCard._cardId);
+    _hoverSuppressed = collapsed && _hovered;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final openTodos = [for (final t in widget.todos) if (!t.done) t];
+    if (openTodos.isEmpty) return const SizedBox.shrink();
+
+    final l = AppLocalizations.of(context);
+    final t = Theme.of(context).textTheme;
+    final density = widget.density;
+    final hPad = density == ProjectDensity.full ? 12.0 : 10.0;
+    final small = t.bodySmall?.copyWith(fontSize: ProjectCard._smallSize, height: ProjectCard._smallHeight);
+    final nameStyle =
+        t.labelLarge?.copyWith(color: Colors.white, fontSize: ProjectCard._nameSize, height: ProjectCard._nameHeight);
+    final itemStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.9));
+    final cap = widget.maxCollapsedItems;
+    final defaultText = DefaultTextStyle.of(context).style;
+    final resolvedItemStyle = defaultText.merge(itemStyle);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    bool anyCollapsedOverflow(double maxTextWidth) {
+      if (cap == null || maxTextWidth <= 0) return false;
+      for (final todo in openTodos.take(cap)) {
+        final tp = TextPainter(
+          text: TextSpan(text: todo.text, style: resolvedItemStyle),
+          maxLines: 1,
+          textDirection: textDirection,
+          textScaler: textScaler,
+        )..layout(maxWidth: maxTextWidth);
+        if (tp.didExceedMaxLines) return true;
+      }
+      return false;
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final textWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad - TodoCheckRow.iconSize - 7);
+        final canExpand = cap != null && (openTodos.length > cap || anyCollapsedOverflow(textWidth));
+        final expanded = canExpand && _wantsExpanded;
+        final visible = (cap == null || expanded) ? openTodos : openTodos.take(cap).toList();
+        final extra = openTodos.length - visible.length;
+
+        final card = AnimatedContainer(
+          duration: _expandDuration,
+          curve: Curves.easeOutCubic,
+          width: double.infinity,
+          padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+          decoration: sideCardDecoration(active: false, highlighted: expanded),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.checklist_rounded, size: ProjectCard._icon, color: kAccent.withValues(alpha: 0.9)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(l.todosTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle),
+                        ),
+                        const SizedBox(width: 6),
+                        TodoCountBadge(key: GenericTodosCard.badgeKey, count: openTodos.length),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: density == ProjectDensity.full ? 4 : 2),
+              AnimatedSize(
+                duration: _expandDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topLeft,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final (i, todo) in visible.indexed) ...[
+                      if (i > 0) const SizedBox(height: GenericTodosCard._itemGap),
+                      TodoCheckRow(
+                        key: TodoCheckRow.keyFor(todo.id),
+                        todo: todo,
+                        style: itemStyle,
+                        maxLines: cap == null || expanded ? null : 1,
+                        onToggle: widget.onToggleTodo,
+                      ),
+                    ],
+                    if (extra > 0) ...[
+                      const SizedBox(height: GenericTodosCard._itemGap),
+                      Text(
+                        l.workersMore(extra),
+                        maxLines: 1,
+                        style: small?.copyWith(color: Colors.white38),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+
+        if (!canExpand) return card;
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: _onEnter,
+          onExit: _onExit,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _onTap,
+            child: card,
           ),
         );
       },

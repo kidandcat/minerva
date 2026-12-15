@@ -247,5 +247,7 @@
   "remoteMultiQueued": "En espera",
   "remoteMultiListening": "Escuchando",
   "remoteMultiSoloMic": "Escuchar solo a esta",
-  "remoteRemove": "Eliminar"
+  "remoteRemove": "Eliminar",
+  "todosTitle": "Pendientes",
+  "todoMarkDone": "Marcar como hecho"
 }

@@ -47,6 +47,7 @@ import '../tools/command_tools.dart';
 import '../tools/history_tools.dart';
 import '../tools/memory_tools.dart';
 import '../tools/skill_tools.dart';
+import '../todos/todos.dart';
 import '../tools/tool_provider.dart';
 import '../usage/usage.dart';
 import '../vault/vault.dart';
@@ -391,6 +392,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final List<ToolProvider> providers;
   late final Workers workers;
   late final Routines routines;
+  late final Todos todos;
 
   /// Credentials the brain uses by placeholder without seeing them (design §3.9).
   late final Vault vault;
@@ -766,6 +768,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         startWorker: (title, task, {required cwd, required origin, onNoUpdate}) =>
             workers.start(title, task, cwd: cwd, origin: origin, onNoUpdate: onNoUpdate),
       );
+      todos = Todos(store: store, projects: projects)..addListener(_pushProjectsSoon);
       if (Platform.environment['MINERVA_NO_WEBHOOKS'] == null) {
         final resend = ResendInbound(apiKey: () => vault.value(ResendInbound.vaultName, ResendInbound.vaultField));
         webhooks = Webhooks(
@@ -810,6 +813,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         SkillTools(_skillsDir),
         workers,
         routines,
+        todos,
         if (webhooks != null) WebhookTools(webhooks!),
         if (telegram != null) TelegramTools(telegram!, protect: _protectedFiles),
         CameraTools(
@@ -1523,6 +1527,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onSettings = _onPhoneSettings
       ..onConfirmOwner = confirmOwner
       ..onMicMute = setMicMuted
+      ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1686,6 +1691,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       p.pushProjects(SentProjects.message(
         workers.projectsBoard(limit: 60),
         workers.adHocBoard(recent: const Duration(minutes: 30), limit: 12),
+        todos: todos.openGeneric(),
       ));
     } catch (e) {
       debugPrint('could not send the projects to the phone: $e');
@@ -3004,6 +3010,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     webhooks?.dispose();
     if (ready) {
       usage.dispose();
+      todos.dispose();
       routines.dispose();
       workers.dispose();
       _brainSub?.cancel();

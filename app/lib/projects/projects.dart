@@ -110,7 +110,8 @@ class Projects {
       'Projects: folders in $dir, each with a README.md that says what it is, next to its notes and files. '
           'To create one, write $dir/<name>/README.md and set a fitting icon with project_status. When the user '
           'turns to a project, read its README.md; read and update its files with the file tools; start_worker '
-          'with project runs a worker inside it; project_status updates the status, stats and icon shown on its card.',
+          'with project runs a worker inside it; project_status updates the status, stats and icon shown on its card; '
+          'todo manages on-screen to-dos (generic or per project).',
       for (final p in projects) _promptLine(p, statuses[p.name.toLowerCase()] ?? statuses[p.name]),
     ].join('\n');
   }
