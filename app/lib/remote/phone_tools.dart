@@ -11,10 +11,21 @@ import 'phone_host.dart';
 /// They only work while a phone is connected: otherwise they say so at once. x,y are pixels of
 /// the last phone_screen image, and phone_ui_tree's bounds are in the same pixels.
 class PhoneTools extends ToolProvider {
-  PhoneTools({required this.phone, this.vault, this.settle = const Duration(milliseconds: 500)});
+  PhoneTools({
+    required this.phone,
+    this.vault,
+    this.settle = const Duration(milliseconds: 300),
+    this.interStep = const Duration(milliseconds: 150),
+  });
 
   /// The paired phone, if any.
   final PhoneHost? Function() phone;
+
+  /// Whether a phone with phone control is currently connected and active.
+  bool get isConnected {
+    final p = phone();
+    return p != null && p.active && p.control != null;
+  }
 
   /// Fills `{{vault:name.field}}` placeholders in phone_type (design §3.9).
   final Vault? vault;
@@ -22,10 +33,15 @@ class PhoneTools extends ToolProvider {
   /// Wait after an action so the phone's UI reacts before the brain looks again.
   final Duration settle;
 
+  /// Short pause between consecutive steps in `phone_batch`.
+  final Duration interStep;
+
   static const _actions = {'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe', 'phone_open'};
+  static const _maxBatchSteps = 12;
 
   static const _index = {'type': 'integer'};
   static const _px = {'type': 'number'};
+  static const _tree = {'type': 'boolean'};
 
   @override
   final List<McpTool> tools = const [
@@ -43,7 +59,7 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_click',
-      'Phone only: tap element index (preferred) or pixel x,y. long: long-press.',
+      'Phone: tap index (preferred) or x,y. long: long-press. tree: return updated phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -51,27 +67,28 @@ class PhoneTools extends ToolProvider {
           'x': _px,
           'y': _px,
           'long': {'type': 'boolean'},
+          'tree': _tree,
         },
       },
     ),
     McpTool(
       'phone_type',
-      'Phone only: set the text of element index or the focused field (append adds). A final "\\n" '
-          'presses enter/send. '
-          '{{vault:name.field}} placeholders are filled in.',
+      'Phone: set text of index or focused field (append adds; trailing "\\n" sends). '
+          '{{vault:name.field}} supported. tree: return phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
           'text': {'type': 'string'},
           'index': _index,
           'append': {'type': 'boolean'},
+          'tree': _tree,
         },
         'required': ['text'],
       },
     ),
     McpTool(
       'phone_key',
-      'Phone only: press back, home, recents, notifications, quick_settings, power, lock or enter.',
+      'Phone: press back, home, recents, notifications, quick_settings, power, lock or enter. tree: return phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -79,13 +96,14 @@ class PhoneTools extends ToolProvider {
             'type': 'string',
             'enum': ['back', 'home', 'recents', 'notifications', 'quick_settings', 'power', 'lock', 'enter'],
           },
+          'tree': _tree,
         },
         'required': ['key'],
       },
     ),
     McpTool(
       'phone_scroll',
-      'Phone only: scroll element index (or its list), or around x,y. down shows what is below.',
+      'Phone: scroll index or x,y. tree: return phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -96,13 +114,14 @@ class PhoneTools extends ToolProvider {
           'index': _index,
           'x': _px,
           'y': _px,
+          'tree': _tree,
         },
         'required': ['direction'],
       },
     ),
     McpTool(
       'phone_swipe',
-      'Phone only: swipe from x1,y1 to x2,y2 in ms (default 300).',
+      'Phone: swipe x1,y1 to x2,y2 in ms (default 300). tree: return phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -111,6 +130,7 @@ class PhoneTools extends ToolProvider {
           'x2': _px,
           'y2': _px,
           'ms': {'type': 'integer'},
+          'tree': _tree,
         },
         'required': ['x1', 'y1', 'x2', 'y2'],
       },
@@ -122,8 +142,7 @@ class PhoneTools extends ToolProvider {
     ),
     McpTool(
       'phone_open',
-      'Phone only: open an app (name or package), a URI (https:, tel:, mailto:, geo:...) or an '
-          'intent (action VIEW/SEND/DIAL..., data, package, extras).',
+      'Phone: open app, URI or intent. tree: return phone_ui_tree.',
       {
         'type': 'object',
         'properties': {
@@ -132,13 +151,41 @@ class PhoneTools extends ToolProvider {
           'data': {'type': 'string'},
           'package': {'type': 'string'},
           'extras': {'type': 'object'},
+          'tree': _tree,
         },
       },
     ),
     McpTool(
       'phone_apps',
-      'Phone only: the app in front, the recently used ones, and the installed apps (name, package).',
+      'Phone: front, recent and installed apps.',
       {'type': 'object', 'properties': {}},
+    ),
+    McpTool(
+      'phone_batch',
+      'Run phone actions in order (stops on error): phone_click, phone_type, phone_key, '
+          'phone_scroll, phone_swipe, phone_open, wait. tree or screenshot inspects once at the end.',
+      {
+        'type': 'object',
+        'properties': {
+          'steps': {
+            'type': 'array',
+            'items': {
+              'type': 'object',
+              'properties': {
+                'action': {
+                  'type': 'string',
+                  'enum': ['phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe', 'phone_open', 'wait'],
+                },
+                'args': {'type': 'object'},
+              },
+              'required': ['action'],
+            },
+          },
+          'tree': _tree,
+          'screenshot': {'type': 'boolean'},
+        },
+        'required': ['steps'],
+      },
     ),
   ];
 
@@ -153,15 +200,27 @@ class PhoneTools extends ToolProvider {
       return const ToolResult.error('error: the phone app is too old for phone control: the user needs '
           'the new Minerva APK on the phone.');
     }
-    var sent = args;
+    if (name == 'phone_batch') return _batch(p, args);
+    return _callSingle(p, name, args, wantTree: args['tree'] == true, wait: _actions.contains(name) ? settle : Duration.zero);
+  }
+
+  Future<ToolResult> _callSingle(
+    PhoneHost p,
+    String name,
+    Map<String, dynamic> args, {
+    required bool wantTree,
+    required Duration wait,
+  }) async {
+    final clean = Map<String, dynamic>.of(args)..remove('tree');
+    var sent = clean;
     var secret = false;
     if (name == 'phone_type') {
-      final text = args['text'];
+      final text = clean['text'];
       if (text is! String || text.isEmpty) return const ToolResult.error('error: text is required');
       try {
         final typed = vault?.substitute(text) ?? text;
         secret = typed != text;
-        sent = {...args, 'text': typed};
+        sent = {...clean, 'text': typed};
       } on VaultException catch (e) {
         return ToolResult.error('error: $e');
       }
@@ -174,8 +233,60 @@ class PhoneTools extends ToolProvider {
     // Not even the length of a credential goes back.
     if (secret) text = text.replaceFirst(RegExp(r'typed \d+ characters'), 'typed the text with its vault values');
     if (m['error'] == true) return ToolResult.error(text);
-    if (_actions.contains(name)) await Future<void>.delayed(settle);
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
+    if (wantTree && _actions.contains(name)) {
+      final tree = await p.call('phone_ui_tree', const {}, timeout: const Duration(seconds: 20));
+      if (tree != null && tree['error'] != true && (tree['text'] as String? ?? '').isNotEmpty) {
+        text = '$text\n${tree['text']}';
+      }
+    }
     final png = m['png'];
     return ToolResult(text, png: png is String ? base64Decode(png) : null);
+  }
+
+  Future<ToolResult> _batch(PhoneHost p, Map<String, dynamic> args) async {
+    final steps = args['steps'];
+    if (steps is! List || steps.isEmpty) return const ToolResult.error('error: steps must be a non-empty list');
+    if (steps.length > _maxBatchSteps) {
+      return const ToolResult.error('error: phone_batch accepts at most $_maxBatchSteps steps');
+    }
+    final log = <String>[];
+    for (var i = 0; i < steps.length; i++) {
+      final raw = steps[i];
+      if (raw is! Map) return ToolResult.error('error: step ${i + 1} must be an object');
+      final action = '${raw['action'] ?? ''}'.trim();
+      final stepArgs = raw['args'] is Map ? (raw['args'] as Map).cast<String, dynamic>() : <String, dynamic>{};
+      if (action == 'wait') {
+        final sec = stepArgs['seconds'] is num ? (stepArgs['seconds'] as num).clamp(0, 10) : 0.5;
+        await Future<void>.delayed(Duration(milliseconds: (sec * 1000).round()));
+        log.add('waited ${sec}s');
+        continue;
+      }
+      if (!_actions.contains(action)) {
+        return ToolResult.error('${log.isEmpty ? '' : '${log.join('\n')}\n'}step ${i + 1} failed: unsupported action "$action"');
+      }
+      final isLast = i == steps.length - 1;
+      final r = await _callSingle(p, action, stepArgs, wantTree: false, wait: isLast ? settle : interStep);
+      if (r.isError) {
+        final done = log.isEmpty ? '' : '${log.join('\n')}\n';
+        return ToolResult.error('${done}step ${i + 1} ($action) failed: ${r.text}');
+      }
+      log.add(r.text);
+    }
+    var summary = log.join('\n');
+    if (args['screenshot'] == true) {
+      final shot = await p.call('phone_screen', const {}, timeout: const Duration(seconds: 75));
+      if (shot != null && shot['error'] != true) {
+        final png = shot['png'];
+        final t = '${shot['text'] ?? ''}';
+        return ToolResult(t.isEmpty ? summary : '$summary\n$t', png: png is String ? base64Decode(png) : null);
+      }
+    } else if (args['tree'] == true) {
+      final tree = await p.call('phone_ui_tree', const {}, timeout: const Duration(seconds: 20));
+      if (tree != null && tree['error'] != true && (tree['text'] as String? ?? '').isNotEmpty) {
+        summary = '$summary\n${tree['text']}';
+      }
+    }
+    return ToolResult(summary);
   }
 }

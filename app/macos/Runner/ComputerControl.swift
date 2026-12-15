@@ -1373,7 +1373,7 @@ final class ComputerControl: NSObject {
       } else if let w = w, let p = try? aim(el, raise: false).point, w.frame.contains(p) {
         GhostCursor.shared.show(at: p)
       }
-      usleep(100_000)
+      usleep(60_000)
       prefix = "focused [\(index)], "
     }
     let send: (CGEvent) -> Void = { e in
@@ -1391,10 +1391,10 @@ final class ComputerControl: NSObject {
           chunk.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
           e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
           send(e)
-          usleep(w == nil ? 0 : 5_000)
+          usleep(w == nil ? 0 : 2_000)
         }
         chunk.removeAll()
-        usleep(8_000)
+        usleep(4_000)
       }
       for ch in text {
         // Return and Tab are real keys: typed as text, Chrome's address bar ignores a newline.

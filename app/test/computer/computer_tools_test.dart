@@ -67,14 +67,15 @@ void main() {
     final names = [for (final t in tools.tools) t.name];
     expect(names, [
       'ui_tree', 'screen', 'zoom', 'apps', 'windows', 'click', 'type_text', 'press_key', 'scroll', 'open', //
-      'activate',
+      'activate', 'batch',
     ]);
     Iterable<Object?> props(String name) =>
         (tools.tools.firstWhere((t) => t.name == name).inputSchema['properties'] as Map).keys;
-    expect(props('click'), containsAll(['index', 'x', 'y', 'button', 'count', 'modifiers', 'to_x', 'to_y']));
-    expect(props('type_text'), containsAll(['text', 'index']));
-    expect(props('open'), ['target', 'visible']);
-    expect(props('activate'), ['pid', 'app', 'visible']);
+    expect(props('click'), containsAll(['index', 'x', 'y', 'button', 'count', 'modifiers', 'to_x', 'to_y', 'tree']));
+    expect(props('type_text'), containsAll(['text', 'index', 'tree']));
+    expect(props('open'), containsAll(['target', 'tree', 'screenshot', 'visible']));
+    expect(props('activate'), containsAll(['pid', 'app', 'tree', 'screenshot', 'visible']));
+    expect(props('batch'), containsAll(['steps', 'tree', 'screenshot']));
     for (final n in ['click', 'type_text', 'press_key', 'scroll']) {
       expect(props(n), contains('visible'), reason: n);
     }
@@ -466,5 +467,91 @@ void main() {
     for (final n in ['ui_tree', 'zoom', 'apps', 'windows', 'run_command', 'show']) {
       expect(ComputerTools.needsScreen(n, {}), isFalse, reason: n);
     }
+  });
+
+  group('tree option and batch', () {
+    test('tree: true returns a fresh ui_tree right after an action and updates indexes', () async {
+      await tools.call('ui_tree', {});
+      replies['tree'] = (_) => {
+            'text': 'Safari window "Paso 2"\n[1] button "Confirmar"\n[2] link "Cancelar"\n[3] "A"\n[4] "B"\n[5] "C"',
+            'count': 5,
+            'app': 'Safari',
+            'pid': 7,
+          };
+      final r = await tools.call('click', {'index': 2, 'tree': true});
+      expect(r.isError, isFalse);
+      expect(r.text, contains('clicked [2] button "Continuar"'));
+      expect(r.text, contains('Safari window "Paso 2"'));
+      expect(r.text, contains('[1] button "Confirmar"'));
+      // Next click uses the updated tree directly without an extra ui_tree turn.
+      final r2 = await tools.call('click', {'index': 1});
+      expect(r2.isError, isFalse);
+      expect(r2.text, contains('[1] button "Confirmar"'));
+    });
+
+    test('batch chains actions in order and inspects once at the end', () async {
+      await tools.call('screen', {});
+      final r = await tools.call('batch', {
+        'steps': [
+          {'action': 'click', 'args': {'x': 100, 'y': 200}},
+          {'action': 'type_text', 'args': {'text': 'hola'}},
+          {'action': 'press_key', 'args': {'combo': 'return'}},
+        ],
+        'screenshot': true,
+      });
+      expect(r.isError, isFalse);
+      expect(r.text, contains('clicked image (100,200)'));
+      expect(r.text, contains('typed 5 characters'));
+      expect(r.text, contains('pressed'));
+      expect(r.jpeg, isNotNull);
+      // Only the initial screen + the single end-of-batch screenshot.
+      expect(callsOf('screenshot').length, 2);
+    });
+
+    test('batch supports tree: true at the end and stops on first error', () async {
+      await tools.call('ui_tree', {});
+      final ok = await tools.call('batch', {
+        'steps': [
+          {'action': 'type_text', 'args': {'index': 1, 'text': 'a@b.com'}},
+          {'action': 'click', 'args': {'index': 2}},
+        ],
+        'tree': true,
+      });
+      expect(ok.isError, isFalse);
+      expect(ok.text, contains('Safari window "Iberia"'));
+
+      final fail = await tools.call('batch', {
+        'steps': [
+          {'action': 'click', 'args': {'index': 2}},
+          {'action': 'click', 'args': {'index': 99}},
+          {'action': 'press_key', 'args': {'combo': 'return'}},
+        ],
+      });
+      expect(fail.isError, isTrue);
+      expect(fail.text, contains('step 2 (click) failed'));
+      expect(fail.text, contains('Unknown element [99]'));
+      expect(callsOf('key'), isEmpty);
+    });
+
+    test('needsScreen checks nested batch steps', () {
+      expect(
+        ComputerTools.needsScreen('batch', {
+          'steps': [
+            {'action': 'click', 'args': {'index': 1}},
+            {'action': 'type_text', 'args': {'text': 'hi'}},
+          ],
+        }),
+        isFalse,
+      );
+      expect(
+        ComputerTools.needsScreen('batch', {
+          'steps': [
+            {'action': 'click', 'args': {'index': 1}},
+            {'action': 'click', 'args': {'x': 10, 'y': 10, 'visible': true}},
+          ],
+        }),
+        isTrue,
+      );
+    });
   });
 }

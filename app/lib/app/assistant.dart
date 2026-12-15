@@ -12,6 +12,7 @@ import 'desktop_window.dart';
 import 'dev_env.dart';
 import '../brain/antigravity_session.dart';
 import '../brain/brain_session.dart';
+import '../brain/gemini_computer_session.dart';
 import '../brain/codex_session.dart';
 import '../brain/fallback.dart';
 import '../brain/idle_compaction.dart';
@@ -753,6 +754,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         beforeComputerTool: (name, args) async {
           if (ComputerTools.needsScreen(name, args)) await _useMac(true);
         },
+        geminiApiKey: () => vault.value(GeminiComputerSession.vaultName, GeminiComputerSession.vaultField),
         assistantName: () => assistantName,
       )
         ..addListener(notifyListeners)

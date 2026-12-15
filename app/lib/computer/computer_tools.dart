@@ -31,8 +31,9 @@ import 'computer.dart';
 class ComputerTools extends ToolProvider {
   ComputerTools({
     Computer? computer,
-    this.settle = const Duration(milliseconds: 300),
-    this.look = const Duration(seconds: 1),
+    this.settle = const Duration(milliseconds: 150),
+    this.interStep = const Duration(milliseconds: 80),
+    this.look = const Duration(milliseconds: 700),
     this.vault,
   }) : computer = computer ?? Computer();
 
@@ -44,6 +45,9 @@ class ComputerTools extends ToolProvider {
   /// Wait after an action so the UI reacts before the model looks again.
   final Duration settle;
 
+  /// Short pause between consecutive steps inside `batch`.
+  final Duration interStep;
+
   /// Wait after an action before its `screenshot: true` is taken (instead of [settle]): enough
   /// for menus, animations and most in-app changes; for slow pages the model calls `screen` with
   /// `wait`.
@@ -51,6 +55,7 @@ class ComputerTools extends ToolProvider {
 
   /// Longest `wait` of `screen`, in seconds.
   static const maxWait = 30;
+  static const _maxBatchSteps = 12;
 
   /// Tools that act on (or look at) the whole screen of the Mac: Minerva's window gets out of
   /// the way first (it shrinks to the orb), so it neither covers the apps nor takes their
@@ -67,8 +72,21 @@ class ComputerTools extends ToolProvider {
         'scroll' => args['visible'] == true || _modifiersOf(args) != null,
         'type_text' || 'press_key' || 'open' || 'activate' => args['visible'] == true,
         'screen' => args['window_id'] == null,
+        'batch' => _batchNeedsScreen(args),
         _ => false,
       };
+
+  static bool _batchNeedsScreen(Map<String, dynamic> args) {
+    final steps = args['steps'];
+    if (steps is! List) return false;
+    for (final raw in steps) {
+      if (raw is! Map) continue;
+      final action = '${raw['action'] ?? ''}';
+      final stepArgs = raw['args'] is Map ? (raw['args'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
+      if (action != 'batch' && needsScreen(action, stepArgs)) return true;
+    }
+    return false;
+  }
 
   Screenshot? _shot;
   AxTree? _tree;
@@ -77,6 +95,7 @@ class ComputerTools extends ToolProvider {
   static const _index = {'type': 'integer'};
   static const _px = {'type': 'number'};
   static const _look = {'type': 'boolean'};
+  static const _treeFlag = {'type': 'boolean'};
   static const _visible = {'type': 'boolean'};
 
   // Kept short: every byte counts against Antigravity's tool budget (test/mcp/tool_budget_test.dart).
@@ -154,20 +173,22 @@ class ComputerTools extends ToolProvider {
           'to_x': _px,
           'to_y': _px,
           'screenshot': _look,
+          'tree': _treeFlag,
           'visible': _visible,
         },
       },
     ),
     McpTool(
       'type_text',
-      'Type text at the keyboard focus, or into element index (focused first). "\\n" presses Return. '
-          '{{vault:name.field}} placeholders are filled in.',
+      'Type text at focus or element index. "\\n" presses Return. {{vault:name.field}} supported. '
+          'tree/screenshot inspects after.',
       {
         'type': 'object',
         'properties': {
           'text': {'type': 'string'},
           'index': _index,
           'screenshot': _look,
+          'tree': _treeFlag,
           'visible': _visible,
         },
         'required': ['text'],
@@ -175,13 +196,14 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'press_key',
-      'Press a key or combo repeat times: return, tab, delete, down, cmd+t, cmd+shift+4…',
+      'Press key or combo repeat times (return, tab, delete, cmd+t…). tree/screenshot inspects after.',
       {
         'type': 'object',
         'properties': {
           'combo': {'type': 'string'},
           'repeat': {'type': 'integer'},
           'screenshot': _look,
+          'tree': _treeFlag,
           'visible': _visible,
         },
         'required': ['combo'],
@@ -189,7 +211,7 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'scroll',
-      'Scroll amount lines (default 5) over pixel x,y (default: the middle of the app\'s window).',
+      'Scroll amount lines (default 5) over x,y. tree/screenshot inspects after.',
       {
         'type': 'object',
         'properties': {
@@ -201,18 +223,20 @@ class ComputerTools extends ToolProvider {
           'x': _px,
           'y': _px,
           'screenshot': _look,
+          'tree': _treeFlag,
           'visible': _visible,
         },
       },
     ),
     McpTool(
       'open',
-      'Open an app (name or bundle id), a URL (default browser) or a file, behind the user\'s app '
-          'unless visible.',
+      'Open an app, URL or file behind the user\'s app unless visible. tree/screenshot inspects after.',
       {
         'type': 'object',
         'properties': {
           'target': {'type': 'string'},
+          'tree': _treeFlag,
+          'screenshot': _look,
           'visible': _visible,
         },
         'required': ['target'],
@@ -220,14 +244,43 @@ class ComputerTools extends ToolProvider {
     ),
     McpTool(
       'activate',
-      'Work in a running app: pid (from apps/windows) or app name. visible: bring it to the front.',
+      'Work in a running app (pid or app name). visible: bring to front. tree/screenshot inspects after.',
       {
         'type': 'object',
         'properties': {
           'pid': {'type': 'integer'},
           'app': {'type': 'string'},
+          'tree': _treeFlag,
+          'screenshot': _look,
           'visible': _visible,
         },
+      },
+    ),
+    McpTool(
+      'batch',
+      'Run Mac actions in order (stops on error): click, type_text, press_key, scroll, open, activate, wait. '
+          'Set tree or screenshot true to inspect once at the end.',
+      {
+        'type': 'object',
+        'properties': {
+          'steps': {
+            'type': 'array',
+            'items': {
+              'type': 'object',
+              'properties': {
+                'action': {
+                  'type': 'string',
+                  'enum': ['click', 'type_text', 'press_key', 'scroll', 'open', 'activate', 'wait'],
+                },
+                'args': {'type': 'object'},
+              },
+              'required': ['action'],
+            },
+          },
+          'tree': _treeFlag,
+          'screenshot': _look,
+        },
+        'required': ['steps'],
       },
     ),
   ];
@@ -259,6 +312,8 @@ class ComputerTools extends ToolProvider {
           return await _after(args, await _open(args));
         case 'activate':
           return await _after(args, await _activate(args));
+        case 'batch':
+          return await _batch(args);
       }
       return ToolResult.error('unknown tool $name');
     } on PlatformException catch (e) {
@@ -309,15 +364,75 @@ class ComputerTools extends ToolProvider {
     );
   }
 
-  /// The action's result [text], with a fresh screenshot of what the last one showed (the same
-  /// window, else the main display) when the model asked for it.
+  /// The action's result [text], with a fresh screenshot or updated `ui_tree` when requested.
   Future<ToolResult> _after(Map<String, dynamic> args, String text) async {
-    if (args['screenshot'] != true) {
-      await Future<void>.delayed(settle);
-      return ToolResult(text);
+    if (args['screenshot'] == true) {
+      await Future<void>.delayed(look);
+      return _shoot(await _again(), before: '$text\n');
     }
-    await Future<void>.delayed(look);
-    return _shoot(await _again(), before: '$text\n');
+    await Future<void>.delayed(settle);
+    if (args['tree'] == true) {
+      try {
+        final tree = await computer.tree();
+        _tree = tree;
+        final hint = tree.count < 5 ? '\n(few accessible elements: use screen and click by pixels)' : '';
+        return ToolResult('$text\n${tree.text}$hint');
+      } on PlatformException {
+        // Return the action's result even if the window closed before reading the tree.
+      }
+    }
+    return ToolResult(text);
+  }
+
+  Future<ToolResult> _batch(Map<String, dynamic> args) async {
+    final steps = args['steps'];
+    if (steps is! List || steps.isEmpty) throw const _ArgError('steps must be a non-empty list.');
+    if (steps.length > _maxBatchSteps) {
+      throw const _ArgError('batch accepts at most $_maxBatchSteps steps.');
+    }
+    final log = <String>[];
+    for (var i = 0; i < steps.length; i++) {
+      final raw = steps[i];
+      if (raw is! Map) throw _ArgError('step ${i + 1} must be an object.');
+      final action = '${raw['action'] ?? ''}'.trim();
+      final stepArgs = raw['args'] is Map ? (raw['args'] as Map).cast<String, dynamic>() : <String, dynamic>{};
+      try {
+        final String line;
+        switch (action) {
+          case 'click':
+            final drag = stepArgs['to_x'] != null || stepArgs['to_y'] != null;
+            line = await (drag ? _drag(stepArgs) : _click(stepArgs));
+          case 'type_text':
+            line = await _type(stepArgs);
+          case 'press_key':
+            line = await _key(stepArgs);
+          case 'scroll':
+            line = await _scroll(stepArgs);
+          case 'open':
+            line = await _open(stepArgs);
+          case 'activate':
+            line = await _activate(stepArgs);
+          case 'wait':
+            final sec = stepArgs['seconds'] is num ? (stepArgs['seconds'] as num).clamp(0, 10) : 0.5;
+            await Future<void>.delayed(Duration(milliseconds: (sec * 1000).round()));
+            line = 'waited ${sec}s';
+          default:
+            throw _ArgError('unsupported batch action "$action".');
+        }
+        log.add(line);
+        if (i < steps.length - 1 && action != 'wait' && interStep > Duration.zero) {
+          await Future<void>.delayed(interStep);
+        }
+      } on PlatformException catch (e) {
+        final err = await _platformError(e);
+        final done = log.isEmpty ? '' : '${log.join('\n')}\n';
+        return ToolResult.error('${done}step ${i + 1} ($action) failed: ${err.text}');
+      } on _ArgError catch (e) {
+        final done = log.isEmpty ? '' : '${log.join('\n')}\n';
+        return ToolResult.error('${done}step ${i + 1} ($action) failed: ${e.message}');
+      }
+    }
+    return _after(args, log.join('\n'));
   }
 
   Future<Screenshot> _again() async {

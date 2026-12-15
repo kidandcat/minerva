@@ -137,9 +137,10 @@ void main() {
     expect(computer.map((t) => t.name).toSet(), {
       // The Mac.
       'ui_tree', 'screen', 'zoom', 'apps', 'windows', 'click', 'type_text', 'press_key', 'scroll', 'open', 'activate',
+      'batch',
       // The phone.
       'phone_screen', 'phone_ui_tree', 'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe',
-      'phone_open', 'phone_apps',
+      'phone_open', 'phone_apps', 'phone_batch',
       // Host tools.
       'run_command', 'read_file', 'write_file', 'list_dir', 'vault_list', 'vault_save',
       'report_progress',

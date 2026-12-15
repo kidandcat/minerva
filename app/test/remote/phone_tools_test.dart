@@ -127,4 +127,65 @@ void main() {
       expect(phone.calls, isEmpty);
     });
   });
+
+  test('isConnected reflects active phone with phone control', () {
+    expect(tools.isConnected, isTrue);
+    phone.active = false;
+    expect(tools.isConnected, isFalse);
+    phone.active = true;
+    phone.control = null;
+    expect(tools.isConnected, isFalse);
+    expect(PhoneTools(phone: () => null).isConnected, isFalse);
+  });
+
+  test('tree: true strips tree before sending and appends phone_ui_tree', () async {
+    phone.reply = (name, args) => switch (name) {
+          'phone_click' => {'text': 'tapped [3] Button "Chats"'},
+          'phone_ui_tree' => {'text': 'App WhatsApp\n[1] EditText "Message"'},
+          _ => {'text': 'ok'},
+        };
+    final r = await tools.call('phone_click', {'index': 3, 'tree': true});
+    expect(r.isError, isFalse);
+    expect(r.text, contains('tapped [3] Button "Chats"'));
+    expect(r.text, contains('[1] EditText "Message"'));
+    expect(phone.calls.first.$1, 'phone_click');
+    expect(phone.calls.first.$2.containsKey('tree'), isFalse);
+    expect(phone.calls.last.$1, 'phone_ui_tree');
+  });
+
+  test('phone_batch executes steps in order, inspects once and stops on error', () async {
+    final png = Uint8List.fromList([0x89, 0x50, 0x4e, 0x47]);
+    phone.reply = (name, args) => switch (name) {
+          'phone_click' => {'text': 'tapped [2]'},
+          'phone_type' => {'text': 'typed hi'},
+          'phone_ui_tree' => {'text': 'App WhatsApp\n[9] Button "Sent"'},
+          'phone_screen' => {'text': 'Screenshot 576x1280', 'png': base64Encode(png)},
+          _ => {'text': 'ok'},
+        };
+    final ok = await tools.call('phone_batch', {
+      'steps': [
+        {'action': 'phone_click', 'args': {'index': 2}},
+        {'action': 'phone_type', 'args': {'text': 'hi'}},
+      ],
+      'tree': true,
+    });
+    expect(ok.isError, isFalse);
+    expect(ok.text, contains('tapped [2]'));
+    expect(ok.text, contains('typed hi'));
+    expect(ok.text, contains('[9] Button "Sent"'));
+
+    phone.calls.clear();
+    phone.reply = (name, args) => name == 'phone_click'
+        ? {'text': 'error: element gone', 'error': true}
+        : {'text': 'typed'};
+    final fail = await tools.call('phone_batch', {
+      'steps': [
+        {'action': 'phone_click', 'args': {'index': 9}},
+        {'action': 'phone_type', 'args': {'text': 'never'}},
+      ],
+    });
+    expect(fail.isError, isTrue);
+    expect(fail.text, contains('step 1 (phone_click) failed'));
+    expect(phone.calls.length, 1);
+  });
 }
