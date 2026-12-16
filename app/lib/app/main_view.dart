@@ -70,7 +70,7 @@ class OrbLayout {
 /// The main screen, the same on the desktop and on the phone: the presence orb, always in the
 /// middle, the display on top of it (a view takes the whole screen), the projects/workers board
 /// floating around the orb while nothing is shown, and a slim bar of status notes and actions
-/// (the transcript and the activity are spoken, not shown; the orb turns red while Minerva is
+/// (activity status is silent so only the orb shows thinking/speaking; the orb turns red while Minerva is
 /// muted, i.e. nobody can hear the Mac).
 class MainView extends StatelessWidget {
   const MainView({

@@ -1192,7 +1192,7 @@ own (`app/lib/telegram/`).
   `Transcript:` after a caption), and its prompt says to read past recognition errors. A failed
   download or transcription, or audio with no speech, gets a short reply; stickers and locations get
   "not supported, write it".
-- **Out**: a Telegram turn is not spoken (no TTS, no spoken status lines); its text goes to the chat as
+- **Out**: a Telegram turn is not spoken (no TTS); its text goes to the chat as
   it is written, one message per text block (before each tool call and at the end), converted from
   Markdown to Telegram's HTML subset, split under 4096 characters (code blocks closed and reopened), and
   resent as plain text if Telegram rejects the markup. "typing…" shows while the brain works. The prompt
@@ -1687,10 +1687,11 @@ stays.
 
 - **UI**: Flutter gen-l10n, `app/lib/l10n/app_en.arb` (template) and `app_es.arb`. The locale is
   the setting's, else the first OS language the app has (macOS: the preferred languages; Android: the phone's locales),
-  else English (`resolveLocale` in `lib/l10n/l10n.dart`). Code without a `BuildContext` (the status
-  lines the voice speaks, webhook and pairing notes, errors, display chrome, the vault's credential
-  form) uses `strings`, which resolves the same locale. The phone UI follows the phone; the status lines it shows and hears
-  come from the Mac, in the Mac's language.
+  else English (`resolveLocale` in `lib/l10n/l10n.dart`). Code without a `BuildContext` (activity
+  labels, webhook and pairing notes, errors, display chrome, the vault's credential
+  form) uses `strings`, which resolves the same locale. Activity status lines are not spoken by TTS
+  (only real replies and errors are spoken, while the orb shows thinking/speaking). The phone UI
+  follows the phone; the activity state it receives comes from the Mac, in the Mac's language.
 - **Native**: macOS menu bar item and main menu in `macos/Runner/{en,es}.lproj`
   (`Localizable.strings`, `MainMenu.strings`), the microphone prompt in `InfoPlist.strings`
   (`CFBundleLocalizations` = en, es). Android has no texts of its own besides the name.
@@ -1701,7 +1702,7 @@ stays.
   does not detect language: each
   sentence is synthesised with a language code. Replies use the setting's language, else the OS
   language when Supertonic has it
-  (31 languages, `speechLanguages`), else English; the app's own lines (status, errors) use the UI
+  (31 languages, `speechLanguages`), else English; the app's own spoken lines (errors, notices) use the UI
   language. `Speaker.cleanForSpeech` only strips markdown and emoji, so nothing in it is
   language-specific; numbers and symbols are written out by the brain ("write numbers the way they
   are said").
