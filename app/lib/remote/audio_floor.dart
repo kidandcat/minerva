@@ -28,12 +28,16 @@ class _FloorParticipant {
     required this.onOutput,
     required this.onIdle,
     this.onError,
+    this.onMultiWake,
   });
 
   final void Function(Float32List samples) onMic;
   final void Function(Float32List samples, int sampleRate) onOutput;
   final VoidCallback onIdle;
   final void Function(String? error)? onError;
+  final void Function(bool on)? onMultiWake;
+  bool listening = false;
+  bool multiWake = false;
 }
 
 /// Arbitrates the phone's single loudspeaker and microphone across 1..N connected [RemoteAssistant]s:
@@ -195,6 +199,12 @@ class AudioFloor extends ChangeNotifier {
     return host != null && host != id;
   }
 
+  /// Number of registered hosts currently ready and unmuted (actively listening to the phone mic).
+  int get listeningCount => _participants.values.where((p) => p.listening).length;
+
+  /// Whether automatic multi-Minerva wake-word (blue) mode is active (>1 listening hosts).
+  bool get multiWakeActive => listeningCount > 1;
+
   /// Registers a host participant so it receives mic, output and idle callbacks.
   void register(
     String id, {
@@ -202,18 +212,49 @@ class AudioFloor extends ChangeNotifier {
     required void Function(Float32List samples, int sampleRate) onOutput,
     required VoidCallback onIdle,
     void Function(String? error)? onError,
+    void Function(bool on)? onMultiWake,
   }) {
     _participants[id] = _FloorParticipant(
       onMic: onMic,
       onOutput: onOutput,
       onIdle: onIdle,
       onError: onError,
+      onMultiWake: onMultiWake,
     );
+  }
+
+  /// Updates whether [id] is ready and unmuted (actively listening to the phone mic).
+  ///
+  /// When more than one host is actively listening at once, every listening host enters automatic
+  /// wake-word (blue) mode (`onMultiWake(true)`) so each requires its name at the start of an
+  /// utterance. When at most one host remains listening (or [id] becomes muted/offline),
+  /// `onMultiWake(false)` restores normal behavior.
+  void setListening(String id, bool listening) {
+    final p = _participants[id];
+    if (p == null || p.listening == listening) return;
+    p.listening = listening;
+    _syncMultiWake();
+  }
+
+  void _syncMultiWake() {
+    final multi = listeningCount > 1;
+    final updates = <(void Function(bool), bool)>[];
+    for (final p in _participants.values) {
+      final want = multi && p.listening;
+      if (p.multiWake == want) continue;
+      p.multiWake = want;
+      final cb = p.onMultiWake;
+      if (cb != null) updates.add((cb, want));
+    }
+    for (final (cb, want) in updates) {
+      cb(want);
+    }
   }
 
   /// Unregisters a host participant (e.g. removed or disposed), releasing the floor if it held it.
   void unregister(String id) {
     _participants.remove(id);
+    _syncMultiWake();
     _rates.remove(id);
     _pending.remove(id);
     _queue.remove(id);

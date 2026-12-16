@@ -346,16 +346,17 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   }
 
   /// Unmutes [hostId] (if muted) and mutes every other connected Minerva so the user talks only to
-  /// this one.
+  /// this one. Mutes peers first so multi-Minerva wake mode never spikes transiently.
   void _soloMic(String hostId) {
     for (final s in _sessions) {
       final a = s.assistant;
-      if (!a.ready) continue;
-      if (s.config.id == hostId) {
-        if (a.micMuted) a.toggleMicMute();
-      } else {
-        if (!a.micMuted) a.toggleMicMute();
-      }
+      if (!a.ready || s.config.id == hostId) continue;
+      if (!a.micMuted) a.toggleMicMute();
+    }
+    for (final s in _sessions) {
+      final a = s.assistant;
+      if (!a.ready || s.config.id != hostId) continue;
+      if (a.micMuted) a.toggleMicMute();
     }
   }
 

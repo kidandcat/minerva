@@ -327,7 +327,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Completer<String?>? _pinEntry;
   int _pinSeq = 0;
 
-  bool get wakeActive => wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && _foreign);
+  /// True while a connected phone has >1 unmuted Minervas listening at once, temporarily forcing
+  /// wake-word (blue) mode without modifying the user's saved [wakeMode].
+  bool _phoneMultiWake = false;
+
+  bool get phoneMultiWake => _phoneMultiWake;
+
+  bool get wakeActive =>
+      wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && _foreign) || _phoneMultiWake;
 
   @override
   bool get foreignVoice => wakeMode == WakeMode.auto && _foreign;
@@ -1290,6 +1297,16 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _wakeChanged();
   }
 
+  /// Temporarily enables or disables wake-word (blue) mode when a connected phone has multiple
+  /// unmuted Minervas listening at once. Preserves the user's saved [wakeMode].
+  void setPhoneMultiWake(bool on) {
+    if (on == _phoneMultiWake) return;
+    _phoneMultiWake = on;
+    debugPrint('wake word: ${on ? 'on, multiple unmuted Minervas on phone' : 'off, single unmuted Minerva on phone'}');
+    _wakeChanged();
+    _pushState();
+  }
+
   void _wakeChanged() {
     presence.wake = wakeActive;
     if (!wakeActive) _wake.reset();
@@ -1525,6 +1542,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onSettings = _onPhoneSettings
       ..onConfirmOwner = confirmOwner
       ..onMicMute = setMicMuted
+      ..onMultiWake = setPhoneMultiWake
       ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
 
       ..onIdle = _onAudioIdle
@@ -1560,6 +1578,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _phoneLeft() {
     phoneKeys.cancelRekey();
+    setPhoneMultiWake(false);
     _projectsTick?.cancel();
     _projectsTick = null;
     _projectsSoon?.cancel();

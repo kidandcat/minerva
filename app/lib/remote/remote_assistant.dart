@@ -50,6 +50,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         error = err == null ? null : strings.micFailed(err);
         notifyListeners();
       },
+      onMultiWake: _onMultiWake,
     );
     _floor.addListener(_onFloorChange);
   }
@@ -168,8 +169,36 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   String? fastUnavailable;
   @override
   int voice = defaultVoice;
-  /// Wake word mode is on now on the desktop: the orb is blue.
-  bool wakeActive = false;
+  /// Whether the desktop reported wake-word (blue) mode active in its latest state.
+  bool _hostWakeActive = false;
+
+  /// Whether this host is currently forced into wake-word (blue) mode because more than one
+  /// Minerva is unmuted on this phone.
+  bool _multiWake = false;
+
+  /// Whether wake-word (blue) mode is active right now (either from the desktop's own state or
+  /// forced automatically because multiple Minervas are unmuted on this phone).
+  bool get wakeActive => _hostWakeActive || _multiWake;
+
+  /// Whether wake-word (blue) mode is currently forced by multiple unmuted Minervas on this phone.
+  bool get multiWake => _multiWake;
+
+  bool get _isListening => _hostReady && !micMuted && !muted;
+
+  void _syncListening() {
+    _floor.setListening(_floorId, _isListening);
+  }
+
+  void _onMultiWake(bool on) {
+    if (!on && _multiWake) {
+      // Optimistically clear wakeActive unless the desktop's own wake setting/foreign voice keeps it on.
+      _hostWakeActive = wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && foreignVoice);
+    }
+    _multiWake = on;
+    presence.wake = wakeActive;
+    if (_hostReady) _send({'t': 'multi_wake', 'on': on});
+    notifyListeners();
+  }
 
   /// Automatic wake-word blue mode is active because the desktop heard another voice.
   @override
@@ -258,13 +287,15 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _cancelConfirm();
           _floor.stop(_floorId);
           display.cancelPartial();
-          wakeActive = false;
+          _hostWakeActive = false;
+          _multiWake = false;
           foreignVoice = false;
           presence
             ..mode = PresenceMode.idle
             ..wake = false
             ..workers = const [];
           activity = '';
+          _syncListening();
           notifyListeners();
         }
       case 'hello':
@@ -272,6 +303,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         _hostReady = true;
         final rate = (m['rate'] as num?)?.toInt();
         if (rate != null) unawaited(_floor.ensureStarted(_floorId, rate));
+        _syncListening();
         notifyListeners();
       case 'state':
         final mode = m['mode'];
@@ -286,9 +318,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         micMuted = m['mic_muted'] == true;
         presence.micMuted = micMuted;
         if ((muted || micMuted) && !isSpeaking) presence.reset();
-        wakeActive = m['wake'] == true;
+        _hostWakeActive = m['wake'] == true;
+        foreignVoice = m.containsKey('foreign')
+            ? m['foreign'] == true
+            : (_hostWakeActive && wakeMode == WakeMode.auto);
+        _syncListening();
         presence.wake = wakeActive;
-        foreignVoice = m.containsKey('foreign') ? m['foreign'] == true : (wakeActive && wakeMode == WakeMode.auto);
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
         // when the phone joined).
         if (m['voice'] case {'c': final num c, 'n': final num n}) {
@@ -541,6 +576,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     presence.micMuted = micMuted;
     if (micMuted && !isSpeaking) presence.reset();
     _send({'t': 'mic_mute', 'on': micMuted});
+    _syncListening();
     notifyListeners();
   }
 

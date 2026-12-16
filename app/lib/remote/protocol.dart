@@ -90,6 +90,9 @@ import 'dart:typed_data';
 ///                     mic_mute {on}                   the user tapped the orb on the phone: mutes or
 ///                                                     unmutes the microphone (the desktop's space-bar
 ///                                                     mute; it also gates the phone's mic)
+///                     multi_wake {on}                 the phone has >1 unmuted Minerva listening at
+///                                                     once: temporarily require the wake word (blue
+///                                                     mode) without changing the user's wake_mode
 ///                     todo_done {id, done?}           the user toggled a to-do checkbox on the phone
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,

@@ -116,6 +116,10 @@ void main() {
     b.handleMessage({'t': 'hello', 'rate': 24000});
     await pumpEventQueue();
     expect(backend.startedRates, [24000]);
+    expect(sentA, [{'t': 'multi_wake', 'on': true}]);
+    expect(sentB, [{'t': 'multi_wake', 'on': true}]);
+    sentA.clear();
+    sentB.clear();
 
     // When nobody is speaking, mic reaches both A and B.
     backend.emitMic(_chunk(0.2));
@@ -545,6 +549,10 @@ void main() {
       a.handleMessage({'t': 'hello', 'rate': 24000});
       b.handleMessage({'t': 'hello', 'rate': 24000});
       await pumpEventQueue();
+      expect(sentA, [{'t': 'multi_wake', 'on': true}]);
+      expect(sentB, [{'t': 'multi_wake', 'on': true}]);
+      sentA.clear();
+      sentB.clear();
 
       // A is speaking; user interrupts A to talk to B.
       final voiceA1 = _chunk(0.11);
