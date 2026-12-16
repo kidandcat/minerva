@@ -98,9 +98,24 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   Future<void> Function(String key)? onRekey;
   bool _rekeying = false;
 
+  /// Called when a live full-screen display view (`show`/`html`/`graph`/`form`/`video`) or
+  /// interactive identity confirmation arrives so an active assistant overlay can expand to the
+  /// full Minerva app.
+  Future<void> Function()? onNeedFullScreenDisplay;
+
+  /// Called when a `phone_*` accessibility tool starts so an active assistant overlay can hide
+  /// out of the way while keeping the voice session alive.
+  Future<void> Function()? onPhoneToolStart;
+
   /// The brain acted on the phone since Minerva was last in front, so the app may be behind the
   /// apps it used: a view it shows brings it back.
   bool _actedOnPhone = false;
+
+  /// Last playback sample rate sent by the desktop in `hello`, so audio can restart after suspend.
+  int? _lastPlayRate;
+
+  /// Pending unmute requested by an explicit assistant invocation before the host sent its state.
+  bool _unmuteOnNextState = false;
 
   final _subs = <StreamSubscription<Object?>>[];
 
@@ -302,7 +317,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         _received = 0;
         _hostReady = true;
         final rate = (m['rate'] as num?)?.toInt();
-        if (rate != null) unawaited(_floor.ensureStarted(_floorId, rate));
+        if (rate != null) {
+          _lastPlayRate = rate;
+          unawaited(_floor.ensureStarted(_floorId, rate));
+        }
         _syncListening();
         notifyListeners();
       case 'state':
@@ -316,6 +334,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         muted = m['muted'] == true;
         presence.muted = muted;
         micMuted = m['mic_muted'] == true;
+        if (_unmuteOnNextState) {
+          _unmuteOnNextState = false;
+          if (micMuted) {
+            micMuted = false;
+            _send({'t': 'mic_mute', 'on': false});
+          }
+        }
         presence.micMuted = micMuted;
         if ((muted || micMuted) && !isSpeaking) presence.reset();
         _hostWakeActive = m['wake'] == true;
@@ -625,7 +650,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     final name = '${m['name']}';
     final args = (m['args'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
     if (name == 'confirm') {
-      if (id != null) link.send({'t': 'result', 'id': id, ...await confirmResult(args)});
+      if (id != null) {
+        if (onNeedFullScreenDisplay != null) await onNeedFullScreenDisplay!();
+        link.send({'t': 'result', 'id': id, ...await confirmResult(args)});
+      }
       return;
     }
     if (name == 'camera') {
@@ -635,6 +663,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
     if (name.startsWith('phone_')) {
       if (id == null) return;
+      if (onPhoneToolStart != null) await onPhoneToolStart!();
       if (const {'phone_click', 'phone_type', 'phone_key', 'phone_scroll', 'phone_swipe', 'phone_open'}.contains(name)) {
         _actedOnPhone = true;
       }
@@ -642,14 +671,14 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       link.send({'t': 'result', 'id': id, 'text': text, 'error': error, if (png != null) 'png': base64Encode(png)});
       return;
     }
-    // A view the brain shows after it used other apps on the phone: bring Minerva back to show it
-    // (not when the user left the app on their own).
-    if (id != null &&
-        _actedOnPhone &&
-        const {'show', 'html', 'graph', 'form', 'video'}.contains(name) &&
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      _actedOnPhone = false;
-      await phoneControl.front();
+    // A live view the brain shows (not a replay): expand an active assistant overlay to the full
+    // app, or bring Minerva back after it used other apps on the phone.
+    if (id != null && const {'show', 'html', 'graph', 'form', 'video'}.contains(name)) {
+      if (onNeedFullScreenDisplay != null) await onNeedFullScreenDisplay!();
+      if (_actedOnPhone && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        _actedOnPhone = false;
+        await phoneControl.front();
+      }
     }
     if (name == 'snapshot') {
       final shot = await DisplayRunner.capture(screenKey);
@@ -699,10 +728,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   }
 
 
-  /// Back in the foreground: reconnect at once instead of waiting for the next retry, and tell the
-  /// desktop when the phone control's setup changed (the user may come back from its settings).
+  /// Back in the foreground: resume if suspended, reconnect at once instead of waiting for the
+  /// next retry, ensure audio is running, and tell the desktop if phone control changed.
   void resumed() {
-    link.reconnectNow();
+    link.resume();
+    if (_hostReady && !_floor.backend.running && _lastPlayRate != null) {
+      unawaited(_floor.ensureStarted(_floorId, _lastPlayRate!));
+    }
     _actedOnPhone = false;
     unawaited(refreshControl());
   }
@@ -712,9 +744,28 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (await phoneControl.refresh() && _hostReady) link.send({'t': 'control', ...phoneControl.status});
   }
 
-  /// Opened as the phone's assistant: reconnect at once, so the mic streams to the desktop as
-  /// soon as it says hello.
-  void listenNow() => link.reconnectNow();
+  /// Opened as the phone's assistant: resume/reconnect at once so the mic streams to the desktop
+  /// immediately, optionally unmuting the microphone when the user explicitly invoked assist.
+  void listenNow({bool unmute = false}) {
+    link.resume();
+    if (_hostReady && !_floor.backend.running && _lastPlayRate != null) {
+      unawaited(_floor.ensureStarted(_floorId, _lastPlayRate!));
+    }
+    if (unmute) {
+      if (_hostReady) {
+        if (micMuted) toggleMicMute();
+      } else {
+        _unmuteOnNextState = true;
+      }
+    }
+  }
+
+  /// Temporarily disconnects the relay link (e.g. when a standalone assistant overlay closes) so
+  /// the desktop stops treating the phone as connected and resumes listening on its own mic.
+  Future<void> suspend() async {
+    _unmuteOnNextState = false;
+    await link.suspend();
+  }
 
   @override
   void dispose() {

@@ -20,6 +20,7 @@ abstract interface class AudioFloorBackend {
   Future<void> pause();
   Future<void> resume();
   Future<void> stop();
+  Future<void> shutdown();
 }
 
 class _FloorParticipant {
@@ -824,6 +825,39 @@ class AudioFloor extends ChangeNotifier {
       return true;
     }
     return false;
+  }
+
+  /// Releases the underlying native audio engine (microphone + speaker) and clears floor state
+  /// without disposing registered participants, so [ensureStarted] can restart cleanly later.
+  Future<void> shutdown() async {
+    if (_disposed) return;
+    _tailTimer?.cancel();
+    _tailTimer = null;
+    _tailSpeaker = null;
+    _userSilenceTimer?.cancel();
+    _userSilenceTimer = null;
+    _userHoldTimer?.cancel();
+    _userHoldTimer = null;
+    _turnGen++;
+    _speaker = null;
+    _desktopPaused = false;
+    _floorPaused = false;
+    _yieldingSpeaker = false;
+    _userSpeaking = false;
+    _onsetSamples = 0;
+    _activeRate = null;
+    _pending.clear();
+    _queue.clear();
+    _pausedQueued.clear();
+    _yieldedPaused.clear();
+    _heldSpeakers.clear();
+    _clearPreRoll();
+    try {
+      await backend.shutdown();
+    } catch (e) {
+      debugPrint('remote audio shutdown failed: $e');
+    }
+    if (!_disposed) notifyListeners();
   }
 
   @override

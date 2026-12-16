@@ -52,6 +52,13 @@ class _TestBackend implements AudioFloorBackend {
     if (was) _idle.add(null);
   }
 
+  @override
+  Future<void> shutdown() async {
+    running = false;
+    isPlaying = false;
+    isPaused = false;
+  }
+
   Future<void> close() async {
     await _mic.close();
     await _out.close();

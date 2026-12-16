@@ -30,6 +30,7 @@ class RemoteLink extends ChangeNotifier {
   Timer? _retry;
   int _failures = 0;
   bool _closed = false;
+  bool _suspended = false;
 
   /// A connection attempt is in flight. A second one would open another socket with the same
   /// role, and the relay would close the first with "replaced" (an assist launch asks to
@@ -38,6 +39,10 @@ class RemoteLink extends ChangeNotifier {
 
   /// Connected to the relay.
   bool get online => _socket != null;
+
+  /// Temporarily disconnected (e.g. after a standalone Android assistant overlay closes) so the
+  /// desktop can resume listening on its own mic; [resume] reconnects cleanly.
+  bool get suspended => _suspended;
 
   /// The other side is connected too, through an established encrypted session.
   bool peerUp = false;
@@ -51,10 +56,13 @@ class RemoteLink extends ChangeNotifier {
   Stream<Map<String, dynamic>> get messages => _messages.stream;
   Stream<(int, Float32List)> get audio => _audio.stream;
 
-  void start() => unawaited(_connect());
+  void start() {
+    _suspended = false;
+    unawaited(_connect());
+  }
 
   Future<void> _connect() async {
-    if (_closed || _socket != null || _connecting) return;
+    if (_closed || _suspended || _socket != null || _connecting) return;
     _connecting = true;
     try {
       final secrets = _secrets ??= await PairingSecrets.derive(key);
@@ -72,7 +80,7 @@ class RemoteLink extends ChangeNotifier {
         RemoteProtocol.socketUri(relay, role).toString(),
         headers: {'Authorization': 'Bearer ${secrets.roomToken}'},
       ).timeout(const Duration(seconds: 15));
-      if (_closed) {
+      if (_closed || _suspended) {
         await ws.close();
         return;
       }
@@ -90,9 +98,11 @@ class RemoteLink extends ChangeNotifier {
         cancelOnError: true,
       );
     } catch (e) {
-      lastError = '$e';
-      _scheduleRetry();
-      notifyListeners();
+      if (!_suspended && !_closed) {
+        lastError = '$e';
+        _scheduleRetry();
+        notifyListeners();
+      }
     } finally {
       _connecting = false;
     }
@@ -108,6 +118,10 @@ class RemoteLink extends ChangeNotifier {
     if (_socket != ws) return;
     _socket = null;
     _channel?.reset();
+    if (_suspended || _closed) {
+      notifyListeners();
+      return;
+    }
     if (ws.closeCode == 4000) {
       // Another device took this role with the same key: do not fight over the room.
       lastError = 'replaced';
@@ -120,7 +134,7 @@ class RemoteLink extends ChangeNotifier {
   }
 
   void _scheduleRetry() {
-    if (_closed) return;
+    if (_closed || _suspended) return;
     _retry?.cancel();
     final seconds = math.min(30, 1 << math.min(_failures, 5));
     _failures++;
@@ -129,9 +143,36 @@ class RemoteLink extends ChangeNotifier {
 
   /// Reconnects at once (e.g. after the app comes back to the foreground).
   void reconnectNow() {
-    if (_closed || _socket != null || _connecting) return;
+    if (_closed || _suspended || _socket != null || _connecting) return;
     _retry?.cancel();
     unawaited(_connect());
+  }
+
+  /// Suspends the relay socket without permanently closing this link's streams.
+  Future<void> suspend() async {
+    if (_closed || _suspended) return;
+    _suspended = true;
+    _retry?.cancel();
+    _retry = null;
+    final ws = _socket;
+    _socket = null;
+    _channel?.reset();
+    if (peerUp) _peer(false);
+    notifyListeners();
+    await ws?.close();
+  }
+
+  /// Resumes a suspended link and reconnects immediately.
+  void resume() {
+    if (_closed) return;
+    if (!_suspended) {
+      reconnectNow();
+      return;
+    }
+    _suspended = false;
+    _failures = 0;
+    lastError = null;
+    reconnectNow();
   }
 
   /// Sends a message to the peer; dropped while no encrypted session is up.
@@ -144,6 +185,7 @@ class RemoteLink extends ChangeNotifier {
 
   Future<void> close() async {
     _closed = true;
+    _suspended = false;
     _retry?.cancel();
     final ws = _socket;
     _socket = null;

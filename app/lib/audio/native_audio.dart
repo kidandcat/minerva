@@ -98,6 +98,7 @@ class NativeAudio implements AudioFloorBackend {
   }
 
   /// Stops the engine and releases the mic (the menu bar mic indicator goes away).
+  @override
   Future<void> shutdown() async {
     _running = false;
     _playing = false;

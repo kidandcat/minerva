@@ -1,6 +1,7 @@
 package com.kidandcat.minerva
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -20,7 +21,10 @@ import io.flutter.plugin.common.MethodChannel
  *     (fallback: the label of the button that chooses the PIN; without it the button cancels)
  *   cancel     ends the check in progress (it answers cancel)
  */
-class Biometrics(private val activity: Activity) : MethodChannel.MethodCallHandler {
+class Biometrics(
+    private val appContext: Context,
+    private val activityProvider: () -> Activity?,
+) : MethodChannel.MethodCallHandler {
     private var signal: CancellationSignal? = null
     private var pending: MethodChannel.Result? = null
 
@@ -44,21 +48,23 @@ class Biometrics(private val activity: Activity) : MethodChannel.MethodCallHandl
 
     private fun available(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        val ctx = activityProvider() ?: appContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val m = activity.getSystemService(BiometricManager::class.java) ?: return false
+            val m = ctx.getSystemService(BiometricManager::class.java) ?: return false
             return m.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
-            val m = activity.getSystemService(BiometricManager::class.java) ?: return false
+            val m = ctx.getSystemService(BiometricManager::class.java) ?: return false
             @Suppress("DEPRECATION")
             return m.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
         }
         // Android 9 can't tell: the prompt answers unavailable when there is nothing enrolled.
-        return activity.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        return ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
     }
 
     private fun authenticate(title: String, reason: String, fallback: String?, cancel: String, result: MethodChannel.Result) {
+        val ctx = activityProvider() ?: appContext
         if (!available()) {
             result.success("unavailable")
             return
@@ -70,9 +76,9 @@ class Biometrics(private val activity: Activity) : MethodChannel.MethodCallHandl
         signal = s
         // Each prompt answers only its own call (a cancelled one reports after the next began).
         fun done(answer: String) = finish(result, answer)
-        val executor = activity.mainExecutor
+        val executor = ctx.mainExecutor
         // The negative button answers through its own listener, not as an error.
-        val builder = BiometricPrompt.Builder(activity)
+        val builder = BiometricPrompt.Builder(ctx)
             .setTitle(title)
             .setSubtitle(reason)
             .setNegativeButton(fallback ?: cancel, executor) { _, _ ->
