@@ -1,0 +1,24 @@
+; Minimal POSIX/macOS syscall FFI declarations for minerva-hfp host CLI/daemon.
+; Implemented in host/hfp_sys.c (strict C99, 0 warnings, 0 external deps).
+; Only OS syscalls missing from Kernite's built-in runtime (termios/IOSSIOSPEED,
+; non-blocking poll(2) on serial + pipes/files, raw fd I/O, monotonic ms, SIGINT).
+
+(extern hfp_sys_serial_open (params (read dev (DynBuf U8)) (w baud U32)) (ret I32))
+(extern hfp_sys_serial_close (params (w fd I32)) (ret Unit))
+(extern hfp_sys_serial_write (params (w fd I32) (read buf (DynBuf U8))) (ret I32))
+(extern hfp_sys_serial_read (params (w fd I32) (inout buf (DynBuf U8)) (w max_bytes U32) (w timeout_ms U32)) (ret I32))
+(extern hfp_sys_poll2 (params (w fd1 I32) (w fd2 I32) (w timeout_ms U32)) (ret U32))
+(extern hfp_sys_open_ro (params (read path (DynBuf U8))) (ret I32))
+(extern hfp_sys_open_wo (params (read path (DynBuf U8))) (ret I32))
+(extern hfp_sys_fd_read (params (w fd I32) (inout buf (DynBuf U8)) (w max_bytes U32)) (ret I32))
+(extern hfp_sys_fd_write (params (w fd I32) (read buf (DynBuf U8))) (ret I32))
+(extern hfp_sys_fd_close (params (w fd I32)) (ret Unit))
+(extern hfp_sys_set_nonblock (params (w fd I32) (w on Bool)) (ret Unit))
+(extern hfp_sys_stdin_fd (params) (ret I32))
+(extern hfp_sys_stdout_fd (params) (ret I32))
+(extern hfp_sys_stdout_write (params (read buf (DynBuf U8))) (ret Unit))
+(extern hfp_sys_stderr_write (params (read buf (DynBuf U8))) (ret Unit))
+(extern hfp_sys_mono_ms (params) (ret U64))
+(extern hfp_sys_sleep_ms (params (w ms U32)) (ret Unit))
+(extern hfp_sys_install_sigint (params) (ret Unit))
+(extern hfp_sys_interrupted (params) (ret Bool))

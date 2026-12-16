@@ -1,0 +1,740 @@
+; Minerva HFP shared binary protocol, streaming frame parser, CRC-16/CCITT-FALSE,
+; call/BT state machine, validation, and 8 kHz <-> 16 kHz PCM resampler.
+;
+; Pure freestanding Kernite (0 <stdio.h>, 0 POSIX, 0 external deps).
+; Compiled with `kernc build --emit-c` and linked into both:
+;   - ESP32 LilyGO T-Display firmware (ESP-IDF v5.4)
+;   - macOS native CLI / daemon bridge (`minerva-hfp`)
+
+; ---- Wire format constants --------------------------------------------------
+; Frame layout:
+;   [0]       MAGIC0 = 0x4D ('M')
+;   [1]       MAGIC1 = 0x48 ('H')
+;   [2]       VER_FLAGS = (VERSION << 4) | (flags & 0x0F)
+;   [3]       PKT_TYPE (U8)
+;   [4]       SEQ (U8)
+;   [5..6]    PAYLOAD_LEN (U16 little-endian, 0..512)
+;   [7..7+N)  PAYLOAD (N bytes)
+;   [7+N..9+N) CRC16 (U16 little-endian, CCITT-FALSE poly 0x1021 init 0xFFFF over [2..7+N))
+
+(const HFP_MAGIC0 U8 0x4D)
+(const HFP_MAGIC1 U8 0x48)
+(const HFP_PROTO_VERSION U8 1)
+(const HFP_MAX_PAYLOAD U32 512)
+(const HFP_MAX_CLIP_LEN U32 64)
+(const HFP_DEFAULT_BAUD U32 1500000)
+
+; Frame flags (low 4 bits of VER_FLAGS)
+(const HFP_FLAG_NONE U8 0)
+(const HFP_FLAG_AUDIO_8K U8 1)
+
+; Host -> ESP32 commands (0x01..0x0F)
+(const PKT_CMD_STATUS U8 0x01)
+(const PKT_CMD_DIAL U8 0x02)
+(const PKT_CMD_ANSWER U8 0x03)
+(const PKT_CMD_HANGUP U8 0x04)
+(const PKT_CMD_DTMF U8 0x05)
+(const PKT_CMD_PING U8 0x06)
+(const PKT_CMD_CONNECT_AUDIO U8 0x07)
+(const PKT_CMD_DISCONNECT_AUDIO U8 0x08)
+(const PKT_CMD_BT_DISCOVERABLE U8 0x09)
+(const PKT_CMD_REDIAL U8 0x0A)
+(const PKT_CMD_VOLUME U8 0x0B)
+
+; ESP32 -> Host events (0x10..0x2F)
+(const PKT_EVT_READY U8 0x10)
+(const PKT_EVT_STATUS U8 0x11)
+(const PKT_EVT_BT_CONNECTED U8 0x12)
+(const PKT_EVT_BT_DISCONNECTED U8 0x13)
+(const PKT_EVT_RING U8 0x14)
+(const PKT_EVT_CLIP U8 0x15)
+(const PKT_EVT_CALL_ACTIVE U8 0x16)
+(const PKT_EVT_CALL_ENDED U8 0x17)
+(const PKT_EVT_AUDIO_STATE U8 0x18)
+(const PKT_EVT_ACK U8 0x19)
+(const PKT_EVT_PONG U8 0x1A)
+(const PKT_EVT_LOG U8 0x1B)
+(const PKT_EVT_CALL_DIALING U8 0x1C)
+
+; Bidirectional PCM audio (0x30..0x3F)
+(const PKT_AUDIO_PCM_RX U8 0x30)
+(const PKT_AUDIO_PCM_TX U8 0x31)
+
+; ACK status codes
+(const HFP_ACK_OK U8 0)
+(const HFP_ACK_ERR_NOT_CONNECTED U8 1)
+(const HFP_ACK_ERR_INVALID_ARG U8 2)
+(const HFP_ACK_ERR_BUSY U8 3)
+(const HFP_ACK_ERR_BT_FAIL U8 4)
+(const HFP_ACK_ERR_UNKNOWN_CMD U8 5)
+
+; Bluetooth connection states
+(const HFP_BT_DISCONNECTED U8 0)
+(const HFP_BT_CONNECTING U8 1)
+(const HFP_BT_CONNECTED U8 2)
+(const HFP_BT_SLC_CONNECTED U8 3)
+
+; Call states
+(const HFP_CALL_IDLE U8 0)
+(const HFP_CALL_INCOMING U8 1)
+(const HFP_CALL_DIALING U8 2)
+(const HFP_CALL_ALERTING U8 3)
+(const HFP_CALL_ACTIVE U8 4)
+(const HFP_CALL_HELD U8 5)
+
+; Audio SCO states
+(const HFP_AUDIO_DISCONNECTED U8 0)
+(const HFP_AUDIO_CONNECTING U8 1)
+(const HFP_AUDIO_CVSD_8K U8 2)
+(const HFP_AUDIO_MSBC_16K U8 3)
+
+; Status flags bitmask
+(const HFP_ST_FLAG_DISCOVERABLE U8 1)
+(const HFP_ST_FLAG_AUDIO_READY U8 2)
+(const HFP_ST_FLAG_INBAND_RING U8 4)
+
+; Parser feed return codes
+(const HFP_PARSE_MORE U32 0)
+(const HFP_PARSE_FRAME U32 1)
+(const HFP_PARSE_BAD_CRC U32 2)
+(const HFP_PARSE_BAD_HDR U32 3)
+
+; Parser internal states
+(const PSTATE_MAGIC0 U8 0)
+(const PSTATE_MAGIC1 U8 1)
+(const PSTATE_VER_FLAGS U8 2)
+(const PSTATE_TYPE U8 3)
+(const PSTATE_SEQ U8 4)
+(const PSTATE_LEN_LO U8 5)
+(const PSTATE_LEN_HI U8 6)
+(const PSTATE_PAYLOAD U8 7)
+(const PSTATE_CRC_LO U8 8)
+(const PSTATE_CRC_HI U8 9)
+
+; ---- Data structures --------------------------------------------------------
+
+; Streaming byte-by-byte binary frame parser (reuses preallocated payload buffer).
+(struct HfpParser linear
+  (state U8)
+  (ver_flags U8)
+  (pkt_type U8)
+  (seq U8)
+  (len_lo U8)
+  (expected_len U16)
+  (crc_calc U16)
+  (crc_lo U8)
+  (bad_crc_count U32)
+  (bad_hdr_count U32)
+  (ok_frame_count U32)
+  (payload (DynBuf U8)))
+
+; Shared HFP bridge state (reused on both ESP32 and macOS host).
+(struct HfpState linear
+  (bt_state U8)
+  (call_state U8)
+  (audio_state U8)
+  (flags U8)
+  (signal_strength U8)
+  (battery_level U8)
+  (bda0 U8)
+  (bda1 U8)
+  (bda2 U8)
+  (bda3 U8)
+  (bda4 U8)
+  (bda5 U8)
+  (uptime_ms U32)
+  (rx_audio_frames U32)
+  (tx_audio_frames U32)
+  (clip (DynBuf U8)))
+
+; ---- CRC-16 / CCITT-FALSE (poly 0x1021, init 0xFFFF) ------------------------
+
+(fn hfp_crc16_step (params (w crc U16) (w b U8)) (ret U16)
+  (body
+    (var c U16 (xor16 crc (shl16 (cast U16 b) 8)))
+    (for (bit 0..8)
+      (let (w hi) (and16 c 0x8000))
+      (if (ne16 hi 0)
+        (then (assign c (xor16 (shl16 c 1) 0x1021)))
+        (else (assign c (shl16 c 1)))))
+    (return c)))
+
+(fn hfp_crc16_buf (params (read buf (DynBuf U8)) (w off U32) (w len U32)) (ret U16)
+  (body
+    (var c U16 0xFFFF)
+    (let (w n) (dbuf_len buf))
+    (var i U32 0)
+    (while (lt32 i len)
+      (let (w idx) (add32 off i))
+      (if (ge32 idx n)
+        (then (break)))
+      (assign c (hfp_crc16_step c (dbuf_get buf idx)))
+      (assign i (add32 i 1)))
+    (return c)))
+
+; ---- Frame encoding ---------------------------------------------------------
+
+(fn hfp_push_u16_le (params (inout out (DynBuf U8)) (w v U16)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 (and16 v 0x00FF)))
+    (dbuf_push out (cast U8 (and16 (shr16 v 8) 0x00FF)))))
+
+(fn hfp_push_u32_le (params (inout out (DynBuf U8)) (w v U32)) (ret Unit)
+  (body
+    (dbuf_push out (cast U8 (and32 v 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 8) 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 16) 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 v 24) 0xFF)))))
+
+(fn hfp_read_u16_le (params (read buf (DynBuf U8)) (w off U32)) (ret U16)
+  (body
+    (let (w b0) (cast U16 (dbuf_get buf off)))
+    (let (w b1) (cast U16 (dbuf_get buf (add32 off 1))))
+    (return (or16 b0 (shl16 b1 8)))))
+
+(fn hfp_read_u32_le (params (read buf (DynBuf U8)) (w off U32)) (ret U32)
+  (body
+    (let (w b0) (cast U32 (dbuf_get buf off)))
+    (let (w b1) (cast U32 (dbuf_get buf (add32 off 1))))
+    (let (w b2) (cast U32 (dbuf_get buf (add32 off 2))))
+    (let (w b3) (cast U32 (dbuf_get buf (add32 off 3))))
+    (return (or32 b0 (or32 (shl32 b1 8) (or32 (shl32 b2 16) (shl32 b3 24)))))))
+
+; Encodes a complete binary frame into `out` (clears `out` first).
+; Returns false if payload length exceeds HFP_MAX_PAYLOAD (512).
+(fn hfp_encode_frame (params (inout out (DynBuf U8)) (w pkt_type U8) (w flags U8) (w seq U8) (read payload (DynBuf U8))) (ret Bool)
+  (body
+    (let (w plen) (dbuf_len payload))
+    (if (gt32 plen HFP_MAX_PAYLOAD)
+      (then (return false)))
+    (dbuf_clear out)
+    (let (w vf U8) (or8 (shl8 HFP_PROTO_VERSION 4) (and8 flags 0x0F)))
+    (let (w plen16 U16) (cast U16 plen))
+    (dbuf_push out HFP_MAGIC0)
+    (dbuf_push out HFP_MAGIC1)
+    (dbuf_push out vf)
+    (dbuf_push out pkt_type)
+    (dbuf_push out seq)
+    (hfp_push_u16_le (inout out) plen16)
+    (var crc U16 0xFFFF)
+    (assign crc (hfp_crc16_step crc vf))
+    (assign crc (hfp_crc16_step crc pkt_type))
+    (assign crc (hfp_crc16_step crc seq))
+    (assign crc (hfp_crc16_step crc (cast U8 (and16 plen16 0x00FF))))
+    (assign crc (hfp_crc16_step crc (cast U8 (and16 (shr16 plen16 8) 0x00FF))))
+    (for (i 0..plen)
+      (let (w b) (dbuf_get payload i))
+      (dbuf_push out b)
+      (assign crc (hfp_crc16_step crc b)))
+    (hfp_push_u16_le (inout out) crc)
+    (return true)))
+
+(fn hfp_encode_empty (params (inout out (DynBuf U8)) (w pkt_type U8) (w flags U8) (w seq U8)) (ret Bool)
+  (body
+    (dbuf_clear out)
+    (let (w vf U8) (or8 (shl8 HFP_PROTO_VERSION 4) (and8 flags 0x0F)))
+    (dbuf_push out HFP_MAGIC0)
+    (dbuf_push out HFP_MAGIC1)
+    (dbuf_push out vf)
+    (dbuf_push out pkt_type)
+    (dbuf_push out seq)
+    (dbuf_push out 0)
+    (dbuf_push out 0)
+    (var crc U16 0xFFFF)
+    (assign crc (hfp_crc16_step crc vf))
+    (assign crc (hfp_crc16_step crc pkt_type))
+    (assign crc (hfp_crc16_step crc seq))
+    (assign crc (hfp_crc16_step crc 0))
+    (assign crc (hfp_crc16_step crc 0))
+    (hfp_push_u16_le (inout out) crc)
+    (return true)))
+
+(fn hfp_encode_ack (params (inout out (DynBuf U8)) (w seq U8) (w cmd_type U8) (w ack_code U8)) (ret Bool)
+  (body
+    (let (1 tmp) (dbuf_new U8 2))
+    (dbuf_push tmp cmd_type)
+    (dbuf_push tmp ack_code)
+    (let (w ok) (hfp_encode_frame (inout out) PKT_EVT_ACK HFP_FLAG_NONE seq (read tmp)))
+    (dbuf_free tmp)
+    (return ok)))
+
+(fn hfp_encode_audio_state (params (inout out (DynBuf U8)) (w seq U8) (w audio_state U8) (w sample_rate U16)) (ret Bool)
+  (body
+    (let (1 tmp) (dbuf_new U8 3))
+    (dbuf_push tmp audio_state)
+    (hfp_push_u16_le (inout tmp) sample_rate)
+    (let (w ok) (hfp_encode_frame (inout out) PKT_EVT_AUDIO_STATE HFP_FLAG_NONE seq (read tmp)))
+    (dbuf_free tmp)
+    (return ok)))
+
+; ---- Streaming binary frame parser ------------------------------------------
+
+(fn hfp_parser_new (params) (ret HfpParser)
+  (body
+    (return (HfpParser
+        :state PSTATE_MAGIC0
+        :ver_flags 0
+        :pkt_type 0
+        :seq 0
+        :len_lo 0
+        :expected_len 0
+        :crc_calc 0xFFFF
+        :crc_lo 0
+        :bad_crc_count 0
+        :bad_hdr_count 0
+        :ok_frame_count 0
+        :payload (dbuf_new U8 HFP_MAX_PAYLOAD)))))
+
+(fn hfp_parser_free (params (1 p HfpParser)) (ret Unit)
+  (body
+    (unpack p (:payload payload))
+    (dbuf_free payload)))
+
+(fn hfp_parser_reset (params (inout p HfpParser)) (ret Unit)
+  (body
+    (set! p state PSTATE_MAGIC0)
+    (set! p expected_len 0)
+    (set! p crc_calc 0xFFFF)
+    (dbuf_clear (inout (field p payload)))))
+
+(fn hfp_parser_flags (params (read p HfpParser)) (ret U8)
+  (body
+    (return (and8 (get p ver_flags) 0x0F))))
+
+(fn hfp_parser_type (params (read p HfpParser)) (ret U8)
+  (body
+    (return (get p pkt_type))))
+
+(fn hfp_parser_seq (params (read p HfpParser)) (ret U8)
+  (body
+    (return (get p seq))))
+
+(fn hfp_parser_payload_len (params (read p HfpParser)) (ret U32)
+  (body
+    (return (dbuf_len (read (field p payload))))))
+
+; Feed one byte into the streaming parser.
+; Returns HFP_PARSE_MORE (0), HFP_PARSE_FRAME (1), HFP_PARSE_BAD_CRC (2), or HFP_PARSE_BAD_HDR (3).
+; When HFP_PARSE_FRAME is returned, pkt_type/flags/seq/payload remain valid until the next feed call.
+(fn hfp_parser_feed (params (inout p HfpParser) (w b U8)) (ret U32)
+  (body
+    (let (w st) (get p state))
+    (if (eq8 st PSTATE_MAGIC0)
+      (then
+        (if (eq8 b HFP_MAGIC0)
+          (then (set! p state PSTATE_MAGIC1)))
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_MAGIC1)
+      (then
+        (if (eq8 b HFP_MAGIC1)
+          (then (set! p state PSTATE_VER_FLAGS))
+          (else
+            (if (ne8 b HFP_MAGIC0)
+              (then (set! p state PSTATE_MAGIC0)))))
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_VER_FLAGS)
+      (then
+        (let (w ver) (shr8 b 4))
+        (if (ne8 ver HFP_PROTO_VERSION)
+          (then
+            (set! p bad_hdr_count (add32 (get p bad_hdr_count) 1))
+            (if (eq8 b HFP_MAGIC0)
+              (then (set! p state PSTATE_MAGIC1))
+              (else (set! p state PSTATE_MAGIC0)))
+            (return HFP_PARSE_BAD_HDR)))
+        (set! p ver_flags b)
+        (set! p crc_calc (hfp_crc16_step 0xFFFF b))
+        (set! p state PSTATE_TYPE)
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_TYPE)
+      (then
+        (set! p pkt_type b)
+        (set! p crc_calc (hfp_crc16_step (get p crc_calc) b))
+        (set! p state PSTATE_SEQ)
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_SEQ)
+      (then
+        (set! p seq b)
+        (set! p crc_calc (hfp_crc16_step (get p crc_calc) b))
+        (set! p state PSTATE_LEN_LO)
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_LEN_LO)
+      (then
+        (set! p len_lo b)
+        (set! p crc_calc (hfp_crc16_step (get p crc_calc) b))
+        (set! p state PSTATE_LEN_HI)
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_LEN_HI)
+      (then
+        (let (w plen16 U16) (or16 (cast U16 (get p len_lo)) (shl16 (cast U16 b) 8)))
+        (if (gt32 (cast U32 plen16) HFP_MAX_PAYLOAD)
+          (then
+            (set! p bad_hdr_count (add32 (get p bad_hdr_count) 1))
+            (if (eq8 b HFP_MAGIC0)
+              (then (set! p state PSTATE_MAGIC1))
+              (else (set! p state PSTATE_MAGIC0)))
+            (return HFP_PARSE_BAD_HDR)))
+        (set! p crc_calc (hfp_crc16_step (get p crc_calc) b))
+        (set! p expected_len plen16)
+        (dbuf_clear (inout (field p payload)))
+        (if (eq16 plen16 0)
+          (then (set! p state PSTATE_CRC_LO))
+          (else (set! p state PSTATE_PAYLOAD)))
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_PAYLOAD)
+      (then
+        (dbuf_push (inout (field p payload)) b)
+        (set! p crc_calc (hfp_crc16_step (get p crc_calc) b))
+        (if (ge32 (dbuf_len (read (field p payload))) (cast U32 (get p expected_len)))
+          (then (set! p state PSTATE_CRC_LO)))
+        (return HFP_PARSE_MORE)))
+
+    (if (eq8 st PSTATE_CRC_LO)
+      (then
+        (set! p crc_lo b)
+        (set! p state PSTATE_CRC_HI)
+        (return HFP_PARSE_MORE)))
+
+    ; PSTATE_CRC_HI
+    (let (w crc_rx U16) (or16 (cast U16 (get p crc_lo)) (shl16 (cast U16 b) 8)))
+    (set! p state PSTATE_MAGIC0)
+    (if (eq16 crc_rx (get p crc_calc))
+      (then
+        (set! p ok_frame_count (add32 (get p ok_frame_count) 1))
+        (return HFP_PARSE_FRAME))
+      (else
+        (set! p bad_crc_count (add32 (get p bad_crc_count) 1))
+        (if (eq8 b HFP_MAGIC0)
+          (then (set! p state PSTATE_MAGIC1)))
+        (return HFP_PARSE_BAD_CRC)))))
+
+; ---- Shared HFP state machine & status encoding -----------------------------
+
+(fn hfp_state_new (params) (ret HfpState)
+  (body
+    (return (HfpState
+        :bt_state HFP_BT_DISCONNECTED
+        :call_state HFP_CALL_IDLE
+        :audio_state HFP_AUDIO_DISCONNECTED
+        :flags HFP_ST_FLAG_DISCOVERABLE
+        :signal_strength 0xFF
+        :battery_level 0xFF
+        :bda0 0
+        :bda1 0
+        :bda2 0
+        :bda3 0
+        :bda4 0
+        :bda5 0
+        :uptime_ms 0
+        :rx_audio_frames 0
+        :tx_audio_frames 0
+        :clip (dbuf_new U8 HFP_MAX_CLIP_LEN)))))
+
+(fn hfp_state_free (params (1 st HfpState)) (ret Unit)
+  (body
+    (unpack st (:clip clip))
+    (dbuf_free clip)))
+
+(fn hfp_state_set_bda (params (inout st HfpState) (w b0 U8) (w b1 U8) (w b2 U8) (w b3 U8) (w b4 U8) (w b5 U8)) (ret Unit)
+  (body
+    (set! st bda0 b0)
+    (set! st bda1 b1)
+    (set! st bda2 b2)
+    (set! st bda3 b3)
+    (set! st bda4 b4)
+    (set! st bda5 b5)))
+
+(fn hfp_state_clear_clip (params (inout st HfpState)) (ret Unit)
+  (body
+    (dbuf_clear (inout (field st clip)))))
+
+(fn hfp_state_set_clip_byte (params (inout st HfpState) (w ch U8)) (ret Unit)
+  (body
+    (if (lt32 (dbuf_len (read (field st clip))) HFP_MAX_CLIP_LEN)
+      (then (dbuf_push (inout (field st clip)) ch)))))
+
+(fn hfp_state_set_discoverable (params (inout st HfpState) (w on Bool)) (ret Unit)
+  (body
+    (if on
+      (then (set! st flags (or8 (get st flags) HFP_ST_FLAG_DISCOVERABLE)))
+      (else (set! st flags (and8 (get st flags) (xor8 HFP_ST_FLAG_DISCOVERABLE 0xFF)))))))
+
+(fn hfp_state_set_inband_ring (params (inout st HfpState) (w on Bool)) (ret Unit)
+  (body
+    (if on
+      (then (set! st flags (or8 (get st flags) HFP_ST_FLAG_INBAND_RING)))
+      (else (set! st flags (and8 (get st flags) (xor8 HFP_ST_FLAG_INBAND_RING 0xFF)))))))
+
+; Apply HFP connection state update (matches esp_hf_client_connection_state_t 0..4).
+; Returns PKT_EVT_BT_CONNECTED, PKT_EVT_BT_DISCONNECTED, or 0 if no edge event.
+(fn hfp_state_apply_conn (params (inout st HfpState) (w raw_state U8)) (ret U8)
+  (body
+    (let (w prev) (get st bt_state))
+    (if (eq8 raw_state 0)
+      (then
+        (set! st bt_state HFP_BT_DISCONNECTED)
+        (set! st call_state HFP_CALL_IDLE)
+        (set! st audio_state HFP_AUDIO_DISCONNECTED)
+        (set! st flags (and8 (get st flags) (xor8 HFP_ST_FLAG_AUDIO_READY 0xFF)))
+        (set! st signal_strength 0xFF)
+        (set! st battery_level 0xFF)
+        (hfp_state_clear_clip (inout st))
+        (if (ne8 prev HFP_BT_DISCONNECTED)
+          (then (return PKT_EVT_BT_DISCONNECTED)))
+        (return 0)))
+    (if (eq8 raw_state 1)
+      (then
+        (set! st bt_state HFP_BT_CONNECTING)
+        (return 0)))
+    (if (eq8 raw_state 2)
+      (then
+        (set! st bt_state HFP_BT_CONNECTED)
+        (return 0)))
+    (if (eq8 raw_state 3)
+      (then
+        (set! st bt_state HFP_BT_SLC_CONNECTED)
+        (if (ne8 prev HFP_BT_SLC_CONNECTED)
+          (then (return PKT_EVT_BT_CONNECTED)))
+        (return 0)))
+    ; disconnecting (4)
+    (return 0)))
+
+; Apply HFP audio SCO state update (matches esp_hf_client_audio_state_t 0..3).
+; Returns negotiated sample rate (0, 8000, or 16000).
+(fn hfp_state_apply_audio (params (inout st HfpState) (w raw_audio U8)) (ret U16)
+  (body
+    (if (eq8 raw_audio 3)
+      (then
+        (set! st audio_state HFP_AUDIO_MSBC_16K)
+        (set! st flags (or8 (get st flags) HFP_ST_FLAG_AUDIO_READY))
+        (return 16000)))
+    (if (eq8 raw_audio 2)
+      (then
+        (set! st audio_state HFP_AUDIO_CVSD_8K)
+        (set! st flags (or8 (get st flags) HFP_ST_FLAG_AUDIO_READY))
+        (return 8000)))
+    (if (eq8 raw_audio 1)
+      (then
+        (set! st audio_state HFP_AUDIO_CONNECTING)
+        (set! st flags (and8 (get st flags) (xor8 HFP_ST_FLAG_AUDIO_READY 0xFF)))
+        (return 0)))
+    (set! st audio_state HFP_AUDIO_DISCONNECTED)
+    (set! st flags (and8 (get st flags) (xor8 HFP_ST_FLAG_AUDIO_READY 0xFF)))
+    (return 0)))
+
+; Apply CIND call indicator (0 = no call, 1 = call active).
+; Returns PKT_EVT_CALL_ACTIVE, PKT_EVT_CALL_ENDED, or 0.
+(fn hfp_state_apply_cind_call (params (inout st HfpState) (w active U8)) (ret U8)
+  (body
+    (let (w prev) (get st call_state))
+    (if (ne8 active 0)
+      (then
+        (set! st call_state HFP_CALL_ACTIVE)
+        (if (ne8 prev HFP_CALL_ACTIVE)
+          (then (return PKT_EVT_CALL_ACTIVE)))
+        (return 0))
+      (else
+        (if (orb (eq8 prev HFP_CALL_ACTIVE) (eq8 prev HFP_CALL_HELD))
+          (then
+            (set! st call_state HFP_CALL_IDLE)
+            (hfp_state_clear_clip (inout st))
+            (return PKT_EVT_CALL_ENDED)))
+        (return 0)))))
+
+; Apply CIND callsetup indicator (0=NONE, 1=INCOMING, 2=DIALING, 3=ALERTING).
+; Returns PKT_EVT_RING, PKT_EVT_CALL_DIALING, PKT_EVT_CALL_ENDED, or 0.
+(fn hfp_state_apply_cind_setup (params (inout st HfpState) (w setup U8)) (ret U8)
+  (body
+    (let (w prev) (get st call_state))
+    (if (eq8 setup 1)
+      (then
+        (set! st call_state HFP_CALL_INCOMING)
+        (return PKT_EVT_RING)))
+    (if (eq8 setup 2)
+      (then
+        (set! st call_state HFP_CALL_DIALING)
+        (if (ne8 prev HFP_CALL_DIALING)
+          (then (return PKT_EVT_CALL_DIALING)))
+        (return 0)))
+    (if (eq8 setup 3)
+      (then
+        (set! st call_state HFP_CALL_ALERTING)
+        (if (andb (ne8 prev HFP_CALL_DIALING) (ne8 prev HFP_CALL_ALERTING))
+          (then (return PKT_EVT_CALL_DIALING)))
+        (return 0)))
+    ; setup == 0: if call wasn't answered (still incoming/dialing/alerting), call ended
+    (if (orb (eq8 prev HFP_CALL_INCOMING) (orb (eq8 prev HFP_CALL_DIALING) (eq8 prev HFP_CALL_ALERTING)))
+      (then
+        (set! st call_state HFP_CALL_IDLE)
+        (hfp_state_clear_clip (inout st))
+        (return PKT_EVT_CALL_ENDED)))
+    (return 0)))
+
+(fn hfp_audio_sample_rate (params (w audio_state U8)) (ret U16)
+  (body
+    (if (eq8 audio_state HFP_AUDIO_MSBC_16K)
+      (then (return 16000)))
+    (if (eq8 audio_state HFP_AUDIO_CVSD_8K)
+      (then (return 8000)))
+    (return 0)))
+
+; Encodes HfpState into a PKT_EVT_STATUS binary frame.
+(fn hfp_encode_status_frame (params (inout out (DynBuf U8)) (w seq U8) (read st HfpState)) (ret Bool)
+  (body
+    (let (w clen) (dbuf_len (read (field st clip))))
+    (let (1 p) (dbuf_new U8 (add32 24 clen)))
+    (dbuf_push p (get st bt_state))
+    (dbuf_push p (get st call_state))
+    (dbuf_push p (get st audio_state))
+    (dbuf_push p (get st flags))
+    (dbuf_push p (get st signal_strength))
+    (dbuf_push p (get st battery_level))
+    (dbuf_push p (get st bda0))
+    (dbuf_push p (get st bda1))
+    (dbuf_push p (get st bda2))
+    (dbuf_push p (get st bda3))
+    (dbuf_push p (get st bda4))
+    (dbuf_push p (get st bda5))
+    (hfp_push_u32_le (inout p) (get st uptime_ms))
+    (hfp_push_u32_le (inout p) (get st rx_audio_frames))
+    (hfp_push_u32_le (inout p) (get st tx_audio_frames))
+    (var i U32 0)
+    (while (andb (lt32 i clen) (lt32 i HFP_MAX_CLIP_LEN))
+      (dbuf_push p (dbuf_get (read (field st clip)) i))
+      (assign i (add32 i 1)))
+    (let (w ok) (hfp_encode_frame (inout out) PKT_EVT_STATUS HFP_FLAG_NONE seq (read p)))
+    (dbuf_free p)
+    (return ok)))
+
+; Decodes a PKT_EVT_STATUS payload into `st`. Returns false if payload < 24 bytes.
+(fn hfp_decode_status_payload (params (read payload (DynBuf U8)) (inout st HfpState)) (ret Bool)
+  (body
+    (let (w plen) (dbuf_len payload))
+    (if (lt32 plen 24)
+      (then (return false)))
+    (set! st bt_state (dbuf_get payload 0))
+    (set! st call_state (dbuf_get payload 1))
+    (set! st audio_state (dbuf_get payload 2))
+    (set! st flags (dbuf_get payload 3))
+    (set! st signal_strength (dbuf_get payload 4))
+    (set! st battery_level (dbuf_get payload 5))
+    (set! st bda0 (dbuf_get payload 6))
+    (set! st bda1 (dbuf_get payload 7))
+    (set! st bda2 (dbuf_get payload 8))
+    (set! st bda3 (dbuf_get payload 9))
+    (set! st bda4 (dbuf_get payload 10))
+    (set! st bda5 (dbuf_get payload 11))
+    (set! st uptime_ms (hfp_read_u32_le (read payload) 12))
+    (set! st rx_audio_frames (hfp_read_u32_le (read payload) 16))
+    (set! st tx_audio_frames (hfp_read_u32_le (read payload) 20))
+    (hfp_state_clear_clip (inout st))
+    (var i U32 24)
+    (while (lt32 i plen)
+      (hfp_state_set_clip_byte (inout st) (dbuf_get payload i))
+      (assign i (add32 i 1)))
+    (return true)))
+
+; ---- Validation & sanitization ----------------------------------------------
+
+(fn hfp_is_digit (params (w ch U8)) (ret Bool)
+  (body
+    (return (andb (ge8 ch '0') (le8 ch '9')))))
+
+(fn hfp_validate_dtmf (params (w ch U8)) (ret Bool)
+  (body
+    (if (hfp_is_digit ch)
+      (then (return true)))
+    (if (orb (eq8 ch '*') (eq8 ch '#'))
+      (then (return true)))
+    (if (andb (ge8 ch 'A') (le8 ch 'D'))
+      (then (return true)))
+    (return false)))
+
+(fn hfp_is_dial_keep (params (w ch U8)) (ret Bool)
+  (body
+    (if (hfp_is_digit ch)
+      (then (return true)))
+    (if (orb (eq8 ch '+') (orb (eq8 ch '*') (eq8 ch '#')))
+      (then (return true)))
+    (if (orb (eq8 ch 'p') (orb (eq8 ch 'P') (orb (eq8 ch 'w') (orb (eq8 ch 'W') (eq8 ch ',')))))
+      (then (return true)))
+    (return false)))
+
+(fn hfp_is_dial_sep (params (w ch U8)) (ret Bool)
+  (body
+    (return (orb (eq8 ch ' ') (orb (eq8 ch '-') (orb (eq8 ch '(') (orb (eq8 ch ')') (eq8 ch '.'))))))))
+
+; Strips separators (' ', '-', '(', ')', '.') and validates remaining dial chars.
+; Returns true if output is 1..64 valid dial characters.
+(fn hfp_sanitize_dial_number (params (read raw (DynBuf U8)) (inout clean (DynBuf U8))) (ret Bool)
+  (body
+    (dbuf_clear clean)
+    (let (w n) (dbuf_len raw))
+    (for (i 0..n)
+      (let (w ch) (dbuf_get raw i))
+      (if (hfp_is_dial_keep ch)
+        (then
+          (if (ge32 (dbuf_len clean) HFP_MAX_CLIP_LEN)
+            (then (return false)))
+          (dbuf_push clean ch))
+        (else
+          (if (notb (hfp_is_dial_sep ch))
+            (then (return false))))))
+    (return (gt32 (dbuf_len clean) 0))))
+
+; ---- PCM 16-bit signed LE 8 kHz <-> 16 kHz resamplers -----------------------
+
+(fn hfp_pcm_read_i16_le (params (read buf (DynBuf U8)) (w byte_off U32)) (ret I32)
+  (body
+    (let (w lo) (cast U32 (dbuf_get buf byte_off)))
+    (let (w hi) (cast U32 (dbuf_get buf (add32 byte_off 1))))
+    (let (w u16) (or32 lo (shl32 hi 8)))
+    (if (ge32 u16 32768)
+      (then (return (subi32 (cast I32 u16) 65536)))
+      (else (return (cast I32 u16))))))
+
+(fn hfp_pcm_push_i16_le (params (inout out (DynBuf U8)) (w sample I32)) (ret Unit)
+  (body
+    (var s I32 sample)
+    (if (lti32 s -32768)
+      (then (assign s -32768)))
+    (if (gti32 s 32767)
+      (then (assign s 32767)))
+    (let (w u32) (cast U32 s))
+    (dbuf_push out (cast U8 (and32 u32 0xFF)))
+    (dbuf_push out (cast U8 (and32 (shr32 u32 8) 0xFF)))))
+
+; Linear-interpolation 2x upsampler: 8 kHz s16le mono -> 16 kHz s16le mono.
+; `prev_sample` is the last 8 kHz sample from the previous chunk (0 on first chunk).
+; Returns the last input sample to carry into the next chunk.
+(fn hfp_pcm_upsample_8k_to_16k (params (read in8 (DynBuf U8)) (w prev_sample I32) (inout out16 (DynBuf U8))) (ret I32)
+  (body
+    (dbuf_clear out16)
+    (let (w samples) (div32 (dbuf_len in8) 2))
+    (var prev I32 prev_sample)
+    (for (i 0..samples)
+      (let (w cur) (hfp_pcm_read_i16_le (read in8) (mul32 i 2)))
+      (let (w mid) (divi32 (addi32 prev cur) 2))
+      (hfp_pcm_push_i16_le (inout out16) mid)
+      (hfp_pcm_push_i16_le (inout out16) cur)
+      (assign prev cur))
+    (return prev)))
+
+; 2x box-filter downsampler: 16 kHz s16le mono -> 8 kHz s16le mono.
+(fn hfp_pcm_downsample_16k_to_8k (params (read in16 (DynBuf U8)) (inout out8 (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_clear out8)
+    (let (w pairs) (div32 (dbuf_len in16) 4))
+    (for (i 0..pairs)
+      (let (w off) (mul32 i 4))
+      (let (w s0) (hfp_pcm_read_i16_le (read in16) off))
+      (let (w s1) (hfp_pcm_read_i16_le (read in16) (add32 off 2)))
+      (let (w avg) (divi32 (addi32 s0 s1) 2))
+      (hfp_pcm_push_i16_le (inout out8) avg))))

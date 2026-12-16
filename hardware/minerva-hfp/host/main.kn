@@ -1,0 +1,1067 @@
+; minerva-hfp: Native macOS Bluetooth HFP USB-UART bridge CLI & daemon.
+; Written in pure Kernite, sharing core/protocol.kn with the ESP32 firmware.
+
+(import "../core/protocol.kn")
+(import "./sys.kn")
+
+(const DEFAULT_PORT Str "/dev/cu.usbserial-0001")
+(const DEFAULT_TIMEOUT_MS U32 2500)
+
+; ---- Tiny zero-dep string/buffer formatting helpers -------------------------
+
+(fn buf_push_str (params (inout b (DynBuf U8)) (w s Str)) (ret Unit)
+  (body
+    (let (w n) (str_len s))
+    (for (i 0..n)
+      (dbuf_push b (str_get s i)))))
+
+(fn buf_push_buf (params (inout dst (DynBuf U8)) (read src (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    (for (i 0..n)
+      (dbuf_push dst (dbuf_get src i)))))
+
+(fn buf_eq_str (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w nb) (dbuf_len b))
+    (let (w ns) (str_len s))
+    (if (ne32 nb ns)
+      (then (return false)))
+    (for (i 0..nb)
+      (if (ne8 (dbuf_get b i) (str_get s i))
+        (then (return false))))
+    (return true)))
+
+(fn buf_starts_with_str (params (read b (DynBuf U8)) (w s Str)) (ret Bool)
+  (body
+    (let (w nb) (dbuf_len b))
+    (let (w ns) (str_len s))
+    (if (lt32 nb ns)
+      (then (return false)))
+    (for (i 0..ns)
+      (if (ne8 (dbuf_get b i) (str_get s i))
+        (then (return false))))
+    (return true)))
+
+(fn buf_push_u32 (params (inout b (DynBuf U8)) (w val U32)) (ret Unit)
+  (body
+    (if (eq32 val 0)
+      (then
+        (dbuf_push b '0')
+        (return)))
+    (let (1 rev) (dbuf_new U8 12))
+    (defer (dbuf_free rev))
+    (var v U32 val)
+    (while (gt32 v 0)
+      (let (w d) (mod32 v 10))
+      (dbuf_push rev (add8 '0' (cast U8 d)))
+      (assign v (div32 v 10)))
+    (var i U32 (dbuf_len rev))
+    (while (gt32 i 0)
+      (assign i (sub32 i 1))
+      (dbuf_push b (dbuf_get rev i)))))
+
+(fn buf_push_hex_nibble (params (inout b (DynBuf U8)) (w nib U8)) (ret Unit)
+  (body
+    (let (w n) (and8 nib 0x0F))
+    (if (lt8 n 10)
+      (then (dbuf_push b (add8 '0' n)))
+      (else (dbuf_push b (add8 'a' (sub8 n 10)))))))
+
+(fn buf_push_hex_u8 (params (inout b (DynBuf U8)) (w v U8)) (ret Unit)
+  (body
+    (buf_push_hex_nibble (inout b) (shr8 v 4))
+    (buf_push_hex_nibble (inout b) v)))
+
+(fn buf_push_mac (params (inout b (DynBuf U8)) (w b0 U8) (w b1 U8) (w b2 U8) (w b3 U8) (w b4 U8) (w b5 U8)) (ret Unit)
+  (body
+    (buf_push_hex_u8 (inout b) b0)
+    (dbuf_push b ':')
+    (buf_push_hex_u8 (inout b) b1)
+    (dbuf_push b ':')
+    (buf_push_hex_u8 (inout b) b2)
+    (dbuf_push b ':')
+    (buf_push_hex_u8 (inout b) b3)
+    (dbuf_push b ':')
+    (buf_push_hex_u8 (inout b) b4)
+    (dbuf_push b ':')
+    (buf_push_hex_u8 (inout b) b5)))
+
+(fn buf_push_json_escaped (params (inout b (DynBuf U8)) (read src (DynBuf U8))) (ret Unit)
+  (body
+    (let (w n) (dbuf_len src))
+    (for (i 0..n)
+      (let (w ch) (dbuf_get src i))
+      (if (eq8 ch '"')
+        (then (buf_push_str (inout b) "\\\""))
+        (else
+          (if (eq8 ch '\\')
+            (then (buf_push_str (inout b) "\\\\"))
+            (else
+              (if (eq8 ch 10)
+                (then (buf_push_str (inout b) "\\n"))
+                (else
+                  (if (eq8 ch 13)
+                    (then (buf_push_str (inout b) "\\r"))
+                    (else
+                      (if (ge8 ch 32)
+                        (then (dbuf_push b ch))))))))))))))
+
+(fn parse_u32_buf (params (read b (DynBuf U8)) (w fallback U32)) (ret U32)
+  (body
+    (let (w n) (dbuf_len b))
+    (if (eq32 n 0)
+      (then (return fallback)))
+    (var acc U32 0)
+    (for (i 0..n)
+      (let (w ch) (dbuf_get b i))
+      (if (notb (hfp_is_digit ch))
+        (then (return fallback)))
+      (assign acc (add32 (mul32 acc 10) (cast U32 (sub8 ch '0')))))
+    (return acc)))
+
+(fn print_str (params (w s Str)) (ret Unit)
+  (body
+    (let (1 b) (dbuf_new U8 (str_len s)))
+    (defer (dbuf_free b))
+    (buf_push_str (inout b) s)
+    (hfp_sys_stdout_write (read b))))
+
+(fn eprint_str (params (w s Str)) (ret Unit)
+  (body
+    (let (1 b) (dbuf_new U8 (str_len s)))
+    (defer (dbuf_free b))
+    (buf_push_str (inout b) s)
+    (hfp_sys_stderr_write (read b))))
+
+; ---- State name mappers -----------------------------------------------------
+
+(fn bt_state_name (params (w s U8)) (ret Str)
+  (body
+    (if (eq8 s HFP_BT_SLC_CONNECTED) (then (return "slc_connected")))
+    (if (eq8 s HFP_BT_CONNECTED) (then (return "connected")))
+    (if (eq8 s HFP_BT_CONNECTING) (then (return "connecting")))
+    (return "disconnected")))
+
+(fn call_state_name (params (w s U8)) (ret Str)
+  (body
+    (if (eq8 s HFP_CALL_INCOMING) (then (return "incoming")))
+    (if (eq8 s HFP_CALL_DIALING) (then (return "dialing")))
+    (if (eq8 s HFP_CALL_ALERTING) (then (return "alerting")))
+    (if (eq8 s HFP_CALL_ACTIVE) (then (return "active")))
+    (if (eq8 s HFP_CALL_HELD) (then (return "held")))
+    (return "idle")))
+
+(fn audio_state_name (params (w s U8)) (ret Str)
+  (body
+    (if (eq8 s HFP_AUDIO_MSBC_16K) (then (return "msbc_16k")))
+    (if (eq8 s HFP_AUDIO_CVSD_8K) (then (return "cvsd_8k")))
+    (if (eq8 s HFP_AUDIO_CONNECTING) (then (return "connecting")))
+    (return "disconnected")))
+
+(fn ack_code_name (params (w c U8)) (ret Str)
+  (body
+    (if (eq8 c HFP_ACK_OK) (then (return "ok")))
+    (if (eq8 c HFP_ACK_ERR_NOT_CONNECTED) (then (return "not_connected")))
+    (if (eq8 c HFP_ACK_ERR_INVALID_ARG) (then (return "invalid_arg")))
+    (if (eq8 c HFP_ACK_ERR_BUSY) (then (return "busy")))
+    (if (eq8 c HFP_ACK_ERR_BT_FAIL) (then (return "bt_fail")))
+    (if (eq8 c HFP_ACK_ERR_UNKNOWN_CMD) (then (return "unknown_cmd")))
+    (return "error")))
+
+; ---- Event formatting (JSON & Human) ----------------------------------------
+
+(fn format_status (params (inout out (DynBuf U8)) (read st HfpState) (w json Bool)) (ret Unit)
+  (body
+    (dbuf_clear out)
+    (let (w disc) (ne8 (and8 (get st flags) HFP_ST_FLAG_DISCOVERABLE) 0))
+    (let (w rate) (cast U32 (hfp_audio_sample_rate (get st audio_state))))
+    (if json
+      (then
+        (buf_push_str (inout out) "{\"event\":\"status\",\"bt\":\"")
+        (buf_push_str (inout out) (bt_state_name (get st bt_state)))
+        (buf_push_str (inout out) "\",\"peer_mac\":\"")
+        (buf_push_mac (inout out) (get st bda0) (get st bda1) (get st bda2) (get st bda3) (get st bda4) (get st bda5))
+        (buf_push_str (inout out) "\",\"call\":\"")
+        (buf_push_str (inout out) (call_state_name (get st call_state)))
+        (buf_push_str (inout out) "\",\"audio\":\"")
+        (buf_push_str (inout out) (audio_state_name (get st audio_state)))
+        (buf_push_str (inout out) "\",\"rate_hz\":")
+        (buf_push_u32 (inout out) rate)
+        (buf_push_str (inout out) ",\"discoverable\":")
+        (if disc (then (buf_push_str (inout out) "true")) (else (buf_push_str (inout out) "false")))
+        (buf_push_str (inout out) ",\"signal\":")
+        (buf_push_u32 (inout out) (cast U32 (get st signal_strength)))
+        (buf_push_str (inout out) ",\"battery\":")
+        (buf_push_u32 (inout out) (cast U32 (get st battery_level)))
+        (buf_push_str (inout out) ",\"uptime_ms\":")
+        (buf_push_u32 (inout out) (get st uptime_ms))
+        (buf_push_str (inout out) ",\"rx_audio_frames\":")
+        (buf_push_u32 (inout out) (get st rx_audio_frames))
+        (buf_push_str (inout out) ",\"tx_audio_frames\":")
+        (buf_push_u32 (inout out) (get st tx_audio_frames))
+        (buf_push_str (inout out) ",\"clip\":\"")
+        (buf_push_json_escaped (inout out) (read (field st clip)))
+        (buf_push_str (inout out) "\"}\n"))
+      (else
+        (buf_push_str (inout out) "BT:           ")
+        (buf_push_str (inout out) (bt_state_name (get st bt_state)))
+        (buf_push_str (inout out) " (peer ")
+        (buf_push_mac (inout out) (get st bda0) (get st bda1) (get st bda2) (get st bda3) (get st bda4) (get st bda5))
+        (buf_push_str (inout out) ", discoverable=")
+        (if disc (then (buf_push_str (inout out) "yes")) (else (buf_push_str (inout out) "no")))
+        (buf_push_str (inout out) ")\nCall:         ")
+        (buf_push_str (inout out) (call_state_name (get st call_state)))
+        (if (gt32 (dbuf_len (read (field st clip))) 0)
+          (then
+            (buf_push_str (inout out) " (CLIP: ")
+            (buf_push_buf (inout out) (read (field st clip)))
+            (buf_push_str (inout out) ")")))
+        (buf_push_str (inout out) "\nAudio SCO:    ")
+        (buf_push_str (inout out) (audio_state_name (get st audio_state)))
+        (if (gt32 rate 0)
+          (then
+            (buf_push_str (inout out) " (")
+            (buf_push_u32 (inout out) rate)
+            (buf_push_str (inout out) " Hz)")))
+        (buf_push_str (inout out) "\nUptime:       ")
+        (buf_push_u32 (inout out) (get st uptime_ms))
+        (buf_push_str (inout out) " ms | Audio frames RX=")
+        (buf_push_u32 (inout out) (get st rx_audio_frames))
+        (buf_push_str (inout out) " TX=")
+        (buf_push_u32 (inout out) (get st tx_audio_frames))
+        (dbuf_push out 10)))))
+
+(fn emit_event_line (params (read p HfpParser) (w json Bool) (w show_logs Bool) (w to_stderr Bool)) (ret Unit)
+  (body
+    (let (w pt) (hfp_parser_type (read p)))
+    (let (w plen) (hfp_parser_payload_len (read p)))
+    (if (andb (eq8 pt PKT_EVT_LOG) (notb show_logs))
+      (then (return)))
+    (if (eq8 pt PKT_AUDIO_PCM_RX)
+      (then (return)))
+
+    (let (1 out) (dbuf_new U8 256))
+    (defer (dbuf_free out))
+
+    (if (eq8 pt PKT_EVT_STATUS)
+      (then
+        (let (1 st) (hfp_state_new))
+        (defer (hfp_state_free st))
+        (if (hfp_decode_status_payload (read (field p payload)) (inout st))
+          (then (format_status (inout out) (read st) json)))))
+
+    (if (eq8 pt PKT_EVT_READY)
+      (then
+        (if json
+          (then
+            (buf_push_str (inout out) "{\"event\":\"ready\",\"info\":\"")
+            (buf_push_json_escaped (inout out) (read (field p payload)))
+            (buf_push_str (inout out) "\"}\n"))
+          (else
+            (buf_push_str (inout out) "[READY] ")
+            (buf_push_buf (inout out) (read (field p payload)))
+            (dbuf_push out 10)))))
+
+    (if (eq8 pt PKT_EVT_BT_CONNECTED)
+      (then
+        (if (ge32 plen 6)
+          (then
+            (let (w b0) (dbuf_get (read (field p payload)) 0))
+            (let (w b1) (dbuf_get (read (field p payload)) 1))
+            (let (w b2) (dbuf_get (read (field p payload)) 2))
+            (let (w b3) (dbuf_get (read (field p payload)) 3))
+            (let (w b4) (dbuf_get (read (field p payload)) 4))
+            (let (w b5) (dbuf_get (read (field p payload)) 5))
+            (if json
+              (then
+                (buf_push_str (inout out) "{\"event\":\"bt_connected\",\"mac\":\"")
+                (buf_push_mac (inout out) b0 b1 b2 b3 b4 b5)
+                (buf_push_str (inout out) "\"}\n"))
+              (else
+                (buf_push_str (inout out) "[BT_CONNECTED] ")
+                (buf_push_mac (inout out) b0 b1 b2 b3 b4 b5)
+                (dbuf_push out 10)))))))
+
+    (if (eq8 pt PKT_EVT_BT_DISCONNECTED)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"bt_disconnected\"}\n"))
+          (else (buf_push_str (inout out) "[BT_DISCONNECTED]\n")))))
+
+    (if (eq8 pt PKT_EVT_RING)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"ring\"}\n"))
+          (else (buf_push_str (inout out) "[RING]\n")))))
+
+    (if (eq8 pt PKT_EVT_CLIP)
+      (then
+        (if json
+          (then
+            (buf_push_str (inout out) "{\"event\":\"clip\",\"number\":\"")
+            (buf_push_json_escaped (inout out) (read (field p payload)))
+            (buf_push_str (inout out) "\"}\n"))
+          (else
+            (buf_push_str (inout out) "[CLIP] ")
+            (buf_push_buf (inout out) (read (field p payload)))
+            (dbuf_push out 10)))))
+
+    (if (eq8 pt PKT_EVT_CALL_DIALING)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"call_dialing\"}\n"))
+          (else (buf_push_str (inout out) "[CALL_DIALING]\n")))))
+
+    (if (eq8 pt PKT_EVT_CALL_ACTIVE)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"call_active\"}\n"))
+          (else (buf_push_str (inout out) "[CALL_ACTIVE]\n")))))
+
+    (if (eq8 pt PKT_EVT_CALL_ENDED)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"call_ended\"}\n"))
+          (else (buf_push_str (inout out) "[CALL_ENDED]\n")))))
+
+    (if (eq8 pt PKT_EVT_AUDIO_STATE)
+      (then
+        (if (ge32 plen 3)
+          (then
+            (let (w ast) (dbuf_get (read (field p payload)) 0))
+            (let (w rate) (cast U32 (hfp_read_u16_le (read (field p payload)) 1)))
+            (if json
+              (then
+                (buf_push_str (inout out) "{\"event\":\"audio_state\",\"state\":\"")
+                (buf_push_str (inout out) (audio_state_name ast))
+                (buf_push_str (inout out) "\",\"rate_hz\":")
+                (buf_push_u32 (inout out) rate)
+                (buf_push_str (inout out) "}\n"))
+              (else
+                (buf_push_str (inout out) "[AUDIO_STATE] ")
+                (buf_push_str (inout out) (audio_state_name ast))
+                (buf_push_str (inout out) " (")
+                (buf_push_u32 (inout out) rate)
+                (buf_push_str (inout out) " Hz)\n")))))))
+
+    (if (eq8 pt PKT_EVT_ACK)
+      (then
+        (if (ge32 plen 2)
+          (then
+            (let (w cmd) (dbuf_get (read (field p payload)) 0))
+            (let (w code) (dbuf_get (read (field p payload)) 1))
+            (if json
+              (then
+                (buf_push_str (inout out) "{\"event\":\"ack\",\"cmd\":")
+                (buf_push_u32 (inout out) (cast U32 cmd))
+                (buf_push_str (inout out) ",\"status\":\"")
+                (buf_push_str (inout out) (ack_code_name code))
+                (buf_push_str (inout out) "\"}\n"))
+              (else
+                (buf_push_str (inout out) "[ACK] cmd=0x")
+                (buf_push_hex_u8 (inout out) cmd)
+                (buf_push_str (inout out) " status=")
+                (buf_push_str (inout out) (ack_code_name code))
+                (dbuf_push out 10)))))))
+
+    (if (eq8 pt PKT_EVT_PONG)
+      (then
+        (if json
+          (then (buf_push_str (inout out) "{\"event\":\"pong\"}\n"))
+          (else (buf_push_str (inout out) "[PONG]\n")))))
+
+    (if (eq8 pt PKT_EVT_LOG)
+      (then
+        (if json
+          (then
+            (buf_push_str (inout out) "{\"event\":\"log\",\"msg\":\"")
+            (buf_push_json_escaped (inout out) (read (field p payload)))
+            (buf_push_str (inout out) "\"}\n"))
+          (else
+            (buf_push_str (inout out) "[ESP32] ")
+            (buf_push_buf (inout out) (read (field p payload)))
+            (dbuf_push out 10)))))
+
+    (if (gt32 (dbuf_len out) 0)
+      (then
+        (if to_stderr
+          (then (hfp_sys_stderr_write (read out)))
+          (else (hfp_sys_stdout_write (read out))))))))
+
+; ---- Serial frame send & wait helpers ---------------------------------------
+
+(fn send_empty_cmd (params (w fd I32) (w pkt_type U8) (w seq U8)) (ret Bool)
+  (body
+    (let (1 wire) (dbuf_new U8 16))
+    (defer (dbuf_free wire))
+    (let (w ok) (hfp_encode_empty (inout wire) pkt_type HFP_FLAG_NONE seq))
+    (if (notb ok) (then (return false)))
+    (return (gei32 (hfp_sys_serial_write fd (read wire)) 0))))
+
+(fn send_payload_cmd (params (w fd I32) (w pkt_type U8) (w flags U8) (w seq U8) (read payload (DynBuf U8))) (ret Bool)
+  (body
+    (let (1 wire) (dbuf_new U8 (add32 (dbuf_len payload) 16)))
+    (defer (dbuf_free wire))
+    (let (w ok) (hfp_encode_frame (inout wire) pkt_type flags seq (read payload)))
+    (if (notb ok) (then (return false)))
+    (return (gei32 (hfp_sys_serial_write fd (read wire)) 0))))
+
+; Waits up to `timeout_ms` for a specific reply packet type (printing logs if show_logs).
+; Returns true when the matching frame is loaded in `parser`.
+(fn wait_for_packet (params (w fd I32) (inout parser HfpParser) (w want_type U8) (w timeout_ms U32) (w show_logs Bool)) (ret Bool)
+  (body
+    (let (1 rx) (dbuf_new U8 512))
+    (defer (dbuf_free rx))
+    (let (w deadline U64) (add64 (hfp_sys_mono_ms) (cast U64 timeout_ms)))
+    (var found Bool false)
+    (while (notb found)
+      (if (hfp_sys_interrupted)
+        (then (break)))
+      (let (w now) (hfp_sys_mono_ms))
+      (if (ge64 now deadline)
+        (then (break)))
+      (let (w rem64) (sub64 deadline now))
+      (var step U32 50)
+      (if (lt64 rem64 50)
+        (then (assign step (cast U32 rem64))))
+      (let (w n) (hfp_sys_serial_read fd (inout rx) 512 step))
+      (if (lti32 n 0)
+        (then (break)))
+      (if (gti32 n 0)
+        (then
+          (let (w nu) (cast U32 n))
+          (for (i 0..nu)
+            (let (w r) (hfp_parser_feed (inout parser) (dbuf_get rx i)))
+            (if (eq32 r HFP_PARSE_FRAME)
+              (then
+                (if (eq8 (hfp_parser_type (read parser)) want_type)
+                  (then
+                    (assign found true)
+                    (break)))
+                (if (andb show_logs (eq8 (hfp_parser_type (read parser)) PKT_EVT_LOG))
+                  (then (emit_event_line (read parser) false true true)))))))))
+    (return found)))
+
+; ---- Commands ---------------------------------------------------------------
+
+(fn cmd_status (params (w fd I32) (w timeout_ms U32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (if (notb (send_empty_cmd fd PKT_CMD_STATUS 1))
+      (then
+        (eprint_str "error: failed to write STATUS command\n")
+        (return 1)))
+    (if (notb (wait_for_packet fd (inout parser) PKT_EVT_STATUS timeout_ms show_logs))
+      (then
+        (eprint_str "error: timeout waiting for STATUS response\n")
+        (return 1)))
+    (let (1 st) (hfp_state_new))
+    (defer (hfp_state_free st))
+    (if (notb (hfp_decode_status_payload (read (field parser payload)) (inout st)))
+      (then
+        (eprint_str "error: malformed STATUS payload\n")
+        (return 1)))
+    (let (1 out) (dbuf_new U8 256))
+    (defer (dbuf_free out))
+    (format_status (inout out) (read st) json)
+    (hfp_sys_stdout_write (read out))
+    (return 0)))
+
+(fn cmd_ping (params (w fd I32) (w timeout_ms U32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (let (1 pay) (dbuf_new U8 4))
+    (defer (dbuf_free pay))
+    (buf_push_str (inout pay) "ping")
+    (let (w t0) (hfp_sys_mono_ms))
+    (if (notb (send_payload_cmd fd PKT_CMD_PING HFP_FLAG_NONE 1 (read pay)))
+      (then
+        (eprint_str "error: failed to send PING\n")
+        (return 1)))
+    (if (notb (wait_for_packet fd (inout parser) PKT_EVT_PONG timeout_ms show_logs))
+      (then
+        (eprint_str "error: timeout waiting for PONG\n")
+        (return 1)))
+    (let (w rtt) (cast U32 (sub64 (hfp_sys_mono_ms) t0)))
+    (let (1 out) (dbuf_new U8 64))
+    (defer (dbuf_free out))
+    (if json
+      (then
+        (buf_push_str (inout out) "{\"event\":\"pong\",\"rtt_ms\":")
+        (buf_push_u32 (inout out) rtt)
+        (buf_push_str (inout out) "}\n"))
+      (else
+        (buf_push_str (inout out) "PONG rtt=")
+        (buf_push_u32 (inout out) rtt)
+        (buf_push_str (inout out) " ms\n")))
+    (hfp_sys_stdout_write (read out))
+    (return 0)))
+
+(fn cmd_simple_ack (params (w fd I32) (w pkt_type U8) (read pay (DynBuf U8)) (w timeout_ms U32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (if (notb (send_payload_cmd fd pkt_type HFP_FLAG_NONE 1 (read pay)))
+      (then
+        (eprint_str "error: failed to write command\n")
+        (return 1)))
+    (if (notb (wait_for_packet fd (inout parser) PKT_EVT_ACK timeout_ms show_logs))
+      (then
+        (eprint_str "error: timeout waiting for ACK\n")
+        (return 1)))
+    (emit_event_line (read parser) json show_logs false)
+    (if (ge32 (hfp_parser_payload_len (read parser)) 2)
+      (then
+        (let (w code) (dbuf_get (read (field parser payload)) 1))
+        (if (eq8 code HFP_ACK_OK)
+          (then (return 0))
+          (else (return 2)))))
+    (return 1)))
+
+(fn cmd_dial (params (w fd I32) (read raw_num (DynBuf U8)) (w timeout_ms U32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (let (1 clean) (dbuf_new U8 HFP_MAX_CLIP_LEN))
+    (defer (dbuf_free clean))
+    (if (notb (hfp_sanitize_dial_number (read raw_num) (inout clean)))
+      (then
+        (eprint_str "error: invalid dial number (use 0-9, +, *, #, spaces/dashes)\n")
+        (return 1)))
+    (return (cmd_simple_ack fd PKT_CMD_DIAL (read clean) timeout_ms json show_logs))))
+
+(fn cmd_dtmf (params (w fd I32) (read digits (DynBuf U8)) (w timeout_ms U32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (let (w n) (dbuf_len digits))
+    (if (eq32 n 0)
+      (then
+        (eprint_str "error: dtmf requires digits (0-9, *, #, A-D)\n")
+        (return 1)))
+    (let (1 one) (dbuf_new U8 1))
+    (defer (dbuf_free one))
+    (var rc_out U32 0)
+    (for (i 0..n)
+      (let (w ch) (dbuf_get digits i))
+      (if (notb (hfp_validate_dtmf ch))
+        (then
+          (eprint_str "error: invalid DTMF tone character\n")
+          (assign rc_out 1)
+          (break)))
+      (dbuf_clear one)
+      (dbuf_push one ch)
+      (let (w rc) (cmd_simple_ack fd PKT_CMD_DTMF (read one) timeout_ms json show_logs))
+      (if (ne32 rc 0)
+        (then
+          (assign rc_out rc)
+          (break)))
+      (if (lt32 (add32 i 1) n)
+        (then (hfp_sys_sleep_ms 120))))
+    (return rc_out)))
+
+(fn cmd_monitor (params (w fd I32) (w json Bool) (w show_logs Bool)) (ret U32)
+  (body
+    (hfp_sys_install_sigint)
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (let (1 rx) (dbuf_new U8 512))
+    (defer (dbuf_free rx))
+    ; Request initial status right away
+    (let (w _s) (send_empty_cmd fd PKT_CMD_STATUS 1))
+    (while (notb (hfp_sys_interrupted))
+      (let (w n) (hfp_sys_serial_read fd (inout rx) 512 100))
+      (if (lti32 n 0)
+        (then (break)))
+      (if (gti32 n 0)
+        (then
+          (let (w nu) (cast U32 n))
+          (for (i 0..nu)
+            (let (w r) (hfp_parser_feed (inout parser) (dbuf_get rx i)))
+            (if (eq32 r HFP_PARSE_FRAME)
+              (then (emit_event_line (read parser) json show_logs false)))))))
+    (return 0)))
+
+; Bidirectional 16 kHz s16le mono PCM capture (--rx) and/or injection (--tx).
+; Automatically upsamples 8 kHz CVSD -> 16 kHz on RX so Minerva always gets 16 kHz PCM.
+(fn cmd_audio (params (w fd I32) (read rx_path (DynBuf U8)) (read tx_path (DynBuf U8)) (w seconds U32) (w show_logs Bool)) (ret U32)
+  (body
+    (hfp_sys_install_sigint)
+    (var rx_fd I32 -1)
+    (var tx_fd I32 -1)
+    (var rx_close Bool false)
+    (var tx_close Bool false)
+
+    (if (gt32 (dbuf_len rx_path) 0)
+      (then
+        (if (buf_eq_str (read rx_path) "-")
+          (then (assign rx_fd (hfp_sys_stdout_fd)))
+          (else
+            (assign rx_fd (hfp_sys_open_wo (read rx_path)))
+            (if (lti32 rx_fd 0)
+              (then
+                (eprint_str "error: cannot open --rx output path\n")
+                (return 1)))
+            (assign rx_close true)))))
+
+    (if (gt32 (dbuf_len tx_path) 0)
+      (then
+        (if (buf_eq_str (read tx_path) "-")
+          (then (assign tx_fd (hfp_sys_stdin_fd)))
+          (else
+            (assign tx_fd (hfp_sys_open_ro (read tx_path)))
+            (if (lti32 tx_fd 0)
+              (then
+                (if rx_close (then (hfp_sys_fd_close rx_fd)))
+                (eprint_str "error: cannot open --tx input path\n")
+                (return 1)))
+            (assign tx_close true)))))
+
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (let (1 ser_rx) (dbuf_new U8 1024))
+    (defer (dbuf_free ser_rx))
+    (let (1 up16) (dbuf_new U8 1024))
+    (defer (dbuf_free up16))
+    (let (1 tx_chunk) (dbuf_new U8 240))
+    (defer (dbuf_free tx_chunk))
+    (let (1 tx_wire) (dbuf_new U8 260))
+    (defer (dbuf_free tx_wire))
+
+    (var prev_8k_sample I32 0)
+    (var tx_seq U8 0)
+    (var tx_eof Bool (lti32 tx_fd 0))
+    (let (w t_start U64) (hfp_sys_mono_ms))
+    (var next_tx_ms U64 t_start)
+
+    (while (notb (hfp_sys_interrupted))
+      (let (w now) (hfp_sys_mono_ms))
+      (if (andb (gt32 seconds 0) (ge64 (sub64 now t_start) (mul64 (cast U64 seconds) 1000)))
+        (then (break)))
+
+      ; 1) Drain incoming serial frames (RX audio + call events on stderr)
+      (let (w n) (hfp_sys_serial_read fd (inout ser_rx) 1024 4))
+      (if (lti32 n 0)
+        (then (break)))
+      (if (gti32 n 0)
+        (then
+          (let (w nu) (cast U32 n))
+          (for (i 0..nu)
+            (let (w r) (hfp_parser_feed (inout parser) (dbuf_get ser_rx i)))
+            (if (eq32 r HFP_PARSE_FRAME)
+              (then
+                (let (w pt) (hfp_parser_type (read parser)))
+                (if (eq8 pt PKT_AUDIO_PCM_RX)
+                  (then
+                    (if (gei32 rx_fd 0)
+                      (then
+                        (if (ne8 (and8 (hfp_parser_flags (read parser)) HFP_FLAG_AUDIO_8K) 0)
+                          (then
+                            (assign prev_8k_sample (hfp_pcm_upsample_8k_to_16k (read (field parser payload)) prev_8k_sample (inout up16)))
+                            (let (w _w1) (hfp_sys_fd_write rx_fd (read up16))))
+                          (else
+                            (let (w _w2) (hfp_sys_fd_write rx_fd (read (field parser payload)))))))))
+                  (else
+                    (emit_event_line (read parser) true show_logs true))))))))
+
+      ; 2) Pace outgoing 16 kHz PCM frames (240 bytes = 7.5 ms -> ~7/8 ms alternating)
+      (if (notb tx_eof)
+        (then
+          (let (w now2) (hfp_sys_mono_ms))
+          (if (ge64 now2 next_tx_ms)
+            (then
+              (let (w rn) (hfp_sys_fd_read tx_fd (inout tx_chunk) 240))
+              (if (gti32 rn 0)
+                (then
+                  (let (w _enc) (hfp_encode_frame (inout tx_wire) PKT_AUDIO_PCM_TX HFP_FLAG_NONE tx_seq (read tx_chunk)))
+                  (assign tx_seq (add8 tx_seq 1))
+                  (let (w _sw) (hfp_sys_serial_write fd (read tx_wire)))
+                  (assign next_tx_ms (add64 next_tx_ms 7)))
+                (else
+                  (if (eqi32 rn 0)
+                    (then
+                      (assign tx_eof true)
+                      (if (lti32 rx_fd 0)
+                        (then (break))))))))))))
+
+    (if rx_close (then (hfp_sys_fd_close rx_fd)))
+    (if tx_close (then (hfp_sys_fd_close tx_fd)))
+    (return 0)))
+
+; ---- Daemon mode (Minerva integration: stdin commands -> stdout NDJSON + optional PCM pipes) ----
+
+(fn dispatch_daemon_line (params (w fd I32) (read line (DynBuf U8)) (w s U8)) (ret Bool)
+  (body
+    (let (w n) (dbuf_len line))
+    (if (eq32 n 0)
+      (then (return true)))
+    (if (orb (buf_eq_str (read line) "QUIT") (buf_eq_str (read line) "EXIT"))
+      (then (return false)))
+    (if (buf_eq_str (read line) "STATUS")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_STATUS s))
+        (return true)))
+    (if (buf_eq_str (read line) "PING")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_PING s))
+        (return true)))
+    (if (buf_eq_str (read line) "ANSWER")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_ANSWER s))
+        (return true)))
+    (if (buf_eq_str (read line) "HANGUP")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_HANGUP s))
+        (return true)))
+    (if (buf_eq_str (read line) "REDIAL")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_REDIAL s))
+        (return true)))
+    (if (buf_eq_str (read line) "AUDIO_ON")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_CONNECT_AUDIO s))
+        (return true)))
+    (if (buf_eq_str (read line) "AUDIO_OFF")
+      (then
+        (let (w _o) (send_empty_cmd fd PKT_CMD_DISCONNECT_AUDIO s))
+        (return true)))
+    (if (buf_starts_with_str (read line) "DIAL ")
+      (then
+        (let (1 raw) (dbuf_new U8 64))
+        (defer (dbuf_free raw))
+        (for (i 5..n)
+          (dbuf_push raw (dbuf_get line i)))
+        (let (1 clean) (dbuf_new U8 64))
+        (defer (dbuf_free clean))
+        (if (hfp_sanitize_dial_number (read raw) (inout clean))
+          (then (let (w _o) (send_payload_cmd fd PKT_CMD_DIAL HFP_FLAG_NONE s (read clean))))
+          (else (print_str "{\"event\":\"error\",\"msg\":\"invalid_dial_number\"}\n")))
+        (return true)))
+    (if (buf_starts_with_str (read line) "DTMF ")
+      (then
+        (if (gt32 n 5)
+          (then
+            (let (w ch) (dbuf_get line 5))
+            (if (hfp_validate_dtmf ch)
+              (then
+                (let (1 one) (dbuf_new U8 1))
+                (defer (dbuf_free one))
+                (dbuf_push one ch)
+                (let (w _o) (send_payload_cmd fd PKT_CMD_DTMF HFP_FLAG_NONE s (read one))))
+              (else (print_str "{\"event\":\"error\",\"msg\":\"invalid_dtmf\"}\n")))))
+        (return true)))
+    (print_str "{\"event\":\"error\",\"msg\":\"unknown_command\"}\n")
+    (return true)))
+
+(fn cmd_daemon (params (w fd I32) (read rx_path (DynBuf U8)) (read tx_path (DynBuf U8)) (w show_logs Bool)) (ret U32)
+  (body
+    (hfp_sys_install_sigint)
+    (let (w stdin_fd) (hfp_sys_stdin_fd))
+    (hfp_sys_set_nonblock stdin_fd true)
+
+    (var rx_fd I32 -1)
+    (var tx_fd I32 -1)
+    (if (gt32 (dbuf_len rx_path) 0)
+      (then
+        (assign rx_fd (hfp_sys_open_wo (read rx_path)))
+        (if (lti32 rx_fd 0)
+          (then
+            (eprint_str "error: daemon cannot open --rx path\n")
+            (return 1)))))
+    (if (gt32 (dbuf_len tx_path) 0)
+      (then
+        (assign tx_fd (hfp_sys_open_ro (read tx_path)))
+        (if (lti32 tx_fd 0)
+          (then
+            (if (gei32 rx_fd 0) (then (hfp_sys_fd_close rx_fd)))
+            (eprint_str "error: daemon cannot open --tx path\n")
+            (return 1)))
+        (hfp_sys_set_nonblock tx_fd true)))
+
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+    (let (1 ser_rx) (dbuf_new U8 1024))
+    (defer (dbuf_free ser_rx))
+    (let (1 up16) (dbuf_new U8 1024))
+    (defer (dbuf_free up16))
+    (let (1 in_chunk) (dbuf_new U8 256))
+    (defer (dbuf_free in_chunk))
+    (let (1 line_buf) (dbuf_new U8 128))
+    (defer (dbuf_free line_buf))
+    (let (1 pcm_chunk) (dbuf_new U8 240))
+    (defer (dbuf_free pcm_chunk))
+    (let (1 tx_wire) (dbuf_new U8 260))
+    (defer (dbuf_free tx_wire))
+
+    (var seq U8 1)
+    (var prev_8k I32 0)
+    (var running Bool true)
+    (let (w _init_st) (send_empty_cmd fd PKT_CMD_STATUS 0))
+
+    (while (andb running (notb (hfp_sys_interrupted)))
+      (let (w mask) (hfp_sys_poll2 fd stdin_fd 5))
+      (if (ne32 (and32 mask 4) 0)
+        (then (break)))
+      (if (ne32 (and32 mask 1) 0)
+        (then
+          (let (w n) (hfp_sys_fd_read fd (inout ser_rx) 1024))
+          (if (gti32 n 0)
+            (then
+              (let (w nu) (cast U32 n))
+              (for (i 0..nu)
+                (let (w r) (hfp_parser_feed (inout parser) (dbuf_get ser_rx i)))
+                (if (eq32 r HFP_PARSE_FRAME)
+                  (then
+                    (if (eq8 (hfp_parser_type (read parser)) PKT_AUDIO_PCM_RX)
+                      (then
+                        (if (gei32 rx_fd 0)
+                          (then
+                            (if (ne8 (and8 (hfp_parser_flags (read parser)) HFP_FLAG_AUDIO_8K) 0)
+                              (then
+                                (assign prev_8k (hfp_pcm_upsample_8k_to_16k (read (field parser payload)) prev_8k (inout up16)))
+                                (let (w _w1) (hfp_sys_fd_write rx_fd (read up16))))
+                              (else
+                                (let (w _w2) (hfp_sys_fd_write rx_fd (read (field parser payload)))))))))
+                      (else
+                        (emit_event_line (read parser) true show_logs false))))))))))
+
+      (if (ne32 (and32 mask 2) 0)
+        (then
+          (let (w sn) (hfp_sys_fd_read stdin_fd (inout in_chunk) 256))
+          (if (eqi32 sn 0)
+            (then (assign running false)))
+          (if (gti32 sn 0)
+            (then
+              (let (w snu) (cast U32 sn))
+              (for (i 0..snu)
+                (let (w ch) (dbuf_get in_chunk i))
+                (if (eq8 ch 10)
+                  (then
+                    (assign running (dispatch_daemon_line fd (read line_buf) seq))
+                    (assign seq (add8 seq 1))
+                    (dbuf_clear line_buf)
+                    (if (notb running) (then (break))))
+                  (else
+                    (if (ne8 ch 13)
+                      (then (dbuf_push line_buf ch))))))))))
+
+      (if (gei32 tx_fd 0)
+        (then
+          (var tx_burst U32 0)
+          (while (lt32 tx_burst 8)
+            (let (w pn) (hfp_sys_fd_read tx_fd (inout pcm_chunk) 240))
+            (if (gti32 pn 0)
+              (then
+                (let (w _e) (hfp_encode_frame (inout tx_wire) PKT_AUDIO_PCM_TX HFP_FLAG_NONE seq (read pcm_chunk)))
+                (assign seq (add8 seq 1))
+                (let (w _s) (hfp_sys_serial_write fd (read tx_wire)))
+                (assign tx_burst (add32 tx_burst 1)))
+              (else (break)))))))
+
+    (if (gei32 rx_fd 0) (then (hfp_sys_fd_close rx_fd)))
+    (if (gei32 tx_fd 0) (then (hfp_sys_fd_close tx_fd)))
+    (return 0)))
+
+(fn print_usage (params) (ret Unit)
+  (body
+    (print_str "minerva-hfp — Bluetooth HFP USB-UART bridge for Minerva (Kernite)\n\n")
+    (print_str "Usage: minerva-hfp [options] <command> [args]\n\n")
+    (print_str "Options:\n")
+    (print_str "  --port <dev>       Serial device (e.g. /dev/cu.usbserial-*, default: /dev/cu.usbserial-0001)\n")
+    (print_str "  --baud <bps>       Baud rate (default: 1500000)\n")
+    (print_str "  --json             JSON output\n")
+    (print_str "  --logs             Print ESP32 firmware log frames\n")
+    (print_str "  --timeout <ms>     Command response timeout (default: 2500)\n")
+    (print_str "  --rx <file|->      Capture 16 kHz s16le mono PCM audio (audio/daemon)\n")
+    (print_str "  --tx <file|->      Inject 16 kHz s16le mono PCM audio (audio/daemon)\n")
+    (print_str "  --seconds <n>      Duration limit for audio mode\n\n")
+    (print_str "Commands:\n")
+    (print_str "  status             Query BT/HFP/call/SCO status snapshot\n")
+    (print_str "  ping               Measure USB-UART round-trip latency\n")
+    (print_str "  dial <number>      Place outgoing call (ATD)\n")
+    (print_str "  redial             Redial last number\n")
+    (print_str "  answer             Answer incoming call (ATA)\n")
+    (print_str "  hangup             Reject or hang up call (AT+CHUP)\n")
+    (print_str "  dtmf <digits>      Send DTMF tones 0-9, *, #, A-D (AT+VTS)\n")
+    (print_str "  audio-on           Open Bluetooth SCO audio channel\n")
+    (print_str "  audio-off          Close Bluetooth SCO audio channel\n")
+    (print_str "  discoverable 1|0   Toggle Bluetooth discoverability\n")
+    (print_str "  monitor            Stream live HFP events until Ctrl-C\n")
+    (print_str "  audio              Capture/inject bidirectional 16 kHz PCM\n")
+    (print_str "  daemon             NDJSON stdin/stdout + PCM pipe bridge for Minerva\n")))
+
+; ---- Entry point ------------------------------------------------------------
+
+(fn main (params) (ret U32)
+  (body
+    (let (w argc) (io_argc))
+    (if (le32 argc 1)
+      (then
+        (print_usage)
+        (return 0)))
+
+    (let (1 port) (dbuf_new U8 64))
+    (defer (dbuf_free port))
+    (buf_push_str (inout port) DEFAULT_PORT)
+
+    (let (1 rx_path) (dbuf_new U8 64))
+    (defer (dbuf_free rx_path))
+    (let (1 tx_path) (dbuf_new U8 64))
+    (defer (dbuf_free tx_path))
+    (let (1 cmd) (dbuf_new U8 32))
+    (defer (dbuf_free cmd))
+    (let (1 cmd_arg) (dbuf_new U8 64))
+    (defer (dbuf_free cmd_arg))
+    (let (1 cur) (dbuf_new U8 64))
+    (defer (dbuf_free cur))
+    (let (1 nxt) (dbuf_new U8 64))
+    (defer (dbuf_free nxt))
+
+    (var baud U32 HFP_DEFAULT_BAUD)
+    (var timeout_ms U32 DEFAULT_TIMEOUT_MS)
+    (var seconds U32 0)
+    (var json Bool false)
+    (var show_logs Bool false)
+    (var show_help Bool false)
+
+    (var i U32 1)
+    (while (lt32 i argc)
+      (dbuf_clear cur)
+      (let (w _a) (io_argv i cur))
+      (if (orb (buf_eq_str (read cur) "-h") (orb (buf_eq_str (read cur) "--help") (buf_eq_str (read cur) "help")))
+        (then
+          (assign show_help true)
+          (break)))
+      (if (buf_eq_str (read cur) "--json")
+        (then
+          (assign json true)
+          (assign i (add32 i 1))
+          (continue)))
+      (if (buf_eq_str (read cur) "--logs")
+        (then
+          (assign show_logs true)
+          (assign i (add32 i 1))
+          (continue)))
+      (if (orb (buf_eq_str (read cur) "--port") (buf_eq_str (read cur) "-p"))
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear port)
+              (let (w _v) (io_argv (add32 i 1) port))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+      (if (orb (buf_eq_str (read cur) "--baud") (buf_eq_str (read cur) "-b"))
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear nxt)
+              (let (w _v) (io_argv (add32 i 1) nxt))
+              (assign baud (parse_u32_buf (read nxt) HFP_DEFAULT_BAUD))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+      (if (buf_eq_str (read cur) "--timeout")
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear nxt)
+              (let (w _v) (io_argv (add32 i 1) nxt))
+              (assign timeout_ms (parse_u32_buf (read nxt) DEFAULT_TIMEOUT_MS))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+      (if (buf_eq_str (read cur) "--seconds")
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear nxt)
+              (let (w _v) (io_argv (add32 i 1) nxt))
+              (assign seconds (parse_u32_buf (read nxt) 0))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+      (if (buf_eq_str (read cur) "--rx")
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear rx_path)
+              (let (w _v) (io_argv (add32 i 1) rx_path))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+      (if (buf_eq_str (read cur) "--tx")
+        (then
+          (if (lt32 (add32 i 1) argc)
+            (then
+              (dbuf_clear tx_path)
+              (let (w _v) (io_argv (add32 i 1) tx_path))
+              (assign i (add32 i 2))
+              (continue))))
+        (else))
+
+      ; Positional command or argument
+      (if (eq32 (dbuf_len cmd) 0)
+        (then (buf_push_buf (inout cmd) (read cur)))
+        (else
+          (if (eq32 (dbuf_len cmd_arg) 0)
+            (then (buf_push_buf (inout cmd_arg) (read cur))))))
+      (assign i (add32 i 1)))
+
+    (if show_help
+      (then
+        (print_usage)
+        (return 0)))
+
+    (if (eq32 (dbuf_len cmd) 0)
+      (then
+        (print_usage)
+        (return 1)))
+
+    (let (w fd) (hfp_sys_serial_open (read port) baud))
+    (if (lti32 fd 0)
+      (then
+        (eprint_str "error: cannot open serial port ")
+        (hfp_sys_stderr_write (read port))
+        (eprint_str "\n")
+        (return 1)))
+    (defer (hfp_sys_serial_close fd))
+
+    (let (1 empty) (dbuf_new U8 1))
+    (defer (dbuf_free empty))
+
+    (if (buf_eq_str (read cmd) "status")
+      (then (return (cmd_status fd timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "ping")
+      (then (return (cmd_ping fd timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "dial")
+      (then (return (cmd_dial fd (read cmd_arg) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "redial")
+      (then (return (cmd_simple_ack fd PKT_CMD_REDIAL (read empty) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "answer")
+      (then (return (cmd_simple_ack fd PKT_CMD_ANSWER (read empty) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "hangup")
+      (then (return (cmd_simple_ack fd PKT_CMD_HANGUP (read empty) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "dtmf")
+      (then (return (cmd_dtmf fd (read cmd_arg) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "audio-on")
+      (then (return (cmd_simple_ack fd PKT_CMD_CONNECT_AUDIO (read empty) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "audio-off")
+      (then (return (cmd_simple_ack fd PKT_CMD_DISCONNECT_AUDIO (read empty) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "discoverable")
+      (then
+        (let (1 flag_pay) (dbuf_new U8 1))
+        (defer (dbuf_free flag_pay))
+        (if (orb (buf_eq_str (read cmd_arg) "0") (buf_eq_str (read cmd_arg) "off"))
+          (then (dbuf_push flag_pay 0))
+          (else (dbuf_push flag_pay 1)))
+        (return (cmd_simple_ack fd PKT_CMD_BT_DISCOVERABLE (read flag_pay) timeout_ms json show_logs))))
+    (if (buf_eq_str (read cmd) "monitor")
+      (then (return (cmd_monitor fd json show_logs))))
+    (if (buf_eq_str (read cmd) "audio")
+      (then (return (cmd_audio fd (read rx_path) (read tx_path) seconds show_logs))))
+    (if (buf_eq_str (read cmd) "daemon")
+      (then (return (cmd_daemon fd (read rx_path) (read tx_path) show_logs))))
+
+    (eprint_str "error: unknown command\n")
+    (print_usage)
+    (return 1)))

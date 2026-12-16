@@ -1,0 +1,20 @@
+# Build outputs
+build/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+
+# Call transcripts & captured audio
+call/transcripts/
+*.wav
+*.pcm
+*.bin
+*.elf
+
+# Python / macOS
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

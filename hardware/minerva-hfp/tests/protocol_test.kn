@@ -1,0 +1,313 @@
+; Unit tests for Minerva HFP shared binary protocol (core/protocol.kn).
+; Run with: kernc test tests/protocol_test.kn -o build/protocol_test.c && clang ...
+
+(import "../core/protocol.kn")
+
+(fn push_ascii_123456789 (params (inout b (DynBuf U8))) (ret Unit)
+  (body
+    (dbuf_push b '1')
+    (dbuf_push b '2')
+    (dbuf_push b '3')
+    (dbuf_push b '4')
+    (dbuf_push b '5')
+    (dbuf_push b '6')
+    (dbuf_push b '7')
+    (dbuf_push b '8')
+    (dbuf_push b '9')))
+
+(fn test_crc16_ccitt_false_vector (params) (ret Bool)
+  (body
+    (let (1 b) (dbuf_new U8 16))
+    (defer (dbuf_free b))
+    (push_ascii_123456789 (inout b))
+    (let (w crc) (hfp_crc16_buf (read b) 0 9))
+    (return (eq16 crc 0x29B1))))
+
+(fn test_roundtrip_empty_and_payload_frames (params) (ret Bool)
+  (body
+    (let (1 wire) (dbuf_new U8 64))
+    (defer (dbuf_free wire))
+    (let (1 payload) (dbuf_new U8 32))
+    (defer (dbuf_free payload))
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+
+    ; 1) Empty STATUS command
+    (let (w ok_enc1) (hfp_encode_empty (inout wire) PKT_CMD_STATUS HFP_FLAG_NONE 7))
+    (var got1 U32 0)
+    (let (w n1) (dbuf_len wire))
+    (for (i 0..n1)
+      (assign got1 (hfp_parser_feed (inout parser) (dbuf_get wire i))))
+    (let (w c1) (andb ok_enc1 (andb (eq32 got1 HFP_PARSE_FRAME)
+          (andb (eq8 (hfp_parser_type (read parser)) PKT_CMD_STATUS)
+            (andb (eq8 (hfp_parser_seq (read parser)) 7)
+              (eq32 (hfp_parser_payload_len (read parser)) 0))))))
+
+    ; 2) DIAL command with phone number
+    (dbuf_push payload '+')
+    (dbuf_push payload '3')
+    (dbuf_push payload '4')
+    (dbuf_push payload '6')
+    (dbuf_push payload '0')
+    (dbuf_push payload '0')
+    (let (w ok_enc2) (hfp_encode_frame (inout wire) PKT_CMD_DIAL HFP_FLAG_NONE 42 (read payload)))
+    (var got2 U32 0)
+    (let (w n2) (dbuf_len wire))
+    (for (i 0..n2)
+      (assign got2 (hfp_parser_feed (inout parser) (dbuf_get wire i))))
+    (let (w c2) (andb ok_enc2 (andb (eq32 got2 HFP_PARSE_FRAME)
+          (andb (eq8 (hfp_parser_type (read parser)) PKT_CMD_DIAL)
+            (andb (eq8 (hfp_parser_seq (read parser)) 42)
+              (andb (eq32 (hfp_parser_payload_len (read parser)) 6)
+                (andb (eq8 (dbuf_get (read (field parser payload)) 0) '+')
+                  (eq8 (dbuf_get (read (field parser payload)) 5) '0'))))))))
+
+    (return (andb c1 c2))))
+
+(fn test_resync_after_boot_noise_and_double_magic (params) (ret Bool)
+  (body
+    (let (1 wire) (dbuf_new U8 128))
+    (defer (dbuf_free wire))
+    (let (1 stream) (dbuf_new U8 256))
+    (defer (dbuf_free stream))
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+
+    ; Boot garbage ending with extra 'M' right before real "MH" magic
+    (dbuf_push stream 'e')
+    (dbuf_push stream 's')
+    (dbuf_push stream 'p')
+    (dbuf_push stream '3')
+    (dbuf_push stream '2')
+    (dbuf_push stream 0x0A)
+    (dbuf_push stream HFP_MAGIC0)
+    (dbuf_push stream HFP_MAGIC0)
+
+    (let (w ok_enc) (hfp_encode_ack (inout wire) 99 PKT_CMD_ANSWER HFP_ACK_OK))
+    (let (w wn) (dbuf_len wire))
+    (for (i 0..wn)
+      (dbuf_push stream (dbuf_get wire i)))
+
+    (var frames U32 0)
+    (let (w sn) (dbuf_len stream))
+    (for (i 0..sn)
+      (let (w r) (hfp_parser_feed (inout parser) (dbuf_get stream i)))
+      (if (eq32 r HFP_PARSE_FRAME)
+        (then (assign frames (add32 frames 1)))))
+
+    (return (andb ok_enc (andb (eq32 frames 1)
+          (andb (eq8 (hfp_parser_type (read parser)) PKT_EVT_ACK)
+            (andb (eq8 (hfp_parser_seq (read parser)) 99)
+              (andb (eq32 (hfp_parser_payload_len (read parser)) 2)
+                (andb (eq8 (dbuf_get (read (field parser payload)) 0) PKT_CMD_ANSWER)
+                  (eq8 (dbuf_get (read (field parser payload)) 1) HFP_ACK_OK))))))))))
+
+(fn test_corrupted_crc_and_oversize_recovery (params) (ret Bool)
+  (body
+    (let (1 bad) (dbuf_new U8 64))
+    (defer (dbuf_free bad))
+    (let (1 good) (dbuf_new U8 64))
+    (defer (dbuf_free good))
+    (let (1 payload) (dbuf_new U8 16))
+    (defer (dbuf_free payload))
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+
+    ; Oversized payload rejected by encoder
+    (let (1 big) (dbuf_new U8 520))
+    (defer (dbuf_free big))
+    (for (i 0..513)
+      (dbuf_push big 0x55))
+    (let (w reject_big) (notb (hfp_encode_frame (inout bad) PKT_AUDIO_PCM_TX 0 1 (read big))))
+
+    ; Corrupt one byte of valid frame
+    (dbuf_push payload '5')
+    (let (w ok1) (hfp_encode_frame (inout bad) PKT_CMD_DTMF 0 10 (read payload)))
+    (dbuf_set bad 7 '9')
+    (var saw_bad_crc Bool false)
+    (let (w bn) (dbuf_len bad))
+    (for (i 0..bn)
+      (if (eq32 (hfp_parser_feed (inout parser) (dbuf_get bad i)) HFP_PARSE_BAD_CRC)
+        (then (assign saw_bad_crc true))))
+
+    ; Feed bad header (length = 600 > 512)
+    (let (w r0) (hfp_parser_feed (inout parser) HFP_MAGIC0))
+    (let (w r1) (hfp_parser_feed (inout parser) HFP_MAGIC1))
+    (let (w r2) (hfp_parser_feed (inout parser) 0x10))
+    (let (w r3) (hfp_parser_feed (inout parser) PKT_CMD_STATUS))
+    (let (w r4) (hfp_parser_feed (inout parser) 1))
+    (let (w r5) (hfp_parser_feed (inout parser) 0x58))
+    (let (w r6) (hfp_parser_feed (inout parser) 0x02))
+    (let (w saw_bad_hdr) (andb (eq32 r0 0) (andb (eq32 r1 0) (andb (eq32 r2 0)
+            (andb (eq32 r3 0) (andb (eq32 r4 0) (andb (eq32 r5 0) (eq32 r6 HFP_PARSE_BAD_HDR))))))))
+
+    ; Immediately recover on valid frame
+    (let (w ok2) (hfp_encode_empty (inout good) PKT_EVT_RING 0 11))
+    (var got U32 0)
+    (let (w gn) (dbuf_len good))
+    (for (i 0..gn)
+      (assign got (hfp_parser_feed (inout parser) (dbuf_get good i))))
+
+    (return (andb reject_big (andb ok1 (andb ok2
+            (andb saw_bad_crc (andb saw_bad_hdr
+                (andb (eq32 got HFP_PARSE_FRAME)
+                  (andb (eq32 (get parser bad_crc_count) 1)
+                    (andb (eq32 (get parser bad_hdr_count) 1)
+                      (eq32 (get parser ok_frame_count) 1))))))))))))
+
+(fn test_audio_240b_and_512b_flags (params) (ret Bool)
+  (body
+    (let (1 pcm) (dbuf_new U8 240))
+    (defer (dbuf_free pcm))
+    (let (1 wire) (dbuf_new U8 260))
+    (defer (dbuf_free wire))
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+
+    (for (i 0..240)
+      (dbuf_push pcm (cast U8 (and32 i 0xFF))))
+    (let (w ok1) (hfp_encode_frame (inout wire) PKT_AUDIO_PCM_RX HFP_FLAG_AUDIO_8K 255 (read pcm)))
+    (var res U32 0)
+    (let (w wn) (dbuf_len wire))
+    (for (i 0..wn)
+      (assign res (hfp_parser_feed (inout parser) (dbuf_get wire i))))
+
+    (var all_match Bool (eq32 (hfp_parser_payload_len (read parser)) 240))
+    (for (i 0..240)
+      (if (ne8 (dbuf_get (read (field parser payload)) i) (cast U8 (and32 i 0xFF)))
+        (then (assign all_match false))))
+    (return (andb ok1 (andb (eq32 res HFP_PARSE_FRAME)
+          (andb (eq8 (hfp_parser_flags (read parser)) HFP_FLAG_AUDIO_8K)
+            (andb (eq8 (hfp_parser_seq (read parser)) 255) all_match)))))))
+
+(fn test_status_roundtrip_and_state_machine (params) (ret Bool)
+  (body
+    (let (1 st) (hfp_state_new))
+    (defer (hfp_state_free st))
+    (let (1 decoded) (hfp_state_new))
+    (defer (hfp_state_free decoded))
+    (let (1 wire) (dbuf_new U8 128))
+    (defer (dbuf_free wire))
+    (let (1 parser) (hfp_parser_new))
+    (defer (hfp_parser_free parser))
+
+    ; Connect SLC -> incoming ring -> clip -> active -> mSBC audio
+    (let (w e1) (hfp_state_apply_conn (inout st) 3))
+    (hfp_state_set_bda (inout st) 0xAA 0xBB 0xCC 0x11 0x22 0x33)
+    (let (w e2) (hfp_state_apply_cind_setup (inout st) 1))
+    (hfp_state_set_clip_byte (inout st) '+')
+    (hfp_state_set_clip_byte (inout st) '3')
+    (hfp_state_set_clip_byte (inout st) '4')
+    (let (w e3) (hfp_state_apply_cind_call (inout st) 1))
+    (let (w rate) (hfp_state_apply_audio (inout st) 3))
+    (set! st signal_strength 4)
+    (set! st battery_level 5)
+    (set! st uptime_ms 123456)
+    (set! st rx_audio_frames 777)
+    (set! st tx_audio_frames 888)
+
+    (let (w enc_ok) (hfp_encode_status_frame (inout wire) 5 (read st)))
+    (var pres U32 0)
+    (let (w wn) (dbuf_len wire))
+    (for (i 0..wn)
+      (assign pres (hfp_parser_feed (inout parser) (dbuf_get wire i))))
+    (let (w dec_ok) (hfp_decode_status_payload (read (field parser payload)) (inout decoded)))
+
+    ; Hangup -> CALL_ENDED, then BT disconnect -> BT_DISCONNECTED
+    (let (w e4) (hfp_state_apply_cind_call (inout st) 0))
+    (let (w e5) (hfp_state_apply_conn (inout st) 0))
+
+    (let (w ev_ok) (andb (eq8 e1 PKT_EVT_BT_CONNECTED)
+        (andb (eq8 e2 PKT_EVT_RING)
+          (andb (eq8 e3 PKT_EVT_CALL_ACTIVE)
+            (andb (eq16 rate 16000)
+              (andb (eq8 e4 PKT_EVT_CALL_ENDED)
+                (eq8 e5 PKT_EVT_BT_DISCONNECTED)))))))
+
+    (let (w st_ok) (andb enc_ok (andb (eq32 pres HFP_PARSE_FRAME) (andb dec_ok
+            (andb (eq8 (get decoded bt_state) HFP_BT_SLC_CONNECTED)
+              (andb (eq8 (get decoded call_state) HFP_CALL_ACTIVE)
+                (andb (eq8 (get decoded audio_state) HFP_AUDIO_MSBC_16K)
+                  (andb (eq8 (get decoded bda0) 0xAA)
+                    (andb (eq8 (get decoded bda5) 0x33)
+                      (andb (eq32 (get decoded uptime_ms) 123456)
+                        (andb (eq32 (get decoded rx_audio_frames) 777)
+                          (andb (eq32 (get decoded tx_audio_frames) 888)
+                            (andb (eq32 (dbuf_len (read (field decoded clip))) 3)
+                              (eq8 (dbuf_get (read (field decoded clip)) 0) '+'))))))))))))))
+
+    (return (andb ev_ok st_ok))))
+
+(fn test_dial_and_dtmf_validation (params) (ret Bool)
+  (body
+    (let (1 raw) (dbuf_new U8 32))
+    (defer (dbuf_free raw))
+    (let (1 clean) (dbuf_new U8 32))
+    (defer (dbuf_free clean))
+
+    ; "+34 600-123-456" -> "+34600123456"
+    (dbuf_push raw '+')
+    (dbuf_push raw '3')
+    (dbuf_push raw '4')
+    (dbuf_push raw ' ')
+    (dbuf_push raw '6')
+    (dbuf_push raw '-')
+    (dbuf_push raw '0')
+    (let (w ok1) (hfp_sanitize_dial_number (read raw) (inout clean)))
+    (let (w len_ok) (eq32 (dbuf_len clean) 5))
+
+    ; Invalid char 'X' rejected
+    (dbuf_push raw 'X')
+    (let (w reject_x) (notb (hfp_sanitize_dial_number (read raw) (inout clean))))
+
+    (let (w dtmf_ok) (andb (hfp_validate_dtmf '0')
+        (andb (hfp_validate_dtmf '*')
+          (andb (hfp_validate_dtmf '#')
+            (andb (hfp_validate_dtmf 'A')
+              (notb (hfp_validate_dtmf 'E')))))))
+
+    (return (andb ok1 (andb len_ok (andb reject_x dtmf_ok))))))
+
+(fn test_pcm_resamplers_8k_16k (params) (ret Bool)
+  (body
+    (let (1 in8) (dbuf_new U8 8))
+    (defer (dbuf_free in8))
+    (let (1 out16) (dbuf_new U8 16))
+    (defer (dbuf_free out16))
+    (let (1 out8) (dbuf_new U8 8))
+    (defer (dbuf_free out8))
+
+    ; 4 samples @ 8kHz: [1000, 2000, -2000, 0]
+    (hfp_pcm_push_i16_le (inout in8) 1000)
+    (hfp_pcm_push_i16_le (inout in8) 2000)
+    (hfp_pcm_push_i16_le (inout in8) -2000)
+    (hfp_pcm_push_i16_le (inout in8) 0)
+
+    (let (w last) (hfp_pcm_upsample_8k_to_16k (read in8) 0 (inout out16)))
+    ; Expected 8 samples (16 bytes): [500, 1000, 1500, 2000, 0, -2000, -1000, 0]
+    (let (w s0) (hfp_pcm_read_i16_le (read out16) 0))
+    (let (w s1) (hfp_pcm_read_i16_le (read out16) 2))
+    (let (w s2) (hfp_pcm_read_i16_le (read out16) 4))
+    (let (w s3) (hfp_pcm_read_i16_le (read out16) 6))
+    (let (w s4) (hfp_pcm_read_i16_le (read out16) 8))
+    (let (w s5) (hfp_pcm_read_i16_le (read out16) 10))
+    (let (w up_ok) (andb (eq32 (dbuf_len out16) 16)
+        (andb (eqi32 last 0)
+          (andb (eqi32 s0 500)
+            (andb (eqi32 s1 1000)
+              (andb (eqi32 s2 1500)
+                (andb (eqi32 s3 2000)
+                  (andb (eqi32 s4 0) (eqi32 s5 -2000)))))))))
+
+    (hfp_pcm_downsample_16k_to_8k (read out16) (inout out8))
+    ; Expected 4 samples (8 bytes): avg(500,1000)=750, avg(1500,2000)=1750, avg(0,-2000)=-1000, avg(-1000,0)=-500
+    (let (w d0) (hfp_pcm_read_i16_le (read out8) 0))
+    (let (w d1) (hfp_pcm_read_i16_le (read out8) 2))
+    (let (w d2) (hfp_pcm_read_i16_le (read out8) 4))
+    (let (w d3) (hfp_pcm_read_i16_le (read out8) 6))
+    (let (w dn_ok) (andb (eq32 (dbuf_len out8) 8)
+        (andb (eqi32 d0 750)
+          (andb (eqi32 d1 1750)
+            (andb (eqi32 d2 -1000) (eqi32 d3 -500))))))
+
+    (return (andb up_ok dn_ok))))

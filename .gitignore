@@ -7,6 +7,20 @@ spike/audio/
 spike/voice-samples/
 __pycache__/
 
+# Hardware (minerva-hfp) build artifacts, transcripts & captures
+hardware/minerva-hfp/build/
+hardware/minerva-hfp/firmware/build/
+hardware/minerva-hfp/firmware/sdkconfig
+hardware/minerva-hfp/firmware/sdkconfig.old
+hardware/minerva-hfp/firmware/managed_components/
+hardware/minerva-hfp/call/transcripts/
+hardware/minerva-hfp/.venv/
+*.wav
+*.pcm
+*.bin
+*.elf
+*.pyc
+
 # macOS
 .DS_Store
 spike/audioio/audioio
