@@ -30,27 +30,29 @@ class WakeSettingsButton extends StatelessWidget {
           barrierColor: Colors.black26,
           builder: (_) => WakeSettingsDialog(assistant: assistant),
         );
-    return ListenableBuilder(
-      listenable: assistant,
-      builder: (context, _) {
-        final color = assistant.wakeMode == WakeMode.on ? kAccent : Colors.white54;
-        if (narrow) {
-          return IconButton(
-            tooltip: l.wakeSettingsTitle,
-            onPressed: open,
-            icon: Icon(Icons.record_voice_over_outlined, color: color),
+    return ExcludeFocus(
+      child: ListenableBuilder(
+        listenable: assistant,
+        builder: (context, _) {
+          final color = assistant.wakeMode == WakeMode.on ? kAccent : Colors.white54;
+          if (narrow) {
+            return IconButton(
+              tooltip: l.wakeSettingsTitle,
+              onPressed: open,
+              icon: Icon(Icons.record_voice_over_outlined, color: color),
+            );
+          }
+          return Tooltip(
+            message: l.wakeSettingsTitle,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: color),
+              onPressed: open,
+              icon: const Icon(Icons.record_voice_over_outlined, size: 18),
+              label: Text(assistant.assistantName),
+            ),
           );
-        }
-        return Tooltip(
-          message: l.wakeSettingsTitle,
-          child: TextButton.icon(
-            style: TextButton.styleFrom(foregroundColor: color),
-            onPressed: open,
-            icon: const Icon(Icons.record_voice_over_outlined, size: 18),
-            label: Text(assistant.assistantName),
-          ),
-        );
-      },
+        },
+      ),
     );
   }
 }

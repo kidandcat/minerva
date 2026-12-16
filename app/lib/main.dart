@@ -191,11 +191,13 @@ class _PhoneButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final on = assistant.onPhone;
     final l = AppLocalizations.of(context);
-    return IconButton(
-      tooltip: on ? l.phoneConnected : l.phoneConnect,
-      onPressed: () => showDialog<void>(context: context, builder: (_) => _PairingDialog(assistant: assistant)),
-      icon: Icon(on ? Icons.phone_android : Icons.phonelink_setup_outlined,
-          color: on ? kAccent : Colors.white54),
+    return ExcludeFocus(
+      child: IconButton(
+        tooltip: on ? l.phoneConnected : l.phoneConnect,
+        onPressed: () => showDialog<void>(context: context, builder: (_) => _PairingDialog(assistant: assistant)),
+        icon: Icon(on ? Icons.phone_android : Icons.phonelink_setup_outlined,
+            color: on ? kAccent : Colors.white54),
+      ),
     );
   }
 }
@@ -305,15 +307,17 @@ class _LanguageButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final current = languageSetting.value;
-    return PopupMenuButton<String>(
-      tooltip: l.language,
-      icon: const Icon(Icons.translate, color: Colors.white54),
-      onSelected: (v) => unawaited(assistant.setLanguage(v == _system ? null : v)),
-      itemBuilder: (_) => [
-        CheckedPopupMenuItem(value: _system, checked: current == null, child: Text(l.languageSystem)),
-        for (final c in languageChoices)
-          CheckedPopupMenuItem(value: c, checked: current == c, child: Text(languageNames[c] ?? c)),
-      ],
+    return ExcludeFocus(
+      child: PopupMenuButton<String>(
+        tooltip: l.language,
+        icon: const Icon(Icons.translate, color: Colors.white54),
+        onSelected: (v) => unawaited(assistant.setLanguage(v == _system ? null : v)),
+        itemBuilder: (_) => [
+          CheckedPopupMenuItem(value: _system, checked: current == null, child: Text(l.languageSystem)),
+          for (final c in languageChoices)
+            CheckedPopupMenuItem(value: c, checked: current == c, child: Text(languageNames[c] ?? c)),
+        ],
+      ),
     );
   }
 }
@@ -329,14 +333,16 @@ class VoiceButton extends StatelessWidget {
         listenable: assistant,
         builder: (context, _) {
           final l = AppLocalizations.of(context);
-          return PopupMenuButton<int>(
-            tooltip: l.voice,
-            icon: const Icon(Icons.graphic_eq, color: Colors.white54),
-            onSelected: assistant.setVoice,
-            itemBuilder: (_) => [
-              for (var v = 0; v < voiceCount; v++)
-                CheckedPopupMenuItem(value: v, checked: assistant.voice == v, child: Text(voiceName(l, v))),
-            ],
+          return ExcludeFocus(
+            child: PopupMenuButton<int>(
+              tooltip: l.voice,
+              icon: const Icon(Icons.graphic_eq, color: Colors.white54),
+              onSelected: assistant.setVoice,
+              itemBuilder: (_) => [
+                for (var v = 0; v < voiceCount; v++)
+                  CheckedPopupMenuItem(value: v, checked: assistant.voice == v, child: Text(voiceName(l, v))),
+              ],
+            ),
           );
         },
       );

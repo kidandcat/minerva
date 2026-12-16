@@ -16,17 +16,19 @@ class ModelButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final choice = assistant.brainModel;
     final name = assistant.catalogFor(choice.provider)?.find(choice.model)?.name ?? choice.model;
-    return Tooltip(
-      message: AppLocalizations.of(context).modelTitle,
-      child: TextButton.icon(
-        style: TextButton.styleFrom(foregroundColor: Colors.white54),
-        onPressed: () => showDialog<void>(
-          context: context,
-          barrierColor: Colors.black26,
-          builder: (_) => ModelPicker(assistant: assistant),
+    return ExcludeFocus(
+      child: Tooltip(
+        message: AppLocalizations.of(context).modelTitle,
+        child: TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: Colors.white54),
+          onPressed: () => showDialog<void>(
+            context: context,
+            barrierColor: Colors.black26,
+            builder: (_) => ModelPicker(assistant: assistant),
+          ),
+          icon: const Icon(Icons.memory, size: 18),
+          label: Text(name),
         ),
-        icon: const Icon(Icons.memory, size: 18),
-        label: Text(name),
       ),
     );
   }

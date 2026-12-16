@@ -5,8 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/main_view.dart';
+import 'package:minerva/app/model_picker.dart';
 import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/app/settings.dart';
+import 'package:minerva/app/wake_settings.dart';
 import 'package:minerva/app/workers_panel.dart';
+import 'package:minerva/brain/fallback.dart';
+import 'package:minerva/brain/models.dart';
+import 'package:minerva/main.dart' show VoiceButton;
+import 'package:minerva/voice/wake_word.dart';
 import 'package:minerva/display/display.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/presence/presence.dart';
@@ -133,6 +140,65 @@ Future<void> _settle(WidgetTester tester) async {
 Future<void> _tearDown(WidgetTester tester, _FakeAssistant a) async {
   await tester.pumpWidget(const SizedBox());
   a.dispose();
+}
+
+
+class _FakeSettings extends ChangeNotifier implements AssistantSettings {
+  @override
+  String assistantName = defaultAssistantName;
+  @override
+  List<String> wakeAliases = [...WakeWord.defaultMinervaAliases];
+  @override
+  WakeMode wakeMode = defaultWakeMode;
+  @override
+  List<String> recentHeard = const [];
+  @override
+  Future<void> setWakeIdentity({required String name, required List<String> aliases}) async {}
+  @override
+  void setWakeMode(WakeMode mode) {}
+  @override
+  ModelChoice get brainModel => defaultBrainModel;
+  @override
+  ModelChoice get workerModel => defaultWorkerModel;
+  @override
+  ModelChoice get computerModel => defaultComputerModel;
+  @override
+  ModelChoice get activeBrainModel => defaultBrainModel;
+  @override
+  List<ModelChoice> get brainFallbacks => const [];
+  @override
+  List<ModelChoice> get workerFallbacks => const [];
+  @override
+  List<ModelChoice> get computerFallbacks => const [];
+  @override
+  Set<BrainProvider> get unavailableProviders => const {};
+  @override
+  String? get fastUnavailable => null;
+  @override
+  ModelCatalog? catalogFor(BrainProvider provider) => null;
+  @override
+  ProviderOut? providerOut(BrainProvider provider) => null;
+  @override
+  void setBrainModel(ModelChoice choice) {}
+  @override
+  void setWorkerModel(ModelChoice choice) {}
+  @override
+  void setComputerModel(ModelChoice choice) {}
+  @override
+  void setBrainFallbacks(List<ModelChoice> fallbacks) {}
+  @override
+  void setWorkerFallbacks(List<ModelChoice> fallbacks) {}
+  @override
+  void setComputerFallbacks(List<ModelChoice> fallbacks) {}
+  @override
+  Future<void> setLanguage(String? code) async {}
+  @override
+  int voice = defaultVoice;
+  @override
+  void setVoice(int v) {
+    voice = validVoice(v) ?? voice;
+    notifyListeners();
+  }
 }
 
 final _home = find.byKey(StatusBar.homeKey);
@@ -572,6 +638,115 @@ void main() {
       expect(tester.takeException(), isNull);
       await _tearDown(tester, wide);
     });
+
+    testWidgets(
+      'interacting with voice and wake settings buttons does not retain focus; Space mutes without reopening them',
+      (tester) async {
+        final settings = _FakeSettings();
+        addTearDown(settings.dispose);
+
+        final a = await _pump(
+          tester,
+          micKeys: true,
+          actions: [
+            WakeSettingsButton(assistant: settings),
+            ModelButton(assistant: settings),
+            VoiceButton(assistant: settings),
+          ],
+        );
+
+        bool focusInStatusBar() {
+          final ctx = FocusManager.instance.primaryFocus?.context;
+          if (ctx == null) return false;
+          return ctx.widget is StatusBar || ctx.findAncestorWidgetOfExactType<StatusBar>() != null;
+        }
+
+        // 1. Open and select an item from VoiceButton popup menu.
+        await tester.tap(find.byTooltip('Voz'));
+        await tester.pumpAndSettle();
+        expect(find.text('Femenina 1'), findsOneWidget);
+        final f2 = find.widgetWithText(CheckedPopupMenuItem<int>, 'Femenina 2');
+        await tester.ensureVisible(f2);
+        await tester.tap(f2);
+        await tester.pumpAndSettle();
+        expect(settings.voice, 1);
+        expect(focusInStatusBar(), isFalse, reason: 'VoiceButton must not keep keyboard focus');
+
+        // Pressing Space mutes the mic and must NOT reopen the voice popup menu.
+        await space(tester);
+        await tester.pumpAndSettle();
+        expect(a.micMuted, isTrue);
+        expect(find.text('Femenina 1'), findsNothing);
+
+        // 2. Open WakeSettingsButton dialog, verify typing Space inside its TextField works,
+        // then close it and verify Space toggles mic mute without reopening WakeSettingsDialog.
+        await tester.tap(find.byTooltip('Nombre y palabra de activación'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nombre y palabra de activación'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('wake-name-field')));
+        await tester.pump();
+        await space(tester);
+        expect(a.micMuted, isTrue, reason: 'Space inside dialog EditableText must not toggle mic mute');
+
+        await tester.tap(find.text('Cancelar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Nombre y palabra de activación'), findsNothing);
+        expect(focusInStatusBar(), isFalse, reason: 'WakeSettingsButton must not keep keyboard focus');
+
+        // Tab traversal must skip all status bar action buttons.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(focusInStatusBar(), isFalse);
+
+        // Pressing Space unmutes the mic and must NOT reopen WakeSettingsDialog or VoiceButton.
+        await space(tester);
+        await tester.pumpAndSettle();
+        expect(a.micMuted, isFalse);
+        expect(find.text('Nombre y palabra de activación'), findsNothing);
+        expect(find.text('Femenina 1'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        await _tearDown(tester, a);
+      },
+    );
+
+    testWidgets(
+      'Space consumes the key event before the focus tree so a focused button outside EditableText is never activated',
+      (tester) async {
+        var buttonTaps = 0;
+        final focusNode = FocusNode(debugLabel: 'stray-button');
+        addTearDown(focusNode.dispose);
+
+        final a = await _pump(
+          tester,
+          micKeys: true,
+          board: Align(
+            alignment: Alignment.topLeft,
+            child: ElevatedButton(
+              focusNode: focusNode,
+              autofocus: true,
+              onPressed: () => buttonTaps++,
+              child: const Text('Acción suelta'),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(focusNode.hasPrimaryFocus, isTrue);
+
+        // KeyDown + KeyRepeat + KeyUp for Space must toggle mic once and never activate the button.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+
+        expect(a.micMuted, isTrue);
+        expect(buttonTaps, 0);
+        expect(tester.takeException(), isNull);
+        await _tearDown(tester, a);
+      },
+    );
   });
 
   test('RemoteAssistant.goHome clears show and full-screen html views', () {

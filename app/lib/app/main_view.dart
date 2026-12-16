@@ -298,65 +298,68 @@ class StatusBar extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final l = AppLocalizations.of(context);
     final narrow = MediaQuery.sizeOf(context).width < 600;
-    return Container(
-      height: height,
-      padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 16),
-      child: Row(
-        children: [
-          ?leading,
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 250),
-            child: onHome == null
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: EdgeInsets.only(left: leading == null ? 0 : 8),
-                    child: IconButton(
-                      key: StatusBar.homeKey,
-                      tooltip: l.goHome,
-                      onPressed: onHome,
-                      iconSize: 20,
-                      color: Colors.white38,
-                      hoverColor: const Color(0x1FFFFFFF),
-                      icon: const Icon(Icons.home_outlined),
+    // Status bar controls stay mouse-only: never retain keyboard focus or highlight on Space.
+    return ExcludeFocus(
+      child: Container(
+        height: height,
+        padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 16),
+        child: Row(
+          children: [
+            ?leading,
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              child: onHome == null
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: EdgeInsets.only(left: leading == null ? 0 : 8),
+                      child: IconButton(
+                        key: StatusBar.homeKey,
+                        tooltip: l.goHome,
+                        onPressed: onHome,
+                        iconSize: 20,
+                        color: Colors.white38,
+                        hoverColor: const Color(0x1FFFFFFF),
+                        icon: const Icon(Icons.home_outlined),
+                      ),
                     ),
-                  ),
-          ),
-          const Spacer(),
-          if (!a.ready) ...[
-            Text(a.linkNote.isNotEmpty ? a.linkNote : l.loadingVoice,
-                style: t.bodySmall?.copyWith(color: kAccent, fontStyle: FontStyle.italic)),
-            const SizedBox(width: 16),
-          ],
-          if (jobs && a.ready && a.backgroundJobs > 0) ...[
-            const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2, color: kAccent),
             ),
-            const SizedBox(width: 8),
-            Text(
-              narrow ? '${a.backgroundJobs}' : l.backgroundJobs(a.backgroundJobs),
-              style: t.bodySmall?.copyWith(color: kAccent),
-            ),
-            const SizedBox(width: 16),
+            const Spacer(),
+            if (!a.ready) ...[
+              Text(a.linkNote.isNotEmpty ? a.linkNote : l.loadingVoice,
+                  style: t.bodySmall?.copyWith(color: kAccent, fontStyle: FontStyle.italic)),
+              const SizedBox(width: 16),
+            ],
+            if (jobs && a.ready && a.backgroundJobs > 0) ...[
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: kAccent),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                narrow ? '${a.backgroundJobs}' : l.backgroundJobs(a.backgroundJobs),
+                style: t.bodySmall?.copyWith(color: kAccent),
+              ),
+              const SizedBox(width: 16),
+            ],
+            if (a.muted && !narrow) ...[
+              Text(l.micMuted,
+                  style: t.bodySmall?.copyWith(color: Colors.redAccent.withValues(alpha: 0.8))),
+              const SizedBox(width: 8),
+            ],
+            if (a.ready && a.linkNote.isNotEmpty && !narrow) ...[
+              const SizedBox(width: 16),
+              Text(a.linkNote, style: t.bodySmall?.copyWith(color: kAccent)),
+              const SizedBox(width: 8),
+            ],
+            // Only the mic is muted (Minerva still speaks); output muted says more and wins.
+            if (a.micMuted && !a.muted) ...[
+              _MicMutedNote(narrow: narrow, space: micKeys, onTap: onMicTap),
+              const SizedBox(width: 8),
+            ],
+            ...actions,
           ],
-          if (a.muted && !narrow) ...[
-            Text(l.micMuted,
-                style: t.bodySmall?.copyWith(color: Colors.redAccent.withValues(alpha: 0.8))),
-            const SizedBox(width: 8),
-          ],
-          if (a.ready && a.linkNote.isNotEmpty && !narrow) ...[
-            const SizedBox(width: 16),
-            Text(a.linkNote, style: t.bodySmall?.copyWith(color: kAccent)),
-            const SizedBox(width: 8),
-          ],
-          // Only the mic is muted (Minerva still speaks); output muted says more and wins.
-          if (a.micMuted && !a.muted) ...[
-            _MicMutedNote(narrow: narrow, space: micKeys, onTap: onMicTap),
-            const SizedBox(width: 8),
-          ],
-          ...actions,
-        ],
+      ),
       ),
     );
   }
@@ -402,10 +405,6 @@ class _MicMutedNote extends StatelessWidget {
   }
 }
 
-/// The space bar and ⌘⇧M mute or unmute the microphone, listened to without claiming widget
-/// focus (so [PinPad] and text fields keep theirs). The space bar is left alone while the user
-/// types in a text field (a form's, the PIN's); a web page in a view gets its keys natively, so
-/// they never reach here. ⌘⇧M works also while typing.
 /// A round click area over the orb (the circle that fills its box; its corners let clicks
 /// through), with the click cursor.
 class _OrbTap extends StatelessWidget {
@@ -426,6 +425,11 @@ class _OrbTap extends StatelessWidget {
       );
 }
 
+/// The space bar and ⌘⇧M mute or unmute the microphone, intercepted before the focus tree so
+/// Space never activates a focused button (consuming the event with [KeyEventResult.handled])
+/// while still leaving Space alone whenever an [EditableText] has focus (a form's field, PIN,
+/// settings dialog). A web page in a view gets its keys natively, so they never reach here.
+/// ⌘⇧M works also while typing.
 class _MicMuteKeys extends StatefulWidget {
   const _MicMuteKeys({required this.enabled, required this.onToggle, required this.child});
 
@@ -438,20 +442,73 @@ class _MicMuteKeys extends StatefulWidget {
 }
 
 class _MicMuteKeysState extends State<_MicMuteKeys> {
+  bool _consumedSpace = false;
+  bool _consumedCombo = false;
+  KeyEvent? _lastHandled;
+
   @override
   void initState() {
     super.initState();
-    HardwareKeyboard.instance.addHandler(_onKey);
+    FocusManager.instance.addEarlyKeyEventHandler(_onFocusKey);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
   }
 
-  bool _onKey(KeyEvent e) {
-    if (!widget.enabled || e is! KeyDownEvent) return false;
+  @override
+  void didUpdateWidget(_MicMuteKeys oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _consumedSpace = false;
+      _consumedCombo = false;
+      _lastHandled = null;
+    }
+  }
+
+  KeyEventResult _onFocusKey(KeyEvent e) {
+    if (identical(e, _lastHandled)) return KeyEventResult.handled;
+    return _handleKey(e) ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  bool _onHardwareKey(KeyEvent e) {
+    // FocusManager invokes [_onFocusKey] ahead of every focused widget whenever a primaryFocus
+    // exists; fall back here only when no focus node is active (FocusManager skips early
+    // handlers when primaryFocus is null).
+    if (FocusManager.instance.primaryFocus != null) return false;
+    return _handleKey(e);
+  }
+
+  bool _handleKey(KeyEvent e) {
+    if (!widget.enabled) return false;
+    if (e is KeyUpEvent) {
+      if (e.logicalKey == LogicalKeyboardKey.space && _consumedSpace) {
+        _consumedSpace = false;
+        _lastHandled = e;
+        return true;
+      }
+      if (e.logicalKey == LogicalKeyboardKey.keyM && _consumedCombo) {
+        _consumedCombo = false;
+        _lastHandled = e;
+        return true;
+      }
+      return false;
+    }
+    if (e is KeyRepeatEvent) {
+      if ((e.logicalKey == LogicalKeyboardKey.space && _consumedSpace) ||
+          (e.logicalKey == LogicalKeyboardKey.keyM && _consumedCombo)) {
+        _lastHandled = e;
+        return true;
+      }
+      return false;
+    }
+    if (e is! KeyDownEvent) return false;
     final kb = HardwareKeyboard.instance;
     final space = e.logicalKey == LogicalKeyboardKey.space &&
         !kb.isMetaPressed && !kb.isShiftPressed && !kb.isControlPressed && !kb.isAltPressed && !_typing();
     final combo = e.logicalKey == LogicalKeyboardKey.keyM &&
         kb.isMetaPressed && kb.isShiftPressed && !kb.isControlPressed && !kb.isAltPressed;
     if (!space && !combo) return false;
+    if (space) _consumedSpace = true;
+    if (combo) _consumedCombo = true;
+    _lastHandled = e;
     widget.onToggle();
     return true;
   }
@@ -464,7 +521,8 @@ class _MicMuteKeysState extends State<_MicMuteKeys> {
 
   @override
   void dispose() {
-    HardwareKeyboard.instance.removeHandler(_onKey);
+    FocusManager.instance.removeEarlyKeyEventHandler(_onFocusKey);
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     super.dispose();
   }
 
