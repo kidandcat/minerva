@@ -5,6 +5,64 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-16
+
+### Added
+
+- **Direct Gemini API `computer_use` session, action batching, and `auto_tree`**: added
+  `GeminiComputerSession` to talk directly to `generativelanguage.googleapis.com` using
+  `gemini.api_key` from the vault (eliminating CLI spawn and MCP HTTP overhead, sending inline JPEG
+  screenshots with pruned image history, using a hybrid fast-first flow from `gemini-3.5-flash-lite`
+  to `gemini-4-hydrogen` on errors/`zoom`/retries, filtering Mac vs. phone screen tools dynamically,
+  and falling back transparently to Antigravity CLI). Added `batch` (Mac) and `phone_batch`
+  (Android) for multi-step turns (up to 12 actions) and `tree: true` on action tools to return
+  refreshed accessibility trees inline, plus faster chunked background typing in
+  `ComputerControl.swift`.
+- **Generic and per-project to-do lists with warning-amber badges (Mac and phone)**: added the
+  SQLite `todos` table (DB v13), reactive `Todos` service, and the `todo` brain tool (`add`, `done`,
+  `delete`, `list`). Project cards display a high-contrast Minerva warning-amber numeric pill when
+  open to-dos exist and show interactive checkboxes when expanded; generic open to-dos appear in a
+  compact `GenericTodosCard` (hidden when empty), with live bidirectional sync and optimistic
+  check-off from the Android remote (`todo_done`).
+- **Barge-in awareness of said vs. unsaid TTS text**: `SpeechTracker` tracks scheduled audio
+  playback windows across queued sentences, pauses, and held turns so when the user interrupts
+  Minerva, the next user turn receives a compact one-shot note of what was already heard versus cut
+  off (`[interrupted before speaking; unsaid: …]` / `[interrupted while speaking after "…";
+  unsaid: …]`).
+- **Auto blue (wake-word) mode when multiple Minervas are unmuted on mobile**: whenever more than
+  one connected Minerva is unmuted in `AudioFloor`, every listening Minerva automatically switches
+  to blue wake-word mode (`multi_wake {on: true}`)—requiring its name at the start of an utterance
+  without modifying the user's saved `wakeMode`—and clears automatically when down to one unmuted
+  host or on phone disconnect; solo-mic switching mutes peers first to prevent transient spikes.
+- **Richer project cards with separated `stats` and `status`, per-project icons, and single-card
+  accordion expansion (Mac and phone)**: DB v11/v12 add per-project icons (`project_status` curated
+  catalog) and a separate `stats` field independent of worker `status`. Project cards render Unicode
+  emoji, `:icon:` shortcodes, and inline `[color]` markup, permanently keep 2 collapsed lines
+  (`stats` when set, else `status`) across densities, and smoothly expand one card at a time on
+  hover/tap to show full `status` and open to-dos.
+
+### Changed
+
+- **Voice pre-check before starting TTS and randomized `3–6 s` retry backoff (Mac and phone)**:
+  `SpeechHold` and `Assistant` check live incoming voice energy (via `NoiseFloorGate`) and Silero
+  VAD right before starting or resuming playback in all modes so Minerva waits instead of starting
+  to talk for an instant over someone already speaking. Replaced fixed `4.5 s` retry waits with
+  randomized `3–6 s` CSMA/CD backoff across `SpeechHold`, `Assistant`, and `AudioFloor` so multiple
+  Minervas in the same room do not retry in lockstep.
+- **Stopped speaking automatic activity status fillers via TTS**: removed automatic spoken status
+  announcements (`"Pensando…"`, `"Mirando la pantalla…"`, `"Usando el ordenador…"`, `"Buscando en la
+  web…"`, etc.) while keeping real replies, orb presence states, and silent visual activity intact.
+- **Idle project sorting by latest worker activity (Mac and phone)**: idle project cards now sort by
+  their latest worker timestamp (falling back to `project_status.updated` only when no worker has
+  run, then by name) so daily metric refreshes do not push inactive projects to the top.
+
+### Fixed
+
+- **Status bar focus retention and Space bar mic-mute priority (macOS)**: wrapped `StatusBar` and
+  its desktop action buttons in `ExcludeFocus` so buttons never retain keyboard focus rings after
+  clicks or Tab traversal, and registered early key-event handling so Space (outside editable text)
+  and `⌘⇧M` always toggle mic mute ahead of the focus tree.
+
 ## [1.4.1] - 2026-12-10
 
 ### Added
@@ -235,7 +293,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/kidandcat/minerva/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/kidandcat/minerva/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kidandcat/minerva/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/kidandcat/minerva/compare/v1.3.0...v1.3.1
