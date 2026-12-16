@@ -199,6 +199,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get activityUsingComputer => 'Usando el ordenador…';
 
   @override
+  String get activityCalling => 'Haciendo una llamada…';
+
+  @override
   String get brainError =>
       'Ha habido un error con el cerebro. Vuelve a intentarlo.';
 

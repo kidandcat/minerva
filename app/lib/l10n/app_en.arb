@@ -256,6 +256,10 @@
   "@activityUsingComputer": {
     "description": "What the assistant is doing (spoken aloud)."
   },
+  "activityCalling": "Placing a phone call…",
+  "@activityCalling": {
+    "description": "What the assistant is doing while placing a phone call."
+  },
   "brainError": "Something went wrong with the brain. Please try again.",
   "@brainError": {
     "description": "Spoken when the brain's turn fails."

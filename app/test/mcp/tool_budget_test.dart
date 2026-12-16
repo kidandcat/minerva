@@ -61,7 +61,7 @@ void main() {
       VaultTools(vault, worker: true),
       McpTools(mcp, readOnly: true),
     ];
-    final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {});
+    final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {}, phoneCallAvailable: () => true);
     brain = Assistant.brainTools([
       CommandTools(vault: vault),
       VaultTools(vault),
@@ -172,6 +172,7 @@ void main() {
         'computer-use worker ${computer.length} tools ${computer.fold(0, (a, t) => a + _size(t))}');
     expect(server.listed.map((t) => t.name), containsAll(['load_tools', 'use_tool', 'show', 'run_command']));
     expect(server.listed.map((t) => t.name), isNot(contains('routine')));
+    expect(server.listed.map((t) => t.name), isNot(contains('phone_call')));
     expect(tools + catalog, lessThanOrEqualTo(upfrontCap));
   });
 
@@ -190,6 +191,6 @@ void main() {
   test('the brain has every tool once', () {
     final names = [for (final t in brain) t.name];
     expect(names.toSet(), hasLength(names.length));
-    expect(names, containsAll(['show', 'html', 'start_worker', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
+    expect(names, containsAll(['show', 'html', 'start_worker', 'phone_call', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
   });
 }

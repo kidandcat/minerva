@@ -45,6 +45,8 @@ abstract final class ToolCatalog {
     (['forget_memory'], 'delete a saved memory'),
     (['save_skill', 'delete_skill'], 'create, replace or delete a saved skill'),
     (['list_workers', 'worker_status', 'stop_worker'], 'the running and recent workers, one\'s status and report, stop one'),
+    // Only exposed in [promptSection] / [deferredOf] when the HFP bridge hardware is detected.
+    (['phone_call'], 'make a real two-way voice phone call via the HFP bridge (runs as a background worker; stop_worker hangs up)'),
     (['project_status'], 'set or clear the one-line status shown on a project card'),
     (['todo'], 'on-screen to-do list (generic or per project): add, done, delete, list'),
     (['routine'], 'reminders and routines: create, update, delete, log a run'),

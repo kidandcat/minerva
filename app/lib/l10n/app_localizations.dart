@@ -422,6 +422,12 @@ abstract class AppLocalizations {
   /// **'Using the computer…'**
   String get activityUsingComputer;
 
+  /// What the assistant is doing while placing a phone call.
+  ///
+  /// In en, this message translates to:
+  /// **'Placing a phone call…'**
+  String get activityCalling;
+
   /// Spoken when the brain's turn fails.
   ///
   /// In en, this message translates to:

@@ -133,6 +133,7 @@ class SentProjects extends ChangeNotifier {
         // Only its first line is shown (the outcome, see WorkerInfo.latest).
         if (w.result?.trim().split('\n').first case final first? when first.isNotEmpty) 'result': _cut(first, 300),
         if (w.computer) 'computer': true,
+        if (w.phoneCall) 'phone_call': true,
       };
 
   static WorkerInfo? workerFromJson(Object? j) {
@@ -149,6 +150,7 @@ class SentProjects extends ChangeNotifier {
         progress: j['progress'] as String?,
         result: j['result'] as String?,
         computer: j['computer'] == true,
+        phoneCall: j['phone_call'] == true,
       );
     }
     return null;

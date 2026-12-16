@@ -198,6 +198,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityUsingComputer => 'Using the computer…';
 
   @override
+  String get activityCalling => 'Placing a phone call…';
+
+  @override
   String get brainError =>
       'Something went wrong with the brain. Please try again.';
 

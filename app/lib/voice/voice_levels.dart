@@ -30,7 +30,8 @@ class VoiceLevels {
   };
 
   /// Tools that never go below level 3.
-  static bool ownerOnly(String tool) => tool == 'voice' || tool.startsWith('voice_') || tool == 'computer_use';
+  static bool ownerOnly(String tool) =>
+      tool == 'voice' || tool.startsWith('voice_') || tool == 'computer_use' || tool == 'phone_call';
 
   /// Tools that became actions of one tool (2026-11-30), as lists saved before name them. A
   /// routine's own level keeps a level 2 speaker off the owner's routines (see Routines).

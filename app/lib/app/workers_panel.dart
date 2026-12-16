@@ -322,6 +322,9 @@ class AdHocWorkerCard extends StatelessWidget {
         if (w.computer) ...[
           Icon(Icons.desktop_mac_outlined, size: _detailIcon, color: color),
           const SizedBox(width: 5),
+        ] else if (w.phoneCall) ...[
+          Icon(Icons.phone_in_talk_outlined, size: _detailIcon, color: color),
+          const SizedBox(width: 5),
         ],
         Expanded(child: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle)),
         const SizedBox(width: 8),

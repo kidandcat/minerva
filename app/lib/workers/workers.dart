@@ -22,6 +22,7 @@ import '../store/store.dart';
 import '../tools/command_tools.dart';
 import '../tools/tool_provider.dart';
 import '../voice/wake_word.dart';
+import 'phone_call_worker.dart';
 
 /// Background workers: each one is its own headless agent session (Claude Code, Antigravity or
 /// Codex) doing a long task (research, coding, many steps) while the voice assistant keeps
@@ -53,6 +54,10 @@ class Workers extends ToolProvider with ChangeNotifier {
     this.beforeComputerTool,
     this.geminiApiKey,
     String Function()? assistantName,
+    String Function()? defaultLanguage,
+    String? phoneCallExecutable,
+    bool Function()? phoneCallAvailable,
+    this.phoneCallStopGrace = PhoneCallWorker.defaultStopGrace,
     this.computerWaitTimeout = const Duration(minutes: 5),
     this.askTimeout = const Duration(minutes: 14),
   })  : limits = limits ?? ProviderLimits(),
@@ -60,7 +65,13 @@ class Workers extends ToolProvider with ChangeNotifier {
         resolve = resolve ?? ((c) => c.resolve(null)),
         catalog = catalog ?? ((_) => null),
         describe = describe ?? ((c) => '${c.provider.label} · ${c.model}'),
-        assistantName = assistantName ?? (() => WakeWord.defaultName) {
+        assistantName = assistantName ?? (() => WakeWord.defaultName),
+        defaultLanguage = defaultLanguage ?? (() => 'es'),
+        phoneCallExecutable = phoneCallExecutable ?? PhoneCallWorker.defaultExecutable(),
+        phoneCallAvailable = phoneCallAvailable ??
+            (() => PhoneCallWorker.isAvailable(
+                  executable: phoneCallExecutable ?? PhoneCallWorker.defaultExecutable(),
+                )) {
     // Workers that were running when the app closed are gone; message_worker resumes them.
     store.db.execute("UPDATE workers SET status = 'interrupted' WHERE status = 'running'");
   }
@@ -89,6 +100,23 @@ class Workers extends ToolProvider with ChangeNotifier {
 
   /// Current assistant name (default "Minerva").
   final String Function() assistantName;
+
+  /// Default speech language code (e.g. "es", "en") used by `phone_call` when `lang` is omitted.
+  final String Function() defaultLanguage;
+
+  /// Path to the `minerva-call` CLI executable used by native `phone_call` workers.
+  final String phoneCallExecutable;
+
+  /// Whether the HFP phone-call bridge (`minerva-call` + ESP32 serial port) is available.
+  /// When false, `phone_call` is omitted from [tools] (and therefore from ToolCatalog / More tools).
+  final bool Function() phoneCallAvailable;
+
+  /// Grace period after SIGTERM before escalating to SIGKILL when stopping a `phone_call` worker.
+  final Duration phoneCallStopGrace;
+
+  /// Injectable process starter for `phone_call` workers in tests.
+  @visibleForTesting
+  PhoneCallProcessStarter? startPhoneCallProcess;
 
   /// How long a plain worker waits in the queue for the screen before timing out.
   final Duration computerWaitTimeout;
@@ -145,14 +173,15 @@ class Workers extends ToolProvider with ChangeNotifier {
   final ModelCatalog? Function(BrainProvider provider) catalog;
 
   final _running = <int, _Worker>{};
+  final _phoneCalls = <int, ActivePhoneCall>{};
   _ScreenSlot? _screenSlot;
   final _screenQueue = <_ScreenWaiter>[];
   bool _disposed = false;
 
-  int get runningCount => _running.length;
+  int get runningCount => _running.length + _phoneCalls.length;
 
   /// Ids of the running workers, oldest first.
-  Iterable<int> get runningIds => _running.keys;
+  Iterable<int> get runningIds => [..._running.keys, ..._phoneCalls.keys];
 
   /// The host tools a computer-use worker keeps: commands and files (open -a, osascript, saving
   /// what it found), vault_list for {{vault:name.field}} placeholders and vault_save (e.g. a key it
@@ -452,8 +481,37 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         'with its thinking level (gemini-4-neon-xhigh, gemini-3.8-flash-high) or "gemini neon".',
   };
 
-  @override
-  final List<McpTool> tools = const [
+  static const McpTool phoneCallTool = McpTool(
+    'phone_call',
+    'Place a real two-way voice phone call via the Bluetooth HFP bridge (runs as a background '
+        'worker on Gemini Live without blocking the main conversation). Give a clear goal and '
+        'short title. Returns its worker id; its summary and transcript arrive as a "[worker" '
+        'message. Use stop_worker to hang up cleanly.',
+    {
+      'type': 'object',
+      'properties': {
+        'to': {'type': 'string', 'description': 'Phone number to dial (e.g. +34600112233).'},
+        'goal': {'type': 'string', 'description': 'Clear instructions and goal for the voice agent on the call.'},
+        'title': {'type': 'string', 'description': 'Short title in the user\'s language for the worker card.'},
+        'lang': {'type': 'string', 'description': 'Optional call language code (defaults to Minerva\'s language).'},
+        'model': {
+          'type': 'string',
+          'description': 'Optional Gemini Live model (default: ${PhoneCallWorker.defaultModel}).',
+        },
+        'voice': {
+          'type': 'string',
+          'description': 'Optional Gemini Live voice (default: ${PhoneCallWorker.defaultVoice}).',
+        },
+        'max_seconds': {
+          'type': 'integer',
+          'description': 'Optional max call duration in seconds (default: ${PhoneCallWorker.defaultMaxSeconds}).',
+        },
+      },
+      'required': ['to', 'goal', 'title'],
+    },
+  );
+
+  static const List<McpTool> _baseTools = [
     McpTool(
       'start_worker',
       'Start a background worker for long work (research, coding, many steps, over a minute or '
@@ -526,7 +584,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     ),
     McpTool(
       'stop_worker',
-      'Stop a running worker.',
+      'Stop a running worker (for phone_call, hangs up cleanly).',
       {
         'type': 'object',
         'properties': {
@@ -565,8 +623,18 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     ),
   ];
 
+  static final List<McpTool> _allTools = List.unmodifiable([
+    ..._baseTools.sublist(0, _baseTools.length - 1),
+    phoneCallTool,
+    _baseTools.last,
+  ]);
+
+  @override
+  List<McpTool> get tools => phoneCallAvailable() ? _allTools : _baseTools;
+
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {
+    if (name == 'phone_call') return _startPhoneCall(args);
     final id = (args['id'] as num?)?.toInt();
     final allowComputer = args[allowComputerKey] is bool ? args[allowComputerKey] as bool : true;
     final webhook = args[webhookKey] == true;
@@ -758,17 +826,179 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       _running[id]?.computer ??
       store.db.select('SELECT kind FROM workers WHERE id = ?', [id]).firstOrNull?['kind'] == _computerKind;
 
-  /// The workers table's kind of a computer-use worker, and of a plain worker restricted from
-  /// `computer_use` (null: a plain worker with `computer_use`).
+  /// Whether worker [id] is a native `phone_call` worker (running or not).
+  bool isPhoneCall(int id) =>
+      _phoneCalls.containsKey(id) ||
+      store.db.select('SELECT kind FROM workers WHERE id = ?', [id]).firstOrNull?['kind'] == _phoneCallKind;
+
+  /// The workers table's kind of a computer-use worker, phone-call worker, and of a plain worker
+  /// restricted from `computer_use` (null: a plain worker with `computer_use`).
   static const _computerKind = 'computer';
+  static const _phoneCallKind = 'phone_call';
   static const _noComputerKind = 'no_computer';
   static const _webhookKind = 'webhook';
 
   static String _kindTag(Object? kind) => switch (kind) {
         _computerKind => ' (computer use)',
+        _phoneCallKind => ' (phone call)',
         _webhookKind => ' (webhook)',
         _ => '',
       };
+
+  /// Starts a native `phone_call` worker backed by `~/.local/bin/minerva-call`.
+  Future<ToolResult> _startPhoneCall(Map<String, dynamic> args) async {
+    if (!phoneCallAvailable()) {
+      return const ToolResult.error(
+        'error: phone_call is unavailable (minerva-call or ESP32 HFP bridge not detected)',
+      );
+    }
+    final rawTo = (args['to'] as String? ?? '').trim();
+    final goal = (args['goal'] as String? ?? '').trim();
+    final title = (args['title'] as String? ?? '').trim();
+    if (rawTo.isEmpty || goal.isEmpty || title.isEmpty) {
+      return const ToolResult.error('error: to, goal and title are required');
+    }
+    final to = PhoneCallWorker.sanitizeNumber(rawTo);
+    if (to == null) {
+      return ToolResult.error('error: invalid phone number "$rawTo"');
+    }
+    if (_phoneCalls.isNotEmpty) {
+      final active = _phoneCalls.values.first;
+      return ToolResult.error(
+        'error: phone call worker ${active.id} «${active.title}» is already in progress. '
+        'Use stop_worker ${active.id} to hang up first',
+      );
+    }
+    final apiKey = geminiApiKey?.call()?.trim();
+    if (apiKey == null || apiKey.isEmpty) {
+      return const ToolResult.error(
+        'error: gemini.api_key is missing in the vault; save it before making a phone call',
+      );
+    }
+
+    final rawLang = (args['lang'] as String? ?? '').trim();
+    final fallbackLang = defaultLanguage().trim();
+    final lang = rawLang.isNotEmpty ? rawLang : (fallbackLang.isNotEmpty ? fallbackLang : 'es');
+    final rawModel = (args['model'] as String? ?? '').trim();
+    final model = rawModel.isNotEmpty ? rawModel : PhoneCallWorker.defaultModel;
+    final rawVoice = (args['voice'] as String? ?? '').trim();
+    final voice = rawVoice.isNotEmpty ? rawVoice : PhoneCallWorker.defaultVoice;
+    final rawMax = args['max_seconds'];
+    if (rawMax != null && rawMax is! num) {
+      return const ToolResult.error('error: max_seconds must be an integer');
+    }
+    final maxSeconds = (rawMax is num ? rawMax.toInt() : PhoneCallWorker.defaultMaxSeconds)
+        .clamp(PhoneCallWorker.minMaxSeconds, PhoneCallWorker.maxMaxSeconds);
+
+    final starter = startPhoneCallProcess ??
+        (String exe, List<String> cliArgs, {Map<String, String>? environment}) =>
+            Process.start(exe, cliArgs, environment: environment);
+    if (startPhoneCallProcess == null && !File(phoneCallExecutable).existsSync()) {
+      return ToolResult.error('error: minerva-call executable not found at $phoneCallExecutable');
+    }
+
+    final cliArgs = PhoneCallWorker.buildArguments(
+      to: to,
+      goal: goal,
+      lang: lang,
+      model: model,
+      voice: voice,
+      maxSeconds: maxSeconds,
+    );
+    final env = <String, String>{
+      ...Platform.environment,
+      'GEMINI_API_KEY': apiKey,
+      'PYTHONUNBUFFERED': '1',
+    };
+
+    final Process proc;
+    try {
+      proc = await starter(phoneCallExecutable, cliArgs, environment: env);
+    } catch (e) {
+      return ToolResult.error('error: failed to start phone_call process: $e');
+    }
+
+    final initialProgress = PhoneCallProgress.initial(lang);
+    final modelLabel = 'Gemini Live · $model';
+    store.db.execute(
+      'INSERT INTO workers (title, task, status, session_id, started, model, progress, kind) '
+      "VALUES (?, ?, 'running', 'phone_call', ?, ?, ?, ?)",
+      [title, 'Call $to: $goal', Store.now(), modelLabel, initialProgress, _phoneCallKind],
+    );
+    final id = store.db.lastInsertRowId;
+
+    final call = ActivePhoneCall(
+      id: id,
+      title: title,
+      to: to,
+      lang: lang,
+      model: modelLabel,
+      process: proc,
+    )..lastProgress = initialProgress;
+    _phoneCalls[id] = call;
+    notifyListeners();
+    _attachPhoneCall(call);
+
+    return ToolResult('started phone call worker $id to $to on $modelLabel ($voice)');
+  }
+
+  void _attachPhoneCall(ActivePhoneCall call) {
+    final stdoutDone = Completer<void>();
+    final stderrDone = Completer<void>();
+
+    call.stdoutSub = call.process.stdout.transform(utf8.decoder).listen(
+      call.stdout.write,
+      onError: (_) {},
+      onDone: () {
+        if (!stdoutDone.isCompleted) stdoutDone.complete();
+      },
+    );
+
+    call.stderrSub = call.process.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(
+      (line) {
+        call.stderr.writeln(line);
+        if (_disposed || call.disposed || _phoneCalls[call.id] != call) return;
+        final next = PhoneCallProgress.fromLogLine(line, lang: call.lang);
+        if (next != null && next != call.lastProgress) {
+          call.lastProgress = next;
+          store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [next, call.id]);
+          notifyListeners();
+        }
+      },
+      onError: (_) {},
+      onDone: () {
+        if (!stderrDone.isCompleted) stderrDone.complete();
+      },
+    );
+
+    unawaited(call.process.exitCode.then((code) async {
+      await Future.wait([
+        stdoutDone.future.timeout(const Duration(seconds: 2), onTimeout: () {}),
+        stderrDone.future.timeout(const Duration(seconds: 2), onTimeout: () {}),
+      ]);
+      await call.cleanup();
+      if (_disposed || call.disposed) return;
+      if (_phoneCalls.remove(call.id) == null) return;
+
+      final built = PhoneCallReport.build(
+        to: call.to,
+        lang: call.lang,
+        exitCode: code,
+        stdout: call.stdout.toString(),
+        stderr: call.stderr.toString(),
+        stopped: call.stopping,
+      );
+      final scrubbed = scrub?.call(ToolResult(built.text)).text ?? built.text;
+      final status = call.stopping ? 'stopped' : (built.done ? 'done' : 'failed');
+      store.db.execute(
+        'UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
+        [status, Store.now(), scrubbed, call.id],
+      );
+      notifyListeners();
+      if (status == 'stopped') return;
+      notify(report(call.id, call.title, done: status == 'done', result: scrubbed));
+    }));
+  }
 
   /// The error for a second computer-use worker while one runs (both would fight for the screen),
   /// else null. [except]: the one being resumed.
@@ -1468,6 +1698,17 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       _finished(w, TurnDone(interrupted: true));
       return true;
     }
+    final call = _phoneCalls[id];
+    if (call != null) {
+      final hanging = PhoneCallProgress.hangingUp(call.lang);
+      if (call.lastProgress != hanging) {
+        call.lastProgress = hanging;
+        store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [hanging, id]);
+        notifyListeners();
+      }
+      call.requestStop(grace: phoneCallStopGrace);
+      return true;
+    }
     final slot = _screenSlot;
     if (slot != null && slot.workerId == id) {
       slot.cancelled = true;
@@ -1490,6 +1731,11 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     bool webhook = false,
   }) async {
     if (text.isEmpty) return const ToolResult.error('error: empty text');
+    if (_phoneCalls.containsKey(id)) {
+      return ToolResult.error(
+        'error: phone call worker $id is in progress and does not accept messages; use stop_worker $id to hang up',
+      );
+    }
     final running = _running[id];
     if (running != null && asked != null) {
       return ToolResult.error('error: worker $id is running; its model can change once it finished '
@@ -1517,6 +1763,9 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         .select('SELECT title, task, result, session_id, cwd, choice, kind FROM workers WHERE id = ?', [id]);
     if (rows.isEmpty) return ToolResult.error('error: no worker $id');
     final r = rows.first;
+    if (r['kind'] == _phoneCallKind) {
+      return ToolResult.error('error: phone call worker $id cannot be resumed; start a new call with phone_call');
+    }
     final computer = r['kind'] == _computerKind;
     final isWebhook = r['kind'] == _webhookKind || webhook;
     final allowComputer = !computer && !isWebhook && r['kind'] != _noComputerKind && allowComputerUse;
@@ -1648,6 +1897,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         progress: r['progress'] as String?,
         result: r['result'] as String?,
         computer: r['kind'] == _computerKind,
+        phoneCall: r['kind'] == _phoneCallKind,
         question: _running[r['id']]?.question?.text,
       );
 
@@ -1834,6 +2084,13 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       w.onComplete?.call('stopped', '');
       unawaited(w.dispose());
     }
+    final calls = _phoneCalls.values.toList();
+    _phoneCalls.clear();
+    for (final call in calls) {
+      call.disposed = true;
+      call.requestStop(grace: phoneCallStopGrace);
+      unawaited(call.cleanup());
+    }
     super.dispose();
   }
 }
@@ -1851,6 +2108,7 @@ class WorkerInfo {
     this.progress,
     this.result,
     this.computer = false,
+    this.phoneCall = false,
     this.question,
   });
 
@@ -1874,6 +2132,9 @@ class WorkerInfo {
 
   /// Whether it is a computer-use worker.
   final bool computer;
+
+  /// Whether it is a native `phone_call` worker.
+  final bool phoneCall;
 
   /// What it asked the user (ask_user) and still waits for the answer to (null: nothing).
   final String? question;

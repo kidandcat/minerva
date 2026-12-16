@@ -53,6 +53,7 @@ import '../tools/tool_provider.dart';
 import '../usage/usage.dart';
 import '../vault/vault.dart';
 import '../vault/vault_tools.dart';
+import '../workers/phone_call_worker.dart';
 import '../workers/workers.dart';
 import '../voice/audio_file.dart';
 import '../voice/listener.dart';
@@ -729,6 +730,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           fill: vault.substitute, oauth: McpOAuth(VaultOAuthStore(vault)), onSignIn: notify);
       await externalMcp.load();
       projects = Projects('${store.dir}/projects');
+      final phoneCallAvailable = PhoneCallWorker.isAvailable();
       workers = Workers(
         store: store,
         hostTools: [
@@ -759,6 +761,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         },
         geminiApiKey: () => vault.value(GeminiComputerSession.vaultName, GeminiComputerSession.vaultField),
         assistantName: () => assistantName,
+        defaultLanguage: () => speechLanguage,
+        phoneCallAvailable: () => phoneCallAvailable,
       )
         ..addListener(notifyListeners)
         ..addListener(() => presence.workers = workers.runningIds)
@@ -2784,6 +2788,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'search_history' => l.activitySearchingHistory,
         'read_skill' || 'save_skill' || 'delete_skill' => l.activityReadingSkill,
         'computer_use' => l.activityUsingComputer,
+        'phone_call' => l.activityCalling,
         'start_worker' || 'message_worker' => l.activityStartingWorker,
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
         'routine' || 'list_routines' => l.activityScheduling,
