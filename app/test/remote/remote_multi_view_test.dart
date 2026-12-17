@@ -121,13 +121,18 @@ void main() {
     expect(find.byKey(RemoteMultiView.tileKey('casa')), findsOneWidget);
     expect(find.byKey(RemoteMultiView.tileKey('oficina')), findsOneWidget);
 
-    // Tapping Mac Casa's orb mutes ONLY Mac Casa, leaving Mac Oficina listening.
-    await tester.tap(find.byKey(RemoteMultiView.orbKey('casa')));
+    // Under exclusive mic ownership, Mac Casa connected first (unmuted) and Mac Oficina started muted.
+    expect(s1.assistant.micMuted, isFalse);
+    expect(s2.assistant.micMuted, isTrue);
+
+    // Tapping Mac Oficina's orb unmutes Mac Oficina (yellow mode) and auto-mutes Mac Casa.
+    await tester.tap(find.byKey(RemoteMultiView.orbKey('oficina')));
     await tester.pump();
     expect(s1.assistant.micMuted, isTrue);
     expect(s2.assistant.micMuted, isFalse);
+    expect(s2.assistant.wakeActive, isFalse);
 
-    // Solo mic on Mac Casa unmutes Mac Casa and mutes Mac Oficina.
+    // Solo mic on Mac Casa switches exclusive mic back to Mac Casa and mutes Mac Oficina.
     await tester.tap(find.byKey(RemoteMultiView.soloButtonKey('casa')));
     await tester.pump();
     expect(s1.assistant.micMuted, isFalse);

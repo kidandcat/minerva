@@ -69,10 +69,6 @@ class PhoneHost extends ChangeNotifier {
   /// the desktop's space bar.
   void Function(bool on)? onMicMute;
 
-  /// The phone entered or exited automatic multi-Minerva wake-word (blue) mode because more than
-  /// one Minerva has its microphone active simultaneously.
-  void Function(bool on)? onMultiWake;
-
   /// The user toggled a to-do checkbox on the phone.
   void Function(int id, bool done)? onTodoDone;
 
@@ -164,8 +160,6 @@ class PhoneHost extends ChangeNotifier {
         if (active) onCancelListening?.call();
       case 'mic_mute':
         if (active) onMicMute?.call(m['on'] == true);
-      case 'multi_wake':
-        if (active) onMultiWake?.call(m['on'] == true);
       case 'todo_done':
         final id = (m['id'] as num?)?.toInt();
         if (active && id != null) onTodoDone?.call(id, m['done'] != false);

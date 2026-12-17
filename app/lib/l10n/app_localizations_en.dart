@@ -923,4 +923,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String assistSayName(String name) {
     return 'Say \"$name\"…';
   }
+
+  @override
+  String get listeningNotificationActive => 'Listening…';
+
+  @override
+  String listeningNotificationWake(String name) {
+    return 'Standby (say $name)…';
+  }
+
+  @override
+  String get listeningNotificationWakeMulti => 'Standby (wake word)…';
+
+  @override
+  String get listeningNotificationMute => 'Mute';
 }

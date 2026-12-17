@@ -14,6 +14,7 @@ import '../usage/usage_rings.dart';
 import 'assist_overlay_bridge.dart';
 import 'assist_overlay_screen.dart';
 import 'audio_floor.dart';
+import 'listening_notification.dart';
 import 'pairing.dart';
 import 'phone_control.dart';
 import 'phone_control_page.dart';
@@ -66,8 +67,12 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   /// Shared speaker/mic arbiter across all connected desktop Minervas.
   final _floor = AudioFloor();
 
+  /// Persistent silent Android notification shown while Minerva is actively listening.
+  final _listeningNotification = ListeningNotificationController();
+
   final _sessions = <RemoteHostSession>[];
   final _displayListeners = <String, VoidCallback>{};
+  final _sessionListeners = <String, VoidCallback>{};
   final _hadDisplay = <String, bool>{};
   final _sessionsVersion = ValueNotifier<int>(0);
 
@@ -103,6 +108,10 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       onAppClosed: () => unawaited(_suspendAllSessions()),
       onLegacyAssist: () => _listenNow(unmute: true),
     );
+    _listeningNotification.setOnMuteRequested(_muteAllListening);
+    _floor.addListener(_syncListeningNotification);
+    languageSetting.addListener(_syncListeningNotification);
+    assistantNameSetting.addListener(_syncListeningNotification);
     unawaited(_load());
   }
 
@@ -310,21 +319,27 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
     _displayListeners[config.id] = onDisplayChange;
     a.display.addListener(onDisplayChange);
+    _sessionListeners[config.id] = _syncListeningNotification;
+    a.addListener(_syncListeningNotification);
 
     if (replaceAt != null) {
       _sessions[replaceAt] = session;
     } else {
       _sessions.add(session);
     }
+    _syncListeningNotification();
   }
 
   void _reconnectSession(int idx, PhoneHostConfig updated) {
     final old = _sessions[idx];
     final listener = _displayListeners.remove(old.config.id);
     if (listener != null) old.assistant.display.removeListener(listener);
+    final sessionListener = _sessionListeners.remove(old.config.id);
+    if (sessionListener != null) old.assistant.removeListener(sessionListener);
     old.assistant.dispose();
     _attachSession(updated, replaceAt: idx);
     _syncGlobalSettingOwnership();
+    _syncListeningNotification();
     if (mounted) setState(() {});
     _sessionsVersion.value++;
   }
@@ -351,27 +366,30 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     final removed = _sessions.removeAt(idx);
     final listener = _displayListeners.remove(id);
     if (listener != null) removed.assistant.display.removeListener(listener);
+    final sessionListener = _sessionListeners.remove(id);
+    if (sessionListener != null) removed.assistant.removeListener(sessionListener);
     _hadDisplay.remove(id);
     removed.assistant.dispose();
     if (_focusedDisplayHostId == id) _focusedDisplayHostId = null;
+    if (_sessions.isEmpty) unawaited(_floor.shutdown());
     _syncGlobalSettingOwnership();
+    _syncListeningNotification();
     await _persistHosts();
     if (mounted) setState(() {});
     _sessionsVersion.value++;
   }
 
-  /// Unmutes [hostId] (if muted) and mutes every other connected Minerva so the user talks only to
-  /// this one. Mutes peers first so multi-Minerva wake mode never spikes transiently.
+  /// Ensures [hostId] is the sole unmuted Minerva (muting every other connected Minerva).
   void _soloMic(String hostId) {
-    for (final s in _sessions) {
-      final a = s.assistant;
-      if (!a.ready || s.config.id == hostId) continue;
-      if (!a.micMuted) a.toggleMicMute();
+    final target = _sessions.where((s) => s.config.id == hostId).firstOrNull?.assistant;
+    if (target == null || !target.ready) return;
+    if (target.micMuted) {
+      target.toggleMicMute();
+      return;
     }
     for (final s in _sessions) {
       final a = s.assistant;
-      if (!a.ready || s.config.id != hostId) continue;
-      if (a.micMuted) a.toggleMicMute();
+      if (a.ready && s.config.id != hostId && !a.micMuted) a.toggleMicMute();
     }
   }
 
@@ -454,13 +472,15 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   void _toggleMicFromOverlay() {
     final ready = [for (final s in _sessions) if (s.assistant.ready) s.assistant];
     if (ready.isEmpty) return;
-    if (ready.length == 1) {
-      ready.single.toggleMicMute();
-    } else {
-      final anyListening = ready.any((a) => !a.micMuted);
-      for (final a in ready) {
-        if (anyListening ? !a.micMuted : a.micMuted) a.toggleMicMute();
+    final listening = [for (final a in ready) if (!a.micMuted) a];
+    if (listening.isNotEmpty) {
+      for (final a in listening) {
+        a.toggleMicMute();
       }
+    } else {
+      final primary = AssistOverlayBridge.selectPrimarySession(_sessions)?.assistant;
+      final target = (primary != null && primary.ready) ? primary : ready.first;
+      target.toggleMicMute();
     }
   }
 
@@ -495,11 +515,37 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     _resumeSessions(fromAssist: fromAssist);
   }
 
+  void _syncListeningNotification() {
+    unawaited(_listeningNotification.sync(
+      audioRunning: _floor.backend.running,
+      sessions: [
+        for (final s in _sessions)
+          ListeningSessionSnapshot(
+            ready: s.assistant.ready,
+            micMuted: s.assistant.micMuted,
+            muted: s.assistant.muted,
+            wakeActive: s.assistant.wakeActive,
+            assistantName: s.assistant.assistantName,
+          ),
+      ],
+    ));
+  }
+
+  void _muteAllListening() {
+    for (final s in _sessions) {
+      final a = s.assistant;
+      if (a.ready && !a.micMuted) a.toggleMicMute();
+    }
+    _syncListeningNotification();
+  }
+
   Future<void> _suspendAllSessions() async {
+    await _listeningNotification.hide();
     for (final s in _sessions) {
       await s.assistant.suspend();
     }
     await _floor.shutdown();
+    _syncListeningNotification();
   }
 
   void _listenNow({bool unmute = false}) {
@@ -509,8 +555,11 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     }
     final ready = [for (final s in _sessions) if (s.assistant.ready) s.assistant];
     final shouldUnmute = unmute && (_sessions.length == 1 || ready.isEmpty || ready.every((a) => a.micMuted));
+    final target = shouldUnmute
+        ? (AssistOverlayBridge.selectPrimarySession(_sessions) ?? _sessions.first)
+        : null;
     for (final s in _sessions) {
-      s.assistant.listenNow(unmute: shouldUnmute);
+      s.assistant.listenNow(unmute: s == target);
     }
   }
 
@@ -525,9 +574,15 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _assistBridge.clearHandler();
+    _floor.removeListener(_syncListeningNotification);
+    languageSetting.removeListener(_syncListeningNotification);
+    assistantNameSetting.removeListener(_syncListeningNotification);
+    _listeningNotification.dispose();
     for (final s in _sessions) {
       final listener = _displayListeners.remove(s.config.id);
       if (listener != null) s.assistant.display.removeListener(listener);
+      final sessionListener = _sessionListeners.remove(s.config.id);
+      if (sessionListener != null) s.assistant.removeListener(sessionListener);
       s.assistant.dispose();
     }
     _sessions.clear();

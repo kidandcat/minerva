@@ -950,7 +950,6 @@ works on the desktop; it uses the phone when the user asks for something there.
     `home` (the user tapped the home button: the desktop clears its display and log too),
     `confirm_owner` (the user tapped the blue-mode fingerprint button on the phone to verify identity and exit blue mode),
     `mic_mute{on}` (a tap on the phone's orb or mic-muted note: the desktop's own mic mute, `setMicMuted`),
-    `multi_wake{on}` (automatic wake-word blue mode while >1 Minervas are unmuted on the phone: `setPhoneMultiWake`, without changing `wake_mode`),
     `vault{name,description,fields}` (a credential typed in a vault form, see 3.9),
     `set{brain?,workers?,computer?,brain_fallbacks?,worker_fallbacks?,computer_fallbacks?,language?,assistant_name?,wake_aliases?,wake_mode?}`.
 - **Settings on the phone**: the phone's settings screen (tune button) has what the desktop's status bar has
@@ -980,11 +979,10 @@ works on the desktop; it uses the phone when the user asks for something there.
   the speaking Minerva pauses immediately, the 450 ms pre-roll and live mic flow to all peer Minervas so the user's
   phrase is heard from the first word, interrupted/queued Minervas stay silent for at least 4.5 s (`userHoldDuration`)
   after the user finishes speaking, and an unheld Minerva answering the user can take the floor immediately.
-  Whenever more than one connected Minerva is unmuted on the phone (`AudioFloor.listeningCount > 1`),
-  each listening host automatically enters wake-word (blue) mode (`multi_wake{on: true}`, turning its orb blue
-  and requiring its name/wake word at the start of an utterance) without altering the user's saved `wake_mode`;
-  when at most one Minerva remains unmuted (via mute, solo, or disconnect), `multi_wake{on: false}` restores
-  normal behavior (respecting `WakeMode.on` / foreign-voice state).
+  Microphone ownership on the phone is strictly exclusive: at most one Minerva is unmuted (normal yellow mode)
+  at a time. Tapping another Minerva to unmute it automatically mutes every other unmuted Minerva (`mic_mute{on: true}`),
+  and any additional Minerva connecting while one is already listening starts muted instead of entering an automatic
+  multi-Minerva blue wake-word mode.
 - **Camera** (`app/lib/camera/phone_camera.dart`, the `camera` plugin on CameraX): for `tool{name:camera}` the
   phone opens the back or front camera without a preview at 1080p (`ResolutionPreset.veryHigh`), waits
   0.8 s for exposure and focus, and answers with the JPEG as the camera wrote it (the desktop applies the

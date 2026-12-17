@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -23,12 +26,16 @@ import io.flutter.plugin.common.MethodChannel
 object MinervaEngine {
     const val ENGINE_ID = "minerva_engine"
     const val MIC_REQUEST = 7
+    const val NOTIFICATIONS_REQUEST = 8
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var engine: FlutterEngine? = null
     private var audio: VoiceAudio? = null
     private var links: MethodChannel? = null
     private var assist: MethodChannel? = null
+    private var listeningNotification: MethodChannel? = null
 
     private var mainActivity: MainActivity? = null
     private var activeAssist: AssistActivity? = null
@@ -36,6 +43,8 @@ object MinervaEngine {
     private var initialLink: String? = null
     private var initialAssist = false
     private var dartReady = false
+    private var activeNotification: LinkService.Payload? = null
+    private var askedNotificationPermission = false
 
     /** True while [MainActivity] owns an active app session (foreground or kept alive in background). */
     @Volatile var appSessionOwned: Boolean = false
@@ -50,6 +59,13 @@ object MinervaEngine {
 
     fun hasMicPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    fun hasNotificationPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
 
     fun logicalScreenSize(context: Context): Pair<Double, Double> {
         val (w, h) = PhoneControl.screenSize(context)
@@ -74,14 +90,22 @@ object MinervaEngine {
                 "start" -> {
                     val rate = call.argument<Int>("playRate") ?: 44100
                     if (hasMicPermission(app)) {
-                        startAudio(app, rate, result)
+                        startAudio(rate, result)
                     } else {
                         val act = currentActivity
                         if (act != null) {
                             pendingStart?.second?.error("superseded", "a newer start call", null)
                             pendingStart = rate to result
                             (act as? AssistActivity)?.markAwaitingSystemDialog()
-                            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
+                            val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !hasNotificationPermission(app) &&
+                                !askedNotificationPermission
+                            ) {
+                                askedNotificationPermission = true
+                                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            act.requestPermissions(permissions.toTypedArray(), MIC_REQUEST)
                         } else {
                             result.error("permission", "microphone permission required", null)
                         }
@@ -106,10 +130,39 @@ object MinervaEngine {
                 }
                 "shutdown" -> {
                     voice.release()
+                    activeNotification = null
                     LinkService.stop(app)
                     result.success(null)
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+        listeningNotification = MethodChannel(messenger, "minerva/listening_notification").also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "show" -> {
+                        val payload = LinkService.Payload(
+                            title = call.argument<String>("title")?.takeIf { it.isNotBlank() }
+                                ?: app.getString(R.string.app_name),
+                            text = call.argument<String>("text")?.takeIf { it.isNotBlank() }
+                                ?: app.getString(R.string.listening_notification_fallback),
+                            muteLabel = call.argument<String>("muteLabel")?.takeIf { it.isNotBlank() }
+                                ?: app.getString(R.string.listening_notification_mute),
+                            wakeMode = call.argument<Boolean>("wakeMode") == true,
+                        )
+                        activeNotification = payload
+                        maybeRequestNotificationPermission(app)
+                        LinkService.sync(app, payload)
+                        result.success(null)
+                    }
+                    "hide" -> {
+                        activeNotification = null
+                        LinkService.stop(app)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
             }
         }
 
@@ -182,24 +235,65 @@ object MinervaEngine {
         return eng
     }
 
-    private fun startAudio(app: Context, rate: Int, result: MethodChannel.Result) {
+    private fun startAudio(rate: Int, result: MethodChannel.Result) {
         try {
             result.success(audio!!.start(rate))
-            LinkService.start(app)
         } catch (e: Exception) {
             result.error("audio", e.message, null)
         }
     }
 
+    private fun maybeRequestNotificationPermission(app: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (hasNotificationPermission(app) || askedNotificationPermission) return
+        if (pendingStart != null) return
+        val act = mainActivity ?: return
+        askedNotificationPermission = true
+        act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS_REQUEST)
+    }
+
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
-        if (requestCode != MIC_REQUEST) return
-        val (rate, result) = pendingStart ?: return
-        pendingStart = null
         val app = appContext ?: return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            startAudio(app, rate, result)
+        when (requestCode) {
+            MIC_REQUEST -> {
+                val (rate, result) = pendingStart ?: return
+                pendingStart = null
+                if (hasMicPermission(app)) {
+                    startAudio(rate, result)
+                } else {
+                    result.error("permission", "microphone permission denied", null)
+                }
+            }
+            NOTIFICATIONS_REQUEST -> {
+                if (hasNotificationPermission(app)) {
+                    activeNotification?.let { LinkService.sync(app, it) }
+                }
+            }
+        }
+    }
+
+    /** Called by [LinkService] when the user taps the notification's Mute quick action. */
+    fun onNotificationMute(context: Context) {
+        activeNotification = null
+        if (dartReady) {
+            mainHandler.post { listeningNotification?.invokeMethod("mute", null) }
         } else {
-            result.error("permission", "microphone permission denied", null)
+            audio?.release()
+            LinkService.stop(context)
+        }
+    }
+
+    /** Called by [LinkService] when the user swipes Minerva away from Android Recents. */
+    fun onAppTaskRemoved(context: Context) {
+        activeNotification = null
+        appSessionOwned = false
+        if (!overlayActive) {
+            if (dartReady) {
+                mainHandler.post { assist?.invokeMethod("app_closed", null) }
+            } else {
+                audio?.release()
+                LinkService.stop(context)
+            }
         }
     }
 
@@ -225,6 +319,11 @@ object MinervaEngine {
         appSessionOwned = true
         overlayActive = false
         overlayFromKeyguard = false
+        val app = appContext ?: activity.applicationContext
+        activeNotification?.let { payload ->
+            maybeRequestNotificationPermission(app)
+            if (!LinkService.isRunning) LinkService.sync(app, payload)
+        }
         if (dartReady) {
             assist?.invokeMethod(
                 "app_resumed",
@@ -254,6 +353,7 @@ object MinervaEngine {
                     assist?.invokeMethod("app_closed", null)
                 } else {
                     audio?.release()
+                    activeNotification = null
                     appContext?.let { LinkService.stop(it) }
                 }
             }
@@ -280,6 +380,9 @@ object MinervaEngine {
 
         val app = activity.applicationContext
         ensureStarted(app)
+        activeNotification?.let { payload ->
+            if (!LinkService.isRunning) LinkService.sync(app, payload)
+        }
 
         if (dartReady) {
             val (w, h) = logicalScreenSize(app)
@@ -313,6 +416,7 @@ object MinervaEngine {
             assist?.invokeMethod("assist_hide", mapOf("suspend" to suspend))
         } else if (suspend) {
             audio?.release()
+            activeNotification = null
             appContext?.let { LinkService.stop(it) }
         }
     }

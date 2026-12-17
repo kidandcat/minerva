@@ -1633,6 +1633,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Say \"{name}\"…'**
   String assistSayName(String name);
+
+  /// Android persistent notification body while Minerva is actively listening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening…'**
+  String get listeningNotificationActive;
+
+  /// Android persistent notification body while Minerva is in wake-word (blue) standby mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Standby (say {name})…'**
+  String listeningNotificationWake(String name);
+
+  /// Android persistent notification body when multiple Minervas with different names are in wake-word standby mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Standby (wake word)…'**
+  String get listeningNotificationWakeMulti;
+
+  /// Quick action button on Android's persistent listening notification to mute the microphone.
+  ///
+  /// In en, this message translates to:
+  /// **'Mute'**
+  String get listeningNotificationMute;
 }
 
 class _AppLocalizationsDelegate

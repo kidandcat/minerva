@@ -50,7 +50,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         error = err == null ? null : strings.micFailed(err);
         notifyListeners();
       },
-      onMultiWake: _onMultiWake,
+      onMuteMic: _onForceMicMute,
     );
     _floor.addListener(_onFloorChange);
   }
@@ -184,34 +184,22 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   String? fastUnavailable;
   @override
   int voice = defaultVoice;
-  /// Whether the desktop reported wake-word (blue) mode active in its latest state.
-  bool _hostWakeActive = false;
+  /// Whether wake-word (blue) mode is active right now, as reported by the desktop.
+  bool wakeActive = false;
 
-  /// Whether this host is currently forced into wake-word (blue) mode because more than one
-  /// Minerva is unmuted on this phone.
-  bool _multiWake = false;
+  /// Whether this host is connected and actively listening to the phone microphone.
+  bool get isListening => _hostReady && !micMuted && !muted;
 
-  /// Whether wake-word (blue) mode is active right now (either from the desktop's own state or
-  /// forced automatically because multiple Minervas are unmuted on this phone).
-  bool get wakeActive => _hostWakeActive || _multiWake;
-
-  /// Whether wake-word (blue) mode is currently forced by multiple unmuted Minervas on this phone.
-  bool get multiWake => _multiWake;
-
-  bool get _isListening => _hostReady && !micMuted && !muted;
-
-  void _syncListening() {
-    _floor.setListening(_floorId, _isListening);
+  void _syncListening({bool claimExclusive = false}) {
+    _floor.setListening(_floorId, isListening, claimExclusive: claimExclusive);
   }
 
-  void _onMultiWake(bool on) {
-    if (!on && _multiWake) {
-      // Optimistically clear wakeActive unless the desktop's own wake setting/foreign voice keeps it on.
-      _hostWakeActive = wakeMode == WakeMode.on || (wakeMode == WakeMode.auto && foreignVoice);
-    }
-    _multiWake = on;
-    presence.wake = wakeActive;
-    if (_hostReady) _send({'t': 'multi_wake', 'on': on});
+  void _onForceMicMute() {
+    if (micMuted) return;
+    micMuted = true;
+    presence.micMuted = true;
+    if (!isSpeaking) presence.reset();
+    if (_hostReady) _send({'t': 'mic_mute', 'on': true});
     notifyListeners();
   }
 
@@ -311,8 +299,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _cancelConfirm();
           _floor.stop(_floorId);
           display.cancelPartial();
-          _hostWakeActive = false;
-          _multiWake = false;
+          wakeActive = false;
           foreignVoice = false;
           _hostCanCancel = false;
           presence
@@ -343,22 +330,25 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         presence.workers = [for (final id in m['workers'] as List? ?? const []) (id as num).toInt()];
         muted = m['muted'] == true;
         presence.muted = muted;
+        var claimExclusive = false;
         micMuted = m['mic_muted'] == true;
         if (_unmuteOnNextState) {
           _unmuteOnNextState = false;
+          claimExclusive = true;
           if (micMuted) {
             micMuted = false;
+            _syncListening(claimExclusive: true);
             _send({'t': 'mic_mute', 'on': false});
           }
         }
         presence.micMuted = micMuted;
         if ((muted || micMuted) && !isSpeaking) presence.reset();
-        _hostWakeActive = m['wake'] == true;
+        wakeActive = m['wake'] == true;
         foreignVoice = m.containsKey('foreign')
             ? m['foreign'] == true
-            : (_hostWakeActive && wakeMode == WakeMode.auto);
+            : (wakeActive && wakeMode == WakeMode.auto);
         _hostCanCancel = m['can_cancel'] == true;
-        _syncListening();
+        _syncListening(claimExclusive: claimExclusive);
         presence.wake = wakeActive;
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
         // when the phone joined).
@@ -563,7 +553,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (foreignVoice || _hostCanCancel) {
       foreignVoice = false;
       _hostCanCancel = false;
-      if (wakeMode == WakeMode.auto) _hostWakeActive = false;
+      if (wakeMode == WakeMode.auto) wakeActive = false;
       presence.wake = wakeActive;
       notifyListeners();
     }
@@ -624,8 +614,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     micMuted = !micMuted;
     presence.micMuted = micMuted;
     if (micMuted && !isSpeaking) presence.reset();
+    if (!micMuted) {
+      // Exclusive microphone ownership: mute all other listening Minervas before unmuting this one.
+      _syncListening(claimExclusive: true);
+    }
     _send({'t': 'mic_mute', 'on': micMuted});
-    _syncListening();
+    if (micMuted) _syncListening();
     notifyListeners();
   }
 

@@ -29,16 +29,15 @@ class _FloorParticipant {
     required this.onOutput,
     required this.onIdle,
     this.onError,
-    this.onMultiWake,
+    this.onMuteMic,
   });
 
   final void Function(Float32List samples) onMic;
   final void Function(Float32List samples, int sampleRate) onOutput;
   final VoidCallback onIdle;
   final void Function(String? error)? onError;
-  final void Function(bool on)? onMultiWake;
+  final VoidCallback? onMuteMic;
   bool listening = false;
-  bool multiWake = false;
 }
 
 /// Arbitrates the phone's single loudspeaker and microphone across 1..N connected [RemoteAssistant]s:
@@ -200,62 +199,79 @@ class AudioFloor extends ChangeNotifier {
     return host != null && host != id;
   }
 
-  /// Number of registered hosts currently ready and unmuted (actively listening to the phone mic).
+  /// Number of registered hosts currently ready and unmuted (0 or 1 under exclusive mic ownership).
   int get listeningCount => _participants.values.where((p) => p.listening).length;
 
-  /// Whether automatic multi-Minerva wake-word (blue) mode is active (>1 listening hosts).
-  bool get multiWakeActive => listeningCount > 1;
+  /// The single host currently owning the phone microphone (unmuted and ready), or `null`.
+  String? get activeListener {
+    for (final entry in _participants.entries) {
+      if (entry.value.listening) return entry.key;
+    }
+    return null;
+  }
 
-  /// Registers a host participant so it receives mic, output and idle callbacks.
+  /// Registers a host participant so it receives mic, output, idle and exclusive-mute callbacks.
   void register(
     String id, {
     required void Function(Float32List samples) onMic,
     required void Function(Float32List samples, int sampleRate) onOutput,
     required VoidCallback onIdle,
     void Function(String? error)? onError,
-    void Function(bool on)? onMultiWake,
+    VoidCallback? onMuteMic,
   }) {
     _participants[id] = _FloorParticipant(
       onMic: onMic,
       onOutput: onOutput,
       onIdle: onIdle,
       onError: onError,
-      onMultiWake: onMultiWake,
+      onMuteMic: onMuteMic,
     );
   }
 
-  /// Updates whether [id] is ready and unmuted (actively listening to the phone mic).
+  /// Updates whether [id] is ready and unmuted (actively listening to the phone mic), enforcing
+  /// exclusive microphone ownership so at most one Minerva is unmuted at a time:
   ///
-  /// When more than one host is actively listening at once, every listening host enters automatic
-  /// wake-word (blue) mode (`onMultiWake(true)`) so each requires its name at the start of an
-  /// utterance. When at most one host remains listening (or [id] becomes muted/offline),
-  /// `onMultiWake(false)` restores normal behavior.
-  void setListening(String id, bool listening) {
+  /// - When [claimExclusive] is true (explicit user action on the phone, e.g. tapping a Minerva to
+  ///   unmute it), [id] becomes the sole active listener and every other listening host is muted
+  ///   via its `onMuteMic` callback.
+  /// - When [claimExclusive] is false (passive connection or desktop-pushed state while another
+  ///   Minerva is already listening), [id] yields to the existing active listener and is muted via
+  ///   its own `onMuteMic` callback.
+  void setListening(String id, bool listening, {bool claimExclusive = false}) {
     final p = _participants[id];
-    if (p == null || p.listening == listening) return;
-    p.listening = listening;
-    _syncMultiWake();
-  }
+    if (p == null) return;
+    if (!listening) {
+      p.listening = false;
+      return;
+    }
 
-  void _syncMultiWake() {
-    final multi = listeningCount > 1;
-    final updates = <(void Function(bool), bool)>[];
-    for (final p in _participants.values) {
-      final want = multi && p.listening;
-      if (p.multiWake == want) continue;
-      p.multiWake = want;
-      final cb = p.onMultiWake;
-      if (cb != null) updates.add((cb, want));
+    if (claimExclusive) {
+      p.listening = true;
+      final toMute = <VoidCallback>[];
+      for (final entry in _participants.entries) {
+        if (entry.key == id || !entry.value.listening) continue;
+        entry.value.listening = false;
+        final cb = entry.value.onMuteMic;
+        if (cb != null) toMute.add(cb);
+      }
+      for (final cb in toMute) {
+        cb();
+      }
+      return;
     }
-    for (final (cb, want) in updates) {
-      cb(want);
+
+    final otherListening = _participants.entries.any((e) => e.key != id && e.value.listening);
+    if (otherListening) {
+      p.listening = false;
+      p.onMuteMic?.call();
+      return;
     }
+    p.listening = true;
   }
 
   /// Unregisters a host participant (e.g. removed or disposed), releasing the floor if it held it.
   void unregister(String id) {
     _participants.remove(id);
-    _syncMultiWake();
     _rates.remove(id);
     _pending.remove(id);
     _queue.remove(id);
@@ -306,6 +322,7 @@ class AudioFloor extends ChangeNotifier {
     try {
       final format = await backend.start(playRate: rate);
       _activeRate = rate;
+      if (!_disposed) notifyListeners();
       if (notifyHostId != null) {
         _participants[notifyHostId]?.onError?.call(null);
       } else {

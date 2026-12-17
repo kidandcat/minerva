@@ -310,10 +310,16 @@ class _HostOrbTile extends StatelessWidget {
                   ),
                   if (!compact) ...[
                     const SizedBox(width: 6),
-                    _HostStatusPill(
-                      key: RemoteMultiView.statusKey(session.config.id),
-                      assistant: a,
-                      onTapMute: a.ready ? a.toggleMicMute : null,
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        child: _HostStatusPill(
+                          key: RemoteMultiView.statusKey(session.config.id),
+                          assistant: a,
+                          onTapMute: a.ready ? a.toggleMicMute : null,
+                        ),
+                      ),
                     ),
                   ],
                   IconButton(
@@ -376,10 +382,15 @@ class _HostOrbTile extends StatelessWidget {
             child: Row(
               children: [
                 if (compact)
-                  _HostStatusPill(
-                    key: RemoteMultiView.statusKey(session.config.id),
-                    assistant: a,
-                    onTapMute: a.ready ? a.toggleMicMute : null,
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: _HostStatusPill(
+                        key: RemoteMultiView.statusKey(session.config.id),
+                        assistant: a,
+                        onTapMute: a.ready ? a.toggleMicMute : null,
+                      ),
+                    ),
                   )
                 else if (!a.ready && a.linkNote.isNotEmpty)
                   Expanded(
@@ -401,7 +412,6 @@ class _HostOrbTile extends StatelessWidget {
                   )
                 else
                   const Spacer(),
-                if (compact) const Spacer(),
                 if (showConfirmOwner)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),

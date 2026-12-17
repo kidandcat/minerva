@@ -123,8 +123,10 @@ void main() {
     b.handleMessage({'t': 'hello', 'rate': 24000});
     await pumpEventQueue();
     expect(backend.startedRates, [24000]);
-    expect(sentA, [{'t': 'multi_wake', 'on': true}]);
-    expect(sentB, [{'t': 'multi_wake', 'on': true}]);
+    expect(sentA, isEmpty);
+    expect(sentB, [{'t': 'mic_mute', 'on': true}]);
+    expect(a.micMuted, isFalse);
+    expect(b.micMuted, isTrue);
     sentA.clear();
     sentB.clear();
 
@@ -556,8 +558,8 @@ void main() {
       a.handleMessage({'t': 'hello', 'rate': 24000});
       b.handleMessage({'t': 'hello', 'rate': 24000});
       await pumpEventQueue();
-      expect(sentA, [{'t': 'multi_wake', 'on': true}]);
-      expect(sentB, [{'t': 'multi_wake', 'on': true}]);
+      expect(sentA, isEmpty);
+      expect(sentB, [{'t': 'mic_mute', 'on': true}]);
       sentA.clear();
       sentB.clear();
 

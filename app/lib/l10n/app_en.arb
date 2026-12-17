@@ -1141,5 +1141,26 @@
         "type": "String"
       }
     }
+  },
+  "listeningNotificationActive": "Listening…",
+  "@listeningNotificationActive": {
+    "description": "Android persistent notification body while Minerva is actively listening."
+  },
+  "listeningNotificationWake": "Standby (say {name})…",
+  "@listeningNotificationWake": {
+    "description": "Android persistent notification body while Minerva is in wake-word (blue) standby mode.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "listeningNotificationWakeMulti": "Standby (wake word)…",
+  "@listeningNotificationWakeMulti": {
+    "description": "Android persistent notification body when multiple Minervas with different names are in wake-word standby mode."
+  },
+  "listeningNotificationMute": "Mute",
+  "@listeningNotificationMute": {
+    "description": "Quick action button on Android's persistent listening notification to mute the microphone."
   }
 }

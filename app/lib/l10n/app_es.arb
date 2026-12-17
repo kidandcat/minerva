@@ -255,5 +255,9 @@
   "todosTitle": "Pendientes",
   "todoMarkDone": "Marcar como hecho",
   "assistOpenApp": "Abrir {name}",
-  "assistSayName": "Di «{name}»…"
+  "assistSayName": "Di «{name}»…",
+  "listeningNotificationActive": "Escuchando…",
+  "listeningNotificationWake": "Modo espera (di {name})…",
+  "listeningNotificationWakeMulti": "Modo espera (palabra de activación)…",
+  "listeningNotificationMute": "Silenciar"
 }

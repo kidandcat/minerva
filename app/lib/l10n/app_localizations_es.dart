@@ -929,4 +929,19 @@ class AppLocalizationsEs extends AppLocalizations {
   String assistSayName(String name) {
     return 'Di «$name»…';
   }
+
+  @override
+  String get listeningNotificationActive => 'Escuchando…';
+
+  @override
+  String listeningNotificationWake(String name) {
+    return 'Modo espera (di $name)…';
+  }
+
+  @override
+  String get listeningNotificationWakeMulti =>
+      'Modo espera (palabra de activación)…';
+
+  @override
+  String get listeningNotificationMute => 'Silenciar';
 }
