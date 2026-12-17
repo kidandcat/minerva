@@ -38,6 +38,8 @@ class RemoteMultiView extends StatelessWidget {
     required this.onFocusDisplay,
     required this.onOpenHosts,
     required this.onSoloMic,
+    this.primaryHostListenable,
+    this.onSetPrimary,
   });
 
   static const backToOrbsKey = ValueKey('multi-back-to-orbs');
@@ -57,6 +59,8 @@ class RemoteMultiView extends StatelessWidget {
   final ValueChanged<String?> onFocusDisplay;
   final VoidCallback onOpenHosts;
   final ValueChanged<String> onSoloMic;
+  final Listenable? primaryHostListenable;
+  final Future<void> Function(String id)? onSetPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +87,8 @@ class RemoteMultiView extends StatelessWidget {
               onBackToOrbs: () => onFocusDisplay(null),
               onSwitchDisplay: onFocusDisplay,
               onOpenHosts: onOpenHosts,
+              primaryHostListenable: primaryHostListenable,
+              onSetPrimary: onSetPrimary,
             );
           }
 
@@ -96,6 +102,8 @@ class RemoteMultiView extends StatelessWidget {
                   unmutedReadyCount: unmutedReadyCount,
                   onFocusDisplay: onFocusDisplay,
                   onSoloMic: onSoloMic,
+                  primaryHostListenable: primaryHostListenable,
+                  onSetPrimary: onSetPrimary,
                 ),
               ),
               _MultiBottomBar(
@@ -116,20 +124,27 @@ class _SplitOrbGrid extends StatelessWidget {
     required this.unmutedReadyCount,
     required this.onFocusDisplay,
     required this.onSoloMic,
+    this.primaryHostListenable,
+    this.onSetPrimary,
   });
 
   final List<RemoteHostSession> sessions;
   final int unmutedReadyCount;
   final ValueChanged<String?> onFocusDisplay;
   final ValueChanged<String> onSoloMic;
+  final Listenable? primaryHostListenable;
+  final Future<void> Function(String id)? onSetPrimary;
 
   Widget _tile(RemoteHostSession s, {required bool compact}) => _HostOrbTile(
         key: RemoteMultiView.tileKey(s.config.id),
         session: s,
+        sessions: sessions,
         compact: compact,
         isSoloActive: s.assistant.ready && !s.assistant.micMuted && !s.assistant.muted && unmutedReadyCount == 1,
         onOpenView: () => onFocusDisplay(s.config.id),
         onSoloMic: () => onSoloMic(s.config.id),
+        primaryHostListenable: primaryHostListenable,
+        onSetPrimary: onSetPrimary,
       );
 
   @override
@@ -224,17 +239,23 @@ class _HostOrbTile extends StatelessWidget {
   const _HostOrbTile({
     super.key,
     required this.session,
+    required this.sessions,
     required this.compact,
     required this.isSoloActive,
     required this.onOpenView,
     required this.onSoloMic,
+    this.primaryHostListenable,
+    this.onSetPrimary,
   });
 
   final RemoteHostSession session;
+  final List<RemoteHostSession> sessions;
   final bool compact;
   final bool isSoloActive;
   final VoidCallback onOpenView;
   final VoidCallback onSoloMic;
+  final Listenable? primaryHostListenable;
+  final Future<void> Function(String id)? onSetPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -365,7 +386,15 @@ class _HostOrbTile extends StatelessWidget {
                     icon: const Icon(Icons.tune, color: Colors.white54),
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => RemoteSettingsPage(assistant: a, title: session.config.name),
+                        builder: (_) => RemoteSettingsPage(
+                          assistant: a,
+                          title: session.config.name,
+                          isPrimaryHost: onSetPrimary == null
+                              ? null
+                              : () => PhoneHostStore.primaryHostId([for (final s in sessions) s.config]) == session.config.id,
+                          primaryHostListenable: primaryHostListenable,
+                          onSetPrimary: onSetPrimary == null ? null : () => onSetPrimary!(session.config.id),
+                        ),
                       ),
                     ),
                   ),
@@ -671,6 +700,8 @@ class _FocusedHostDisplay extends StatelessWidget {
     required this.onBackToOrbs,
     required this.onSwitchDisplay,
     required this.onOpenHosts,
+    this.primaryHostListenable,
+    this.onSetPrimary,
   });
 
   final RemoteHostSession session;
@@ -678,6 +709,8 @@ class _FocusedHostDisplay extends StatelessWidget {
   final VoidCallback onBackToOrbs;
   final ValueChanged<String?> onSwitchDisplay;
   final VoidCallback onOpenHosts;
+  final Listenable? primaryHostListenable;
+  final Future<void> Function(String id)? onSetPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -762,7 +795,17 @@ class _FocusedHostDisplay extends StatelessWidget {
                 tooltip: l.settings,
                 icon: const Icon(Icons.tune, color: Colors.white54),
                 onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => RemoteSettingsPage(assistant: a, title: session.config.name)),
+                  MaterialPageRoute<void>(
+                    builder: (_) => RemoteSettingsPage(
+                      assistant: a,
+                      title: session.config.name,
+                      isPrimaryHost: onSetPrimary == null
+                          ? null
+                          : () => PhoneHostStore.primaryHostId([for (final s in sessions) s.config]) == session.config.id,
+                      primaryHostListenable: primaryHostListenable,
+                      onSetPrimary: onSetPrimary == null ? null : () => onSetPrimary!(session.config.id),
+                    ),
+                  ),
                 ),
               ),
               IconButton(
@@ -923,7 +966,8 @@ class _ProviderUsageSection extends StatelessWidget {
 }
 
 
-/// Manages paired Minerva computers on the phone: add (QR or link), rename, open settings, or remove.
+/// Manages paired Minerva computers on the phone: select primary for Android assist, add (QR or link),
+/// rename, open settings, or remove.
 class RemoteHostsPage extends StatelessWidget {
   const RemoteHostsPage({
     super.key,
@@ -933,10 +977,14 @@ class RemoteHostsPage extends StatelessWidget {
     required this.onAddByLink,
     required this.onRename,
     required this.onRemove,
+    this.onSetPrimary,
   });
 
   static const addQrKey = ValueKey('hosts-add-qr');
   static const addLinkKey = ValueKey('hosts-add-link');
+
+  static ValueKey<String> primaryButtonKey(String id) => ValueKey('host-primary-$id');
+  static ValueKey<String> primaryBadgeKey(String id) => ValueKey('host-primary-badge-$id');
 
   final Listenable sessionsListenable;
   final List<RemoteHostSession> Function() getSessions;
@@ -944,60 +992,141 @@ class RemoteHostsPage extends StatelessWidget {
   final Future<bool> Function(String link, {String? name}) onAddByLink;
   final Future<void> Function(String id, String name) onRename;
   final Future<void> Function(String id) onRemove;
+  final Future<void> Function(String id)? onSetPrimary;
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final t = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(title: Text(l.remoteHostsTitle), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
       body: ListenableBuilder(
         listenable: sessionsListenable,
         builder: (context, _) {
           final sessions = getSessions();
+          final primaryId = PhoneHostStore.primaryHostId([for (final s in sessions) s.config]);
           final listenables = <Listenable>[for (final s in sessions) s.assistant];
           return ListenableBuilder(
             listenable: Listenable.merge(listenables),
             builder: (context, _) => ListView(
               padding: const EdgeInsets.only(bottom: 24),
               children: [
-                for (final s in sessions)
-                  ListTile(
-                    leading: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: _ConnectionDot(ready: s.assistant.ready, hasError: s.assistant.error != null),
-                    ),
-                    title: Text(s.config.name),
-                    subtitle: Text(
-                      '${s.assistant.ready ? l.remoteHostsConnected : l.remoteHostsOffline} · ${RemoteProtocol.relayHost(s.config.relay)}',
-                      style: const TextStyle(color: Colors.white54),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          key: ValueKey('host-edit-${s.config.id}'),
-                          tooltip: l.remoteHostsEditTitle,
-                          icon: const Icon(Icons.edit_outlined, size: 20, color: Colors.white70),
-                          onPressed: () => _editName(context, s.config),
-                        ),
-                        IconButton(
-                          tooltip: l.settings,
-                          icon: const Icon(Icons.tune, size: 20, color: Colors.white70),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => RemoteSettingsPage(assistant: s.assistant, title: s.config.name),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          key: ValueKey('host-remove-${s.config.id}'),
-                          tooltip: l.remoteRemove,
-                          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
-                          onPressed: () => _confirmRemove(context, s.config),
-                        ),
-                      ],
+                if (sessions.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                    child: Text(
+                      l.remoteHostsPrimaryHelp,
+                      style: t.bodySmall?.copyWith(color: Colors.white54),
                     ),
                   ),
+                for (final s in sessions)
+                  Builder(builder: (context) {
+                    final isPrimary = s.config.id == primaryId;
+                    return ListTile(
+                      contentPadding: const EdgeInsets.only(left: 16, right: 8),
+                      minLeadingWidth: 12,
+                      horizontalTitleGap: 10,
+                      leading: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: _ConnectionDot(ready: s.assistant.ready, hasError: s.assistant.error != null),
+                      ),
+                      title: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              s.config.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isPrimary) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              key: primaryBadgeKey(s.config.id),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: kAccent.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: kAccent.withValues(alpha: 0.5)),
+                              ),
+                              child: Text(
+                                l.remoteHostsPrimaryBadge,
+                                maxLines: 1,
+                                style: t.labelSmall?.copyWith(color: kAccent, fontSize: 10.5),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      subtitle: Text(
+                        '${s.assistant.ready ? l.remoteHostsConnected : l.remoteHostsOffline} · ${RemoteProtocol.relayHost(s.config.relay)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: primaryButtonKey(s.config.id),
+                            tooltip: isPrimary ? l.remoteHostsPrimaryTooltip : l.remoteHostsSetPrimaryTooltip,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                            icon: Icon(
+                              isPrimary ? Icons.star_rounded : Icons.star_outline_rounded,
+                              size: 20,
+                              color: isPrimary ? kAccent : Colors.white38,
+                            ),
+                            onPressed: onSetPrimary == null
+                                ? null
+                                : () {
+                                    if (!isPrimary) onSetPrimary!(s.config.id);
+                                  },
+                          ),
+                          IconButton(
+                            key: ValueKey('host-edit-${s.config.id}'),
+                            tooltip: l.remoteHostsEditTitle,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                            icon: const Icon(Icons.edit_outlined, size: 20, color: Colors.white70),
+                            onPressed: () => _editName(context, s.config),
+                          ),
+                          IconButton(
+                            tooltip: l.settings,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                            icon: const Icon(Icons.tune, size: 20, color: Colors.white70),
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => RemoteSettingsPage(
+                                  assistant: s.assistant,
+                                  title: s.config.name,
+                                  isPrimaryHost: onSetPrimary == null
+                                      ? null
+                                      : () => PhoneHostStore.primaryHostId([for (final e in getSessions()) e.config]) ==
+                                          s.config.id,
+                                  primaryHostListenable: sessionsListenable,
+                                  onSetPrimary: onSetPrimary == null ? null : () => onSetPrimary!(s.config.id),
+                                ),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            key: ValueKey('host-remove-${s.config.id}'),
+                            tooltip: l.remoteRemove,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                            icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
+                            onPressed: () => _confirmRemove(context, s.config),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
                 const Divider(height: 24, color: Colors.white12),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),

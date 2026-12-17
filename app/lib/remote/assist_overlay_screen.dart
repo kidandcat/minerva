@@ -27,6 +27,7 @@ class AssistOverlayScreen extends StatefulWidget {
   const AssistOverlayScreen({
     super.key,
     required this.sessions,
+    this.primaryHostId,
     required this.cornerRadii,
     required this.onToggleMic,
     required this.onConfirmOwner,
@@ -46,6 +47,9 @@ class AssistOverlayScreen extends StatefulWidget {
   static const setupButtonKey = ValueKey('assist-setup-button');
 
   final List<RemoteHostSession> sessions;
+
+  /// Optional explicit primary host ID to prioritize over fallback hosts.
+  final String? primaryHostId;
 
   /// Hardware screen corner radii reported by Android 12+ (`BorderRadius.zero` falls back to
   /// a subtle phone corner curve).
@@ -197,16 +201,20 @@ class _AssistOverlayScreenState extends State<AssistOverlayScreen>
       child: ListenableBuilder(
         listenable: Listenable.merge(listenables),
         builder: (context, _) {
-          final primary = AssistOverlayBridge.selectPrimarySession(widget.sessions);
+          final primary = AssistOverlayBridge.selectPrimarySession(
+            widget.sessions,
+            primaryHostId: widget.primaryHostId,
+          );
           final a = primary?.assistant;
           final signal = a?.presence ?? _unpairedSignal;
           _trackAutoDismiss(primary, signal);
 
           final l = AppLocalizations.of(context);
+          final primaryReady = a != null && a.ready;
           final readySessions = [for (final s in widget.sessions) if (s.assistant.ready) s.assistant];
-          final anyReady = readySessions.isNotEmpty;
-          final allMicMuted = anyReady && readySessions.every((r) => r.micMuted);
-          final allMuted = anyReady && readySessions.every((r) => r.muted);
+          final anyReady = primaryReady || readySessions.isNotEmpty;
+          final allMicMuted = primaryReady ? a.micMuted : (anyReady && readySessions.every((r) => r.micMuted));
+          final allMuted = primaryReady ? a.muted : (anyReady && readySessions.every((r) => r.muted));
           final anyForeign = readySessions.any((r) => r.foreignVoice);
           final anyCanCancel = readySessions.any((r) => r.foreignVoice || r.canCancelListening);
           final name = a?.assistantName ?? assistantNameSetting.value;

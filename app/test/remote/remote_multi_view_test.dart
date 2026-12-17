@@ -8,6 +8,7 @@ import 'package:minerva/remote/audio_floor.dart';
 import 'package:minerva/remote/phone_hosts.dart';
 import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/remote/remote_multi_view.dart';
+import 'package:minerva/remote/remote_settings.dart';
 
 class _TestBackend implements AudioFloorBackend {
   final _mic = StreamController<Float32List>.broadcast();
@@ -409,6 +410,89 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Mac Oficina'), findsNothing);
     expect(sessions, hasLength(1));
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('RemoteHostsPage and RemoteSettingsPage allow selecting the primary Minerva', (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final backend = _TestBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final sessions = [
+      _session('casa', 'Mac Casa', floor),
+      _session('oficina', 'Mac Oficina', floor),
+    ];
+    final version = ValueNotifier<int>(0);
+    addTearDown(() async {
+      for (final s in sessions) {
+        s.assistant.dispose();
+      }
+      version.dispose();
+      floor.dispose();
+      await backend.close();
+    });
+
+    Future<void> setPrimary(String id) async {
+      for (final s in sessions) {
+        s.config = s.config.copyWith(primary: s.config.id == id);
+      }
+      version.value++;
+    }
+
+    await tester.pumpWidget(_wrap(RemoteHostsPage(
+      sessionsListenable: version,
+      getSessions: () => List.unmodifiable(sessions),
+      onAddByQr: () {},
+      onAddByLink: (link, {String? name}) async => true,
+      onRename: (id, name) async {},
+      onRemove: (id) async {},
+      onSetPrimary: setPrimary,
+    )));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    // By default, first paired host (Mac Casa) shows the Primary badge and filled star.
+    expect(find.byKey(RemoteHostsPage.primaryBadgeKey('casa')), findsOneWidget);
+    expect(find.byKey(RemoteHostsPage.primaryBadgeKey('oficina')), findsNothing);
+    expect(
+      find.descendant(of: find.byKey(RemoteHostsPage.primaryButtonKey('casa')), matching: find.byIcon(Icons.star_rounded)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(RemoteHostsPage.primaryButtonKey('oficina')),
+        matching: find.byIcon(Icons.star_outline_rounded),
+      ),
+      findsOneWidget,
+    );
+
+    // Tapping Mac Oficina's star marks it as primary and updates badge + stars immediately.
+    await tester.tap(find.byKey(RemoteHostsPage.primaryButtonKey('oficina')));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(sessions[0].config.primary, isFalse);
+    expect(sessions[1].config.primary, isTrue);
+    expect(find.byKey(RemoteHostsPage.primaryBadgeKey('casa')), findsNothing);
+    expect(find.byKey(RemoteHostsPage.primaryBadgeKey('oficina')), findsOneWidget);
+    expect(
+      find.descendant(of: find.byKey(RemoteHostsPage.primaryButtonKey('oficina')), matching: find.byIcon(Icons.star_rounded)),
+      findsOneWidget,
+    );
+
+    // Opening Mac Casa's Settings lets the user switch primary back to Mac Casa directly from Settings.
+    await tester.tap(find.byIcon(Icons.tune).first);
+    await tester.pumpAndSettle();
+    expect(find.byKey(RemoteSettingsPage.primaryHostTileKey), findsOneWidget);
+    expect(find.text('Toca para usar esta Minerva en el asistente de Android'), findsOneWidget);
+
+    await tester.tap(find.byKey(RemoteSettingsPage.primaryHostTileKey));
+    await tester.pump();
+    expect(sessions[0].config.primary, isTrue);
+    expect(sessions[1].config.primary, isFalse);
+    expect(find.text('Elegida para el asistente de Android'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
   });

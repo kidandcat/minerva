@@ -318,7 +318,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _lastPlayRate = rate;
           unawaited(_floor.ensureStarted(_floorId, rate));
         }
-        _syncListening();
+        _syncListening(claimExclusive: _unmuteOnNextState);
         notifyListeners();
       case 'state':
         final mode = m['mode'];
@@ -771,10 +771,16 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
     if (unmute) {
       if (_hostReady) {
-        if (micMuted) toggleMicMute();
+        if (micMuted) {
+          toggleMicMute();
+        } else {
+          _syncListening(claimExclusive: true);
+        }
       } else {
         _unmuteOnNextState = true;
       }
+    } else {
+      _unmuteOnNextState = false;
     }
   }
 

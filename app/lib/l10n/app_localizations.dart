@@ -1657,6 +1657,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Mute'**
   String get listeningNotificationMute;
+
+  /// Phone: badge shown on the paired computer selected as primary for the Android assistant.
+  ///
+  /// In en, this message translates to:
+  /// **'Primary'**
+  String get remoteHostsPrimaryBadge;
+
+  /// Phone: settings tile title for choosing the primary Minerva used by the Android assistant.
+  ///
+  /// In en, this message translates to:
+  /// **'Primary Minerva'**
+  String get remoteHostsPrimaryTitle;
+
+  /// Phone: explanatory note in the paired computers screen about the primary Minerva.
+  ///
+  /// In en, this message translates to:
+  /// **'The primary Minerva answers when you invoke the Android assistant.'**
+  String get remoteHostsPrimaryHelp;
+
+  /// Phone: tooltip on the star button for the computer already selected as primary.
+  ///
+  /// In en, this message translates to:
+  /// **'Primary Minerva for Android assistant'**
+  String get remoteHostsPrimaryTooltip;
+
+  /// Phone: tooltip on the star button to mark a paired computer as primary.
+  ///
+  /// In en, this message translates to:
+  /// **'Set as primary Minerva'**
+  String get remoteHostsSetPrimaryTooltip;
+
+  /// Phone: subtitle in settings when this computer is already the primary Minerva.
+  ///
+  /// In en, this message translates to:
+  /// **'Used by the Android assistant'**
+  String get remoteHostsPrimaryActive;
+
+  /// Phone: subtitle in settings to make this computer the primary Minerva.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to use this Minerva for the Android assistant'**
+  String get remoteHostsPrimarySetAction;
 }
 
 class _AppLocalizationsDelegate

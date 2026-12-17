@@ -128,11 +128,133 @@ void main() {
     );
   });
 
-  test('selectPrimarySession picks speaking/thinking host ahead of idle peers', () async {
+  test('selectPrimarySession prioritizes explicit primary host, defaults to first paired, and falls back when offline', () async {
     final backend = _FakeBackend();
     final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
     final a1 = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'h1');
     final a2 = RemoteAssistant(relay: 'wss://example.com', key: 'k2', floor: floor, hostId: 'h2');
+    final a3 = RemoteAssistant(relay: 'wss://example.com', key: 'k3', floor: floor, hostId: 'h3');
+    addTearDown(() async {
+      a1.dispose();
+      a2.dispose();
+      a3.dispose();
+      floor.dispose();
+      await backend.close();
+    });
+
+    a1.handleMessage({'t': 'hello', 'rate': 24000});
+    a2.handleMessage({'t': 'hello', 'rate': 24000});
+    a1.handleMessage({'t': 'state', 'mode': 'idle', 'mic_muted': true, 'activity': '', 'heard': 'hola'});
+    a2.handleMessage({'t': 'state', 'mode': 'thinking', 'mic_muted': false, 'activity': 'Buscando…', 'heard': 'clima'});
+
+    final sessions = [
+      RemoteHostSession(config: const PhoneHostConfig(id: 'h1', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
+      RemoteHostSession(config: const PhoneHostConfig(id: 'h2', name: 'Mac Oficina', relay: 'r', key: 'k2'), assistant: a2),
+      RemoteHostSession(config: const PhoneHostConfig(id: 'h3', name: 'Mac Estudio', relay: 'r', key: 'k3'), assistant: a3),
+    ];
+
+    expect(AssistOverlayBridge.selectPrimarySession(const []), isNull);
+
+    // Default when none marked primary: uses the first paired host when connected.
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h1');
+
+    // Explicit primaryHostId always wins when connected, even if another host is active.
+    expect(AssistOverlayBridge.selectPrimarySession(sessions, primaryHostId: 'h2')?.config.id, 'h2');
+
+    // Persisted config.primary flag also wins without passing primaryHostId explicitly.
+    sessions[1].config = sessions[1].config.copyWith(primary: true);
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h2');
+
+    // If the designated primary host is offline, falls back to the first connected host.
+    a2.handleMessage({'t': 'peer', 'up': false});
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h1');
+
+    // If the designated primary host ID does not exist, falls back to the first connected host.
+    expect(AssistOverlayBridge.selectPrimarySession(sessions, primaryHostId: 'unknown')?.config.id, 'h1');
+
+    // If primary is offline and first host is offline, picks the first connected remaining host.
+    a1.handleMessage({'t': 'peer', 'up': false});
+    a3.handleMessage({'t': 'hello', 'rate': 24000});
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h3');
+
+    // Cold start (no host connected yet): picks the designated primary host so it can unmute on connect.
+    a3.handleMessage({'t': 'peer', 'up': false});
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h2');
+  });
+
+  test('activateForAssist exclusively unmutes the chosen primary Minerva and mutes any other active host', () async {
+    final backend = _FakeBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final a1 = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'casa');
+    final a2 = RemoteAssistant(relay: 'wss://example.com', key: 'k2', floor: floor, hostId: 'oficina');
+    final a3 = RemoteAssistant(relay: 'wss://example.com', key: 'k3', floor: floor, hostId: 'estudio');
+    addTearDown(() async {
+      a1.dispose();
+      a2.dispose();
+      a3.dispose();
+      floor.dispose();
+      await backend.close();
+    });
+
+    final events = <String>[];
+    a1.onSendForTest = (m) => events.add('casa:${m['t']}:${m['on']}');
+    a2.onSendForTest = (m) => events.add('oficina:${m['t']}:${m['on']}');
+    a3.onSendForTest = (m) => events.add('estudio:${m['t']}:${m['on']}');
+
+    // casa connects first (unmuted); oficina connects second (auto-muted under exclusive mic).
+    a1
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'mic_muted': false});
+    a2
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'mic_muted': false});
+    expect(a1.micMuted, isFalse);
+    expect(a2.micMuted, isTrue);
+    expect(floor.activeListener, 'casa');
+    events.clear();
+
+    final sessions = [
+      RemoteHostSession(config: const PhoneHostConfig(id: 'casa', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
+      RemoteHostSession(
+        config: const PhoneHostConfig(id: 'oficina', name: 'Mac Oficina', relay: 'r', key: 'k2', primary: true),
+        assistant: a2,
+      ),
+      RemoteHostSession(config: const PhoneHostConfig(id: 'estudio', name: 'Mac Estudio', relay: 'r', key: 'k3'), assistant: a3),
+    ];
+
+    // Invoking Android assist mutes casa FIRST and unmutes oficina (the primary Minerva).
+    final chosen = AssistOverlayBridge.activateForAssist(sessions, primaryHostId: 'oficina');
+    expect(chosen?.config.id, 'oficina');
+    expect(a1.micMuted, isTrue);
+    expect(a2.micMuted, isFalse);
+    expect(floor.listeningCount, 1);
+    expect(floor.activeListener, 'oficina');
+    expect(events, ['casa:mic_mute:true', 'oficina:mic_mute:false']);
+    events.clear();
+
+    // If primary (oficina) disconnects, invoking assist falls back to first connected (casa) and unmutes it.
+    a2.handleMessage({'t': 'peer', 'up': false});
+    a3
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'mic_muted': false});
+    expect(a3.micMuted, isFalse);
+    expect(a1.micMuted, isTrue);
+    events.clear();
+
+    final fallback = AssistOverlayBridge.activateForAssist(sessions, primaryHostId: 'oficina');
+    expect(fallback?.config.id, 'casa');
+    expect(a3.micMuted, isTrue);
+    expect(a1.micMuted, isFalse);
+    expect(floor.listeningCount, 1);
+    expect(floor.activeListener, 'casa');
+    expect(events, ['estudio:mic_mute:true', 'casa:mic_mute:false']);
+  });
+
+  test('activateForAssist cold start unmutes primary host exclusively even if a secondary connects first', () async {
+    final backend = _FakeBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final a1 = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'casa');
+    final a2 = RemoteAssistant(relay: 'wss://example.com', key: 'k2', floor: floor, hostId: 'oficina');
     addTearDown(() async {
       a1.dispose();
       a2.dispose();
@@ -140,18 +262,31 @@ void main() {
       await backend.close();
     });
 
-    a1.handleMessage({'t': 'hello', 'rate': 24000});
-    a2.handleMessage({'t': 'hello', 'rate': 24000});
-    a1.handleMessage({'t': 'state', 'mode': 'idle', 'activity': '', 'heard': 'hola'});
-    a2.handleMessage({'t': 'state', 'mode': 'thinking', 'activity': 'Buscando en la web…', 'heard': 'clima'});
-
     final sessions = [
-      RemoteHostSession(config: const PhoneHostConfig(id: 'h1', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
-      RemoteHostSession(config: const PhoneHostConfig(id: 'h2', name: 'Mac Oficina', relay: 'r', key: 'k2'), assistant: a2),
+      RemoteHostSession(config: const PhoneHostConfig(id: 'casa', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
+      RemoteHostSession(
+        config: const PhoneHostConfig(id: 'oficina', name: 'Mac Oficina', relay: 'r', key: 'k2', primary: true),
+        assistant: a2,
+      ),
     ];
 
-    expect(AssistOverlayBridge.selectPrimarySession(const []), isNull);
-    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h2');
+    final chosen = AssistOverlayBridge.activateForAssist(sessions, primaryHostId: 'oficina');
+    expect(chosen?.config.id, 'oficina');
+
+    // Secondary connects first and listens temporarily.
+    a1
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'mic_muted': false});
+    expect(a1.micMuted, isFalse);
+
+    // Primary connects next (even if desktop starts muted) -> claims exclusive mic and mutes secondary.
+    a2
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'idle', 'mic_muted': true});
+    expect(a2.micMuted, isFalse);
+    expect(a1.micMuted, isTrue);
+    expect(floor.listeningCount, 1);
+    expect(floor.activeListener, 'oficina');
   });
 
   test('AssistOverlayBridge reads initial metadata & corner radii, expands, hides and dismisses', () async {
@@ -363,6 +498,57 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     a.dispose();
+    floor.dispose();
+    await backend.close();
+  });
+
+  testWidgets('AssistOverlayScreen binds to the designated primary Minerva when multiple hosts are connected', (tester) async {
+    PresenceView.debugResetProgramCache();
+    PresenceView.debugProgramLoader = () async => throw Exception('no shader in tests');
+
+    final backend = _FakeBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final a1 = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'casa');
+    final a2 = RemoteAssistant(relay: 'wss://example.com', key: 'k2', floor: floor, hostId: 'oficina');
+    a1
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'heard': 'desde casa'});
+    a2
+      ..handleMessage({'t': 'hello', 'rate': 24000})
+      ..handleMessage({'t': 'state', 'mode': 'listening', 'mic_muted': true, 'heard': 'desde oficina'});
+    a2.toggleMicMute(); // oficina becomes active listener
+
+    final sessions = [
+      RemoteHostSession(config: const PhoneHostConfig(id: 'casa', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
+      RemoteHostSession(
+        config: const PhoneHostConfig(id: 'oficina', name: 'Mac Oficina', relay: 'r', key: 'k2', primary: true),
+        assistant: a2,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      _wrapOverlay(
+        AssistOverlayScreen(
+          sessions: sessions,
+          primaryHostId: 'oficina',
+          cornerRadii: BorderRadius.zero,
+          onToggleMic: () {},
+          onConfirmOwner: () {},
+          onExpand: () {},
+          onDismiss: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final presence = tester.widget<PresenceView>(find.byType(PresenceView));
+    expect(presence.signal, same(a2.presence));
+    expect(find.text('«desde oficina»'), findsOneWidget);
+    expect(find.textContaining('Mac Oficina'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    a1.dispose();
+    a2.dispose();
     floor.dispose();
     await backend.close();
   });

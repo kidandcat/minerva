@@ -9,6 +9,7 @@ class PhoneHostConfig {
     required this.name,
     required this.relay,
     required this.key,
+    this.primary = false,
   });
 
   final String id;
@@ -16,11 +17,16 @@ class PhoneHostConfig {
   final String relay;
   final String key;
 
-  PhoneHostConfig copyWith({String? name, String? relay, String? key}) => PhoneHostConfig(
+  /// Whether this paired computer is explicitly selected as the primary Minerva (used by default
+  /// when invoking the Android digital assistant).
+  final bool primary;
+
+  PhoneHostConfig copyWith({String? name, String? relay, String? key, bool? primary}) => PhoneHostConfig(
         id: id,
         name: name ?? this.name,
         relay: relay ?? this.relay,
         key: key ?? this.key,
+        primary: primary ?? this.primary,
       );
 
   Map<String, Object?> toJson() => {
@@ -28,6 +34,7 @@ class PhoneHostConfig {
         'name': name,
         'relay': relay,
         'key': key,
+        if (primary) 'primary': true,
       };
 
   static PhoneHostConfig? fromJson(Object? raw) {
@@ -39,7 +46,13 @@ class PhoneHostConfig {
     final id = rawId is String && rawId.trim().isNotEmpty ? rawId.trim() : newHostId();
     final rawName = raw['name'];
     final name = rawName is String && rawName.trim().isNotEmpty ? rawName.trim() : 'Minerva';
-    return PhoneHostConfig(id: id, name: name, relay: relay, key: key);
+    return PhoneHostConfig(
+      id: id,
+      name: name,
+      relay: relay,
+      key: key,
+      primary: raw['primary'] == true,
+    );
   }
 
   /// Generates a random compact ID for a newly paired host.
@@ -50,13 +63,18 @@ class PhoneHostConfig {
 
   @override
   bool operator ==(Object other) =>
-      other is PhoneHostConfig && id == other.id && name == other.name && relay == other.relay && key == other.key;
+      other is PhoneHostConfig &&
+      id == other.id &&
+      name == other.name &&
+      relay == other.relay &&
+      key == other.key &&
+      primary == other.primary;
 
   @override
-  int get hashCode => Object.hash(id, name, relay, key);
+  int get hashCode => Object.hash(id, name, relay, key, primary);
 
   @override
-  String toString() => 'PhoneHostConfig($id, $name, $relay)';
+  String toString() => 'PhoneHostConfig($id, $name, $relay${primary ? ', primary' : ''})';
 }
 
 /// Persistence and backward-compatible migration for the phone's paired Minerva servers
@@ -76,14 +94,21 @@ abstract final class PhoneHostStore {
     if (decoded is! Map) return const [];
     final hosts = decoded['hosts'];
     if (hosts is List) {
+      final topPrimaryId = decoded['primaryId'] is String ? (decoded['primaryId'] as String).trim() : null;
       final seenIds = <String>{};
       final out = <PhoneHostConfig>[];
+      var foundPrimary = false;
       for (final item in hosts) {
         final cfg = PhoneHostConfig.fromJson(item);
         if (cfg == null) continue;
         final id = seenIds.contains(cfg.id) ? PhoneHostConfig.newHostId() : cfg.id;
         seenIds.add(id);
-        out.add(id == cfg.id ? cfg : PhoneHostConfig(id: id, name: cfg.name, relay: cfg.relay, key: cfg.key));
+        final wantsPrimary = cfg.primary || (topPrimaryId != null && topPrimaryId.isNotEmpty && id == topPrimaryId);
+        final isPrimary = wantsPrimary && !foundPrimary;
+        if (isPrimary) foundPrimary = true;
+        out.add(id == cfg.id && isPrimary == cfg.primary
+            ? cfg
+            : PhoneHostConfig(id: id, name: cfg.name, relay: cfg.relay, key: cfg.key, primary: isPrimary));
       }
       return out;
     }
@@ -117,6 +142,19 @@ abstract final class PhoneHostStore {
       return;
     }
     await file.writeAsString(encode(hosts));
+  }
+
+  /// Returns the effective primary host ID: the first host explicitly marked [PhoneHostConfig.primary],
+  /// or the first paired host when none is explicitly marked, or `null` when [hosts] is empty.
+  static String? primaryHostId(List<PhoneHostConfig> hosts) {
+    if (hosts.isEmpty) return null;
+    return hosts.where((h) => h.primary).firstOrNull?.id ?? hosts.first.id;
+  }
+
+  /// Returns a new list with [id] marked as the sole primary host (unchanged if [id] is not found).
+  static List<PhoneHostConfig> setPrimary(List<PhoneHostConfig> hosts, String id) {
+    if (!hosts.any((h) => h.id == id)) return hosts;
+    return [for (final h in hosts) h.copyWith(primary: h.id == id)];
   }
 
   /// Picks a clean default display name ("Minerva", "Minerva 2", "Minerva 3", ...).

@@ -12,26 +12,51 @@ import 'remote_assistant.dart';
 
 /// The desktop's settings on the phone: the same ones its status bar has (the models and the
 /// language), in one scrolling screen. Every change goes to the desktop, which applies it. On top,
-/// this phone's own: letting Minerva use it.
+/// this phone's own: letting Minerva use it, and choosing the primary Minerva for Android assist.
 class RemoteSettingsPage extends StatelessWidget {
-  const RemoteSettingsPage({super.key, required this.assistant, this.title});
+  const RemoteSettingsPage({
+    super.key,
+    required this.assistant,
+    this.title,
+    this.isPrimaryHost,
+    this.primaryHostListenable,
+    this.onSetPrimary,
+  });
+
+  static const primaryHostTileKey = ValueKey('settings-primary-host');
 
   final RemoteAssistant assistant;
   final String? title;
+
+  /// Whether this host is currently selected as the primary Minerva for Android assist.
+  final bool Function()? isPrimaryHost;
+
+  /// Optional notifier rebuilt whenever the primary host selection changes.
+  final Listenable? primaryHostListenable;
+
+  /// Marks this host as the primary Minerva on the phone.
+  final Future<void> Function()? onSetPrimary;
 
   static const _system = 'system';
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final listenables = <Listenable>[
+      assistant,
+      assistant.phoneControl,
+      ?primaryHostListenable,
+    ];
     return Scaffold(
       appBar: AppBar(title: Text(title == null ? l.settings : '${l.settings} · $title'), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
       body: ListenableBuilder(
-        listenable: Listenable.merge([assistant, assistant.phoneControl]),
+        listenable: Listenable.merge(listenables),
         builder: (context, _) {
           final a = assistant;
           final t = Theme.of(context).textTheme;
           final on = a.ready && a.settingsKnown;
+          final showPrimaryTile = onSetPrimary != null && isPrimaryHost != null;
+          final primary = showPrimaryTile && isPrimaryHost!();
           return ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
@@ -40,7 +65,24 @@ class RemoteSettingsPage extends StatelessWidget {
                 child: Text(on ? l.settingsAppliedOnComputer : l.settingsOffline,
                     style: t.bodySmall?.copyWith(color: on ? Colors.white54 : kAccent)),
               ),
-              if (PhoneControl.supported) ...[
+              if (showPrimaryTile)
+                ListTile(
+                  key: primaryHostTileKey,
+                  leading: Icon(
+                    primary ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: primary ? kAccent : Colors.white54,
+                  ),
+                  title: Text(l.remoteHostsPrimaryTitle),
+                  subtitle: Text(
+                    primary ? l.remoteHostsPrimaryActive : l.remoteHostsPrimarySetAction,
+                    style: TextStyle(color: primary ? kAccent : Colors.white54),
+                  ),
+                  trailing: primary
+                      ? const Icon(Icons.check_rounded, color: kAccent)
+                      : const Icon(Icons.chevron_right),
+                  onTap: primary ? null : () => onSetPrimary!(),
+                ),
+              if (PhoneControl.supported)
                 ListTile(
                   leading: const Icon(Icons.touch_app_outlined),
                   title: Text(l.phoneControl),
@@ -53,8 +95,8 @@ class RemoteSettingsPage extends StatelessWidget {
                     MaterialPageRoute<void>(builder: (_) => PhoneControlPage(assistant: a)),
                   ),
                 ),
+              if (showPrimaryTile || PhoneControl.supported)
                 const Divider(height: 24, color: Colors.white12),
-              ],
               _Section(l.modelTitle),
               _modelTile(context, l.modelConversation, a.brainModel, role: ModelRole.conversation, enabled: on),
               _modelTile(context, l.modelWorkers, a.workerModel, role: ModelRole.workers, enabled: on),

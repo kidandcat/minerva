@@ -1162,5 +1162,33 @@
   "listeningNotificationMute": "Mute",
   "@listeningNotificationMute": {
     "description": "Quick action button on Android's persistent listening notification to mute the microphone."
+  },
+  "remoteHostsPrimaryBadge": "Primary",
+  "@remoteHostsPrimaryBadge": {
+    "description": "Phone: badge shown on the paired computer selected as primary for the Android assistant."
+  },
+  "remoteHostsPrimaryTitle": "Primary Minerva",
+  "@remoteHostsPrimaryTitle": {
+    "description": "Phone: settings tile title for choosing the primary Minerva used by the Android assistant."
+  },
+  "remoteHostsPrimaryHelp": "The primary Minerva answers when you invoke the Android assistant.",
+  "@remoteHostsPrimaryHelp": {
+    "description": "Phone: explanatory note in the paired computers screen about the primary Minerva."
+  },
+  "remoteHostsPrimaryTooltip": "Primary Minerva for Android assistant",
+  "@remoteHostsPrimaryTooltip": {
+    "description": "Phone: tooltip on the star button for the computer already selected as primary."
+  },
+  "remoteHostsSetPrimaryTooltip": "Set as primary Minerva",
+  "@remoteHostsSetPrimaryTooltip": {
+    "description": "Phone: tooltip on the star button to mark a paired computer as primary."
+  },
+  "remoteHostsPrimaryActive": "Used by the Android assistant",
+  "@remoteHostsPrimaryActive": {
+    "description": "Phone: subtitle in settings when this computer is already the primary Minerva."
+  },
+  "remoteHostsPrimarySetAction": "Tap to use this Minerva for the Android assistant",
+  "@remoteHostsPrimarySetAction": {
+    "description": "Phone: subtitle in settings to make this computer the primary Minerva."
   }
 }

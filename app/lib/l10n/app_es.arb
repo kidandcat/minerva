@@ -259,5 +259,12 @@
   "listeningNotificationActive": "Escuchando…",
   "listeningNotificationWake": "Modo espera (di {name})…",
   "listeningNotificationWakeMulti": "Modo espera (palabra de activación)…",
-  "listeningNotificationMute": "Silenciar"
+  "listeningNotificationMute": "Silenciar",
+  "remoteHostsPrimaryBadge": "Principal",
+  "remoteHostsPrimaryTitle": "Minerva principal",
+  "remoteHostsPrimaryHelp": "La Minerva principal responde al invocar el asistente de Android.",
+  "remoteHostsPrimaryTooltip": "Minerva principal para el asistente de Android",
+  "remoteHostsSetPrimaryTooltip": "Marcar como Minerva principal",
+  "remoteHostsPrimaryActive": "Elegida para el asistente de Android",
+  "remoteHostsPrimarySetAction": "Toca para usar esta Minerva en el asistente de Android"
 }

@@ -120,6 +120,8 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
   List<PhoneHostConfig> get _configs => [for (final s in _sessions) s.config];
 
+  String? get _primaryHostId => PhoneHostStore.primaryHostId(_configs);
+
   Future<void> _persistHosts() async {
     try {
       await PhoneHostStore.save(await _pairingFile(), _configs);
@@ -345,9 +347,25 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   }
 
   void _syncGlobalSettingOwnership() {
-    for (var i = 0; i < _sessions.length; i++) {
-      _sessions[i].assistant.syncGlobalSettings = i == 0;
+    final primaryId = _primaryHostId;
+    for (final s in _sessions) {
+      s.assistant.syncGlobalSettings = s.config.id == primaryId;
     }
+  }
+
+  Future<void> _setPrimaryHost(String id) async {
+    if (!_sessions.any((s) => s.config.id == id)) return;
+    for (final s in _sessions) {
+      s.config = s.config.copyWith(primary: s.config.id == id);
+    }
+    _syncGlobalSettingOwnership();
+    final primary = _sessions.where((s) => s.config.id == id).firstOrNull;
+    if (primary != null && primary.assistant.settingsKnown) {
+      assistantNameSetting.value = primary.assistant.assistantName;
+    }
+    await _persistHosts();
+    if (mounted) setState(() {});
+    _sessionsVersion.value++;
   }
 
   Future<void> _renameHost(String id, String name) async {
@@ -405,6 +423,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
           onAddByLink: (link, {String? name}) => _pair(link, name: name),
           onRename: _renameHost,
           onRemove: _removeHost,
+          onSetPrimary: _setPrimaryHost,
         ),
       ),
     );
@@ -470,6 +489,14 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   }
 
   void _toggleMicFromOverlay() {
+    final primary = AssistOverlayBridge.selectPrimarySession(
+      _sessions,
+      primaryHostId: _primaryHostId,
+    )?.assistant;
+    if (primary != null && primary.ready) {
+      primary.toggleMicMute();
+      return;
+    }
     final ready = [for (final s in _sessions) if (s.assistant.ready) s.assistant];
     if (ready.isEmpty) return;
     final listening = [for (final a in ready) if (!a.micMuted) a];
@@ -478,9 +505,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         a.toggleMicMute();
       }
     } else {
-      final primary = AssistOverlayBridge.selectPrimarySession(_sessions)?.assistant;
-      final target = (primary != null && primary.ready) ? primary : ready.first;
-      target.toggleMicMute();
+      ready.first.toggleMicMute();
     }
   }
 
@@ -553,14 +578,11 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       _assistPending = true;
       return;
     }
-    final ready = [for (final s in _sessions) if (s.assistant.ready) s.assistant];
-    final shouldUnmute = unmute && (_sessions.length == 1 || ready.isEmpty || ready.every((a) => a.micMuted));
-    final target = shouldUnmute
-        ? (AssistOverlayBridge.selectPrimarySession(_sessions) ?? _sessions.first)
-        : null;
-    for (final s in _sessions) {
-      s.assistant.listenNow(unmute: s == target);
-    }
+    AssistOverlayBridge.activateForAssist(
+      _sessions,
+      primaryHostId: _primaryHostId,
+      unmute: unmute,
+    );
   }
 
   @override
@@ -606,6 +628,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         body: AssistOverlayScreen(
           key: ValueKey(_overlaySessionId),
           sessions: _sessions,
+          primaryHostId: _primaryHostId,
           cornerRadii: _cornerRadii,
           onToggleMic: _toggleMicFromOverlay,
           onConfirmOwner: _confirmOwnerFromOverlay,
@@ -633,6 +656,8 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                         onFocusDisplay: (id) => setState(() => _focusedDisplayHostId = id),
                         onOpenHosts: _openHostsManager,
                         onSoloMic: _soloMic,
+                        primaryHostListenable: _sessionsVersion,
+                        onSetPrimary: _setPrimaryHost,
                       ),
       ),
     );

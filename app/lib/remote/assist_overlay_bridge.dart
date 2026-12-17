@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../presence/presence.dart';
 import 'remote_multi_view.dart';
 
 /// Dart side of Android's transparent edge-to-edge assistant overlay (`minerva/assist`, see
@@ -60,15 +59,47 @@ class AssistOverlayBridge {
     );
   }
 
-  /// Picks the most salient paired host for the assistant overlay:
-  /// speaking -> thinking -> first ready unmuted -> first ready -> first configured.
-  static RemoteHostSession? selectPrimarySession(List<RemoteHostSession> sessions) {
+  /// Picks the host for the Android digital assistant overlay:
+  /// 1. The designated primary Minerva ([primaryHostId], else the host marked `config.primary`,
+  ///    else the first paired host) when connected (`ready`).
+  /// 2. Otherwise, the first connected (`ready`) host.
+  /// 3. If no host is connected yet, the designated primary host (or the first paired host).
+  static RemoteHostSession? selectPrimarySession(
+    List<RemoteHostSession> sessions, {
+    String? primaryHostId,
+  }) {
     if (sessions.isEmpty) return null;
-    return sessions.where((s) => s.assistant.isSpeaking).firstOrNull ??
-        sessions.where((s) => s.assistant.ready && s.assistant.presence.mode == PresenceMode.thinking).firstOrNull ??
-        sessions.where((s) => s.assistant.ready && !s.assistant.micMuted && !s.assistant.muted).firstOrNull ??
-        sessions.where((s) => s.assistant.ready).firstOrNull ??
-        sessions.first;
+    final preferredId = (primaryHostId != null && primaryHostId.isNotEmpty)
+        ? primaryHostId
+        : sessions.where((s) => s.config.primary).firstOrNull?.config.id;
+    final preferred = preferredId == null
+        ? sessions.first
+        : sessions.where((s) => s.config.id == preferredId).firstOrNull;
+    if (preferred != null && preferred.assistant.ready) return preferred;
+    return sessions.where((s) => s.assistant.ready).firstOrNull ?? preferred ?? sessions.first;
+  }
+
+  /// Resumes every paired session for an Android assistant invocation and, when [unmute] is true,
+  /// activates and exclusively unmutes the chosen primary Minerva (muting any other connected
+  /// Minerva first so mobile microphone exclusivity is preserved).
+  ///
+  /// Returns the selected target session, or `null` when [sessions] is empty.
+  static RemoteHostSession? activateForAssist(
+    List<RemoteHostSession> sessions, {
+    String? primaryHostId,
+    bool unmute = true,
+  }) {
+    if (sessions.isEmpty) return null;
+    final target = selectPrimarySession(sessions, primaryHostId: primaryHostId) ?? sessions.first;
+    for (final s in sessions) {
+      if (s == target) continue;
+      s.assistant.listenNow(unmute: false);
+      if (unmute && s.assistant.ready && !s.assistant.micMuted) {
+        s.assistant.toggleMicMute();
+      }
+    }
+    target.assistant.listenNow(unmute: unmute);
+    return target;
   }
 
   /// Reads the launch metadata from native (`initial`), supporting both the structured map

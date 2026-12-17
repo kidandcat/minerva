@@ -944,4 +944,28 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get listeningNotificationMute => 'Silenciar';
+
+  @override
+  String get remoteHostsPrimaryBadge => 'Principal';
+
+  @override
+  String get remoteHostsPrimaryTitle => 'Minerva principal';
+
+  @override
+  String get remoteHostsPrimaryHelp =>
+      'La Minerva principal responde al invocar el asistente de Android.';
+
+  @override
+  String get remoteHostsPrimaryTooltip =>
+      'Minerva principal para el asistente de Android';
+
+  @override
+  String get remoteHostsSetPrimaryTooltip => 'Marcar como Minerva principal';
+
+  @override
+  String get remoteHostsPrimaryActive => 'Elegida para el asistente de Android';
+
+  @override
+  String get remoteHostsPrimarySetAction =>
+      'Toca para usar esta Minerva en el asistente de Android';
 }
