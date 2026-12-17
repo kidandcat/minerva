@@ -44,6 +44,115 @@ Widget fadingWorkerNote(String? keyText, Widget child) => AnimatedSwitcher(
       child: child,
     );
 
+/// Whether plain [text] overflows [maxLines] within [maxWidth] at [style] and [textScaler].
+bool textExceedsMaxLines(
+  String text, {
+  required TextStyle? style,
+  required int maxLines,
+  required double maxWidth,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+}) {
+  if (text.isEmpty || !maxWidth.isFinite || maxWidth <= 0) return false;
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    maxLines: maxLines,
+    textDirection: textDirection,
+    textScaler: textScaler,
+  )..layout(maxWidth: maxWidth);
+  final exceeded = painter.didExceedMaxLines;
+  painter.dispose();
+  return exceeded;
+}
+
+/// Measures single-line width of [text] at [style] and [textScaler].
+double measureSingleLineWidth(
+  String text, {
+  required TextStyle? style,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+}) {
+  if (text.isEmpty) return 0;
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    maxLines: 1,
+    textDirection: textDirection,
+    textScaler: textScaler,
+  )..layout();
+  final w = painter.width;
+  painter.dispose();
+  return w;
+}
+
+/// Ensures an expanded card is scrolled into view inside its enclosing [Scrollable], keeping the
+/// card's header visible at the top when the expanded card is taller than the viewport.
+void scrollCardIntoView(BuildContext context) {
+  final scrollable = Scrollable.maybeOf(context);
+  if (scrollable == null) return;
+  final box = context.findRenderObject() as RenderBox?;
+  final viewportH = scrollable.position.viewportDimension;
+  final policy = box != null && box.size.height > viewportH
+      ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+      : ScrollPositionAlignmentPolicy.keepVisibleAtEnd;
+  Scrollable.ensureVisible(
+    context,
+    duration: const Duration(milliseconds: 140),
+    curve: Curves.easeOutCubic,
+    alignmentPolicy: policy,
+  );
+}
+
+/// Coordinates accordion-style expansion across a group of project and worker cards so at most
+/// one card is expanded (via hover or tap/click) at any time.
+class ProjectCardExpansion extends ChangeNotifier {
+  String? _id;
+  bool _pinned = false;
+
+  /// Identifier of the currently expanded card, or null when all cards are collapsed.
+  String? get expandedId => _id;
+
+  /// Whether the currently expanded card is pinned by tap/click (rather than hover-only).
+  bool get isPinned => _pinned;
+
+  bool isExpanded(String id) => _id == id;
+
+  void hoverEnter(String id) {
+    if (_id == id) return;
+    _id = id;
+    _pinned = false;
+    notifyListeners();
+  }
+
+  void hoverExit(String id) {
+    if (_id == id && !_pinned) {
+      _id = null;
+      notifyListeners();
+    }
+  }
+
+  /// Toggles pin for [id]. Returns true when this tap collapsed [id] (so the card can suppress
+  /// immediate hover re-expansion until the pointer leaves).
+  bool toggleTap(String id) {
+    if (_id == id && _pinned) {
+      _id = null;
+      _pinned = false;
+      notifyListeners();
+      return true;
+    }
+    _id = id;
+    _pinned = true;
+    notifyListeners();
+    return false;
+  }
+
+  void clear() {
+    if (_id == null) return;
+    _id = null;
+    _pinned = false;
+    notifyListeners();
+  }
+}
+
 /// A worker's status as an icon: a spinner while it runs.
 class WorkerStatusIcon extends StatelessWidget {
   const WorkerStatusIcon({super.key, required this.status, required this.color});
@@ -263,16 +372,39 @@ class AdHocWorkersStrip extends StatelessWidget {
   }
 }
 
-/// A compact card for a temporary ad-hoc worker in [AdHocWorkersStrip].
-class AdHocWorkerCard extends StatelessWidget {
-  const AdHocWorkerCard({super.key, required this.worker, required this.density, required this.now});
+/// A compact card for a temporary ad-hoc worker in [AdHocWorkersStrip] or [RemoteProjectsPage].
+///
+/// When [expandable] is enabled (or [expansion] is provided), tapping or hovering expands the card
+/// to show the full title, full progress note or multi-line report, and full metadata without
+/// line limits while keeping the collapsed state compact.
+class AdHocWorkerCard extends StatefulWidget {
+  const AdHocWorkerCard({
+    super.key,
+    required this.worker,
+    required this.density,
+    required this.now,
+    this.expansion,
+    this.expandable,
+  });
+
+  /// Widget key for the full untruncated progress/report text inside an expanded worker card.
+  static const expandedBodyKey = ValueKey('worker-expanded-body');
 
   final WorkerInfo worker;
   final AdHocWorkerDensity density;
   final DateTime now;
 
+  /// Optional shared accordion coordinator; enables tap/hover expansion when set.
+  final ProjectCardExpansion? expansion;
+
+  /// Whether tapping/hovering expands truncated content. Defaults to true when [expansion] is set,
+  /// else false (keeping [AdHocWorkersStrip] strictly fixed-height).
+  final bool? expandable;
+
+  bool get isExpandable => expandable ?? (expansion != null);
+
   static const _titleSize = 14.0, _titleHeight = 1.25;
-  static const _smallSize = 12.0, _smallHeight = 1.3;
+  static const _smallSize = 12.0, _smallHeight = 1.3, _noteHeight = 1.35;
   static const _icon = 14.0, _detailIcon = 12.0;
 
   static String? _metaText(WorkerInfo w) {
@@ -283,7 +415,7 @@ class AdHocWorkerCard extends StatelessWidget {
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
-  /// Maximum vertical pixels [w]'s card takes up at [density].
+  /// Maximum vertical pixels [w]'s collapsed card takes up at [density].
   static double extent(WorkerInfo w, AdHocWorkerDensity density, TextScaler scaler) {
     final title = (scaler.scale(_titleSize) * _titleHeight).ceilToDouble();
     final small = (scaler.scale(_smallSize) * _smallHeight).ceilToDouble();
@@ -302,51 +434,153 @@ class AdHocWorkerCard extends StatelessWidget {
   }
 
   @override
+  State<AdHocWorkerCard> createState() => _AdHocWorkerCardState();
+}
+
+class _AdHocWorkerCardState extends State<AdHocWorkerCard> {
+  static const _expandDuration = Duration(milliseconds: 180);
+
+  ProjectCardExpansion? _localExpansion;
+  bool _hovered = false;
+  bool _hoverSuppressed = false;
+  bool _wasExpanded = false;
+
+  ProjectCardExpansion? get _activeExpansion {
+    if (!widget.isExpandable) return null;
+    return widget.expansion ?? (_localExpansion ??= ProjectCardExpansion());
+  }
+
+  String get _cardId => 'w:${widget.worker.id}';
+
+  bool get _wantsExpanded => _activeExpansion?.isExpanded(_cardId) ?? false;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeExpansion?.addListener(_onExpansionChanged);
+    _wasExpanded = _wantsExpanded;
+  }
+
+  @override
+  void didUpdateWidget(AdHocWorkerCard old) {
+    super.didUpdateWidget(old);
+    if (old.expansion != widget.expansion || old.expandable != widget.expandable) {
+      final prev = old.expansion ?? _localExpansion;
+      prev?.removeListener(_onExpansionChanged);
+      if (widget.expansion != null || !widget.isExpandable) {
+        _localExpansion?.dispose();
+        _localExpansion = null;
+      }
+      _activeExpansion?.addListener(_onExpansionChanged);
+    }
+    _wasExpanded = _wantsExpanded;
+  }
+
+  @override
+  void dispose() {
+    (widget.expansion ?? _localExpansion)?.removeListener(_onExpansionChanged);
+    _localExpansion?.dispose();
+    super.dispose();
+  }
+
+  void _onExpansionChanged() {
+    final nowExpanded = _wantsExpanded;
+    if (nowExpanded != _wasExpanded) {
+      setState(() => _wasExpanded = nowExpanded);
+    }
+  }
+
+  void _onEnter(PointerEvent _) {
+    _hovered = true;
+    if (!_hoverSuppressed) {
+      _activeExpansion?.hoverEnter(_cardId);
+    }
+  }
+
+  void _onExit(PointerEvent _) {
+    _hovered = false;
+    _hoverSuppressed = false;
+    _activeExpansion?.hoverExit(_cardId);
+  }
+
+  void _onTap() {
+    final expansion = _activeExpansion;
+    if (expansion == null) return;
+    final collapsed = expansion.toggleTap(_cardId);
+    _hoverSuppressed = collapsed && _hovered;
+  }
+
+  void _ensureVisible() {
+    if (!mounted) return;
+    scrollCardIntoView(context);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final w = worker;
+    final w = widget.worker;
+    final density = widget.density;
     final l = AppLocalizations.of(context);
     final t = Theme.of(context).textTheme;
-    final small = t.bodySmall?.copyWith(fontSize: _smallSize, height: _smallHeight);
-    final titleStyle = t.labelLarge?.copyWith(color: Colors.white, fontSize: _titleSize, height: _titleHeight);
+    final defaultText = DefaultTextStyle.of(context).style;
+    final small = t.bodySmall?.copyWith(fontSize: AdHocWorkerCard._smallSize, height: AdHocWorkerCard._smallHeight);
+    final expandedNote = small?.copyWith(
+      height: AdHocWorkerCard._noteHeight,
+      color: Colors.white.withValues(alpha: 0.85),
+    );
+    final titleStyle =
+        t.labelLarge?.copyWith(color: Colors.white, fontSize: AdHocWorkerCard._titleSize, height: AdHocWorkerCard._titleHeight);
     final (_, color) = workerStatusLook(l, w.status);
     final latest = w.running && w.question != null
         ? l.workerAsks(w.question!)
         : w.latest ?? (w.running ? l.workerStarting : null);
-    final meta = _metaText(w);
-    final took = workerDuration(w.elapsed(now));
+    final fullResult = !w.running && w.result != null && w.result!.trim().isNotEmpty ? w.result!.trim() : null;
+    final expandedBody = w.running && w.question != null ? l.workerAsks(w.question!) : (fullResult ?? latest);
+    final meta = AdHocWorkerCard._metaText(w);
+    final took = workerDuration(w.elapsed(widget.now));
+    final hPad = density == AdHocWorkerDensity.detailed ? 12.0 : 10.0;
 
-    final header = Row(
-      children: [
-        WorkerStatusIcon(status: w.status, color: color),
-        const SizedBox(width: 8),
-        if (w.computer) ...[
-          Icon(Icons.desktop_mac_outlined, size: _detailIcon, color: color),
-          const SizedBox(width: 5),
-        ] else if (w.phoneCall) ...[
-          Icon(Icons.phone_in_talk_outlined, size: _detailIcon, color: color),
-          const SizedBox(width: 5),
-        ],
-        Expanded(child: Text(w.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle)),
-        const SizedBox(width: 8),
-        Text(took, maxLines: 1, style: small?.copyWith(color: color)),
-      ],
-    );
+    Widget buildHeader({required bool expanded}) => Row(
+          crossAxisAlignment: expanded ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+          children: [
+            Padding(
+              padding: EdgeInsets.only(top: expanded ? 2 : 0),
+              child: WorkerStatusIcon(status: w.status, color: color),
+            ),
+            const SizedBox(width: 8),
+            if (w.computer) ...[
+              Padding(
+                padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                child: Icon(Icons.desktop_mac_outlined, size: AdHocWorkerCard._detailIcon, color: color),
+              ),
+              const SizedBox(width: 5),
+            ] else if (w.phoneCall) ...[
+              Padding(
+                padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                child: Icon(Icons.phone_in_talk_outlined, size: AdHocWorkerCard._detailIcon, color: color),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Expanded(
+              child: Text(
+                w.title,
+                maxLines: expanded ? null : 1,
+                overflow: expanded ? null : TextOverflow.ellipsis,
+                style: titleStyle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Padding(
+              padding: EdgeInsets.only(top: expanded ? 1 : 0),
+              child: Text(took, maxLines: 1, style: small?.copyWith(color: color)),
+            ),
+          ],
+        );
 
     final compactLine = latest ?? meta;
 
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(
-        horizontal: density == AdHocWorkerDensity.detailed ? 12 : 10,
-        vertical: density.padding,
-      ),
-      decoration: sideCardDecoration(active: w.running),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: switch (density) {
+    List<Widget> buildCollapsedChildren() => switch (density) {
           AdHocWorkerDensity.detailed => [
-              header,
+              buildHeader(expanded: false),
               if (latest != null) ...[
                 const SizedBox(height: 3),
                 fadingWorkerNote(
@@ -366,7 +600,7 @@ class AdHocWorkerCard extends StatelessWidget {
                   children: [
                     Icon(
                       w.computer && (w.model == null || w.model!.isEmpty) ? Icons.folder_outlined : Icons.memory,
-                      size: _detailIcon,
+                      size: AdHocWorkerCard._detailIcon,
                       color: Colors.white38,
                     ),
                     const SizedBox(width: 6),
@@ -383,7 +617,7 @@ class AdHocWorkerCard extends StatelessWidget {
               ],
             ],
           AdHocWorkerDensity.compact => [
-              header,
+              buildHeader(expanded: false),
               if (compactLine != null) ...[
                 const SizedBox(height: 2),
                 fadingWorkerNote(
@@ -398,9 +632,149 @@ class AdHocWorkerCard extends StatelessWidget {
                 ),
               ],
             ],
-          AdHocWorkerDensity.line => [header],
-        },
-      ),
+          AdHocWorkerDensity.line => [buildHeader(expanded: false)],
+        };
+
+    if (!widget.isExpandable) {
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+        decoration: sideCardDecoration(active: w.running),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: buildCollapsedChildren(),
+        ),
+      );
+    }
+
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final resolvedTitle = defaultText.merge(titleStyle);
+    final resolvedSmall = defaultText.merge(small);
+    final tookWidth = measureSingleLineWidth(
+      took,
+      style: resolvedSmall,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    );
+    final badgeWidth = (w.computer || w.phoneCall) ? (AdHocWorkerCard._detailIcon + 5.0) : 0.0;
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
+        final titleWidth = math.max(0.0, contentWidth - AdHocWorkerCard._icon - 8 - badgeWidth - 8 - tookWidth);
+        final metaWidth = math.max(0.0, contentWidth - AdHocWorkerCard._detailIcon - 6);
+
+        final titleOverflows = textExceedsMaxLines(
+          w.title,
+          style: resolvedTitle,
+          maxLines: 1,
+          maxWidth: titleWidth,
+          textDirection: textDirection,
+          textScaler: textScaler,
+        );
+        final bodyHasMore = expandedBody != null &&
+            (expandedBody != latest ||
+                density == AdHocWorkerDensity.line ||
+                textExceedsMaxLines(
+                  expandedBody,
+                  style: resolvedSmall,
+                  maxLines: 1,
+                  maxWidth: contentWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ));
+        final metaHasMore = meta != null &&
+            (density == AdHocWorkerDensity.line ||
+                (density == AdHocWorkerDensity.compact && latest != null) ||
+                textExceedsMaxLines(
+                  meta,
+                  style: resolvedSmall,
+                  maxLines: 1,
+                  maxWidth: metaWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ));
+        final canExpand = titleOverflows || bodyHasMore || metaHasMore;
+        final expanded = canExpand && _wantsExpanded;
+
+        final children = expanded
+            ? <Widget>[
+                buildHeader(expanded: true),
+                if (expandedBody != null) ...[
+                  const SizedBox(height: 4),
+                  w.running
+                      ? fadingWorkerNote(
+                          expandedBody,
+                          Text(
+                            expandedBody,
+                            key: AdHocWorkerCard.expandedBodyKey,
+                            style: expandedNote,
+                          ),
+                        )
+                      : Text(
+                          expandedBody,
+                          key: AdHocWorkerCard.expandedBodyKey,
+                          style: expandedNote,
+                        ),
+                ],
+                if (meta != null) ...[
+                  const SizedBox(height: 5),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          w.computer && (w.model == null || w.model!.isEmpty) ? Icons.folder_outlined : Icons.memory,
+                          size: AdHocWorkerCard._detailIcon,
+                          color: Colors.white38,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          meta,
+                          style: small?.copyWith(color: Colors.white38),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ]
+            : buildCollapsedChildren();
+
+        return MouseRegion(
+          cursor: canExpand ? SystemMouseCursors.click : MouseCursor.defer,
+          onEnter: canExpand ? _onEnter : null,
+          onExit: canExpand || _hovered || _hoverSuppressed ? _onExit : null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: canExpand ? _onTap : null,
+            child: AnimatedContainer(
+              duration: _expandDuration,
+              curve: Curves.easeOutCubic,
+              width: double.infinity,
+              padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+              decoration: sideCardDecoration(active: w.running, highlighted: expanded),
+              child: AnimatedSize(
+                duration: _expandDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topLeft,
+                onEnd: () {
+                  if (expanded) _ensureVisible();
+                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: children,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

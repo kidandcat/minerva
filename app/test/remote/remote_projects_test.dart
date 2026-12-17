@@ -84,8 +84,8 @@ void main() {
     expect(s.stats, ':users: 120 ([green]+15 30d[/green]) · :live: 2.6.0');
     expect(s.icon, 'phone');
     expect(s.worker!.status, 'done');
-    // Only the report's first line travels: it is what the card shows.
-    expect(s.worker!.result, 'Done: shipped');
+    // Full multi-line report travels for expanded cards while latest stays the 1-line summary.
+    expect(s.worker!.result, 'Done: shipped\nlong report…');
     expect(s.worker!.latest, 'Done: shipped');
     // No saved status: the summary, as on the desktop.
     expect(b.projects[2].status, 'Cards');
@@ -170,17 +170,33 @@ void main() {
     expect(b.known, isFalse);
   });
 
-  test('long texts are cut before they travel', () {
-    final j = SentProjects.workerToJson(WorkerInfo(
+  test('long texts keep full content up to generous safety caps before cutting', () {
+    final medium = 'p' * 800;
+    final jMedium = SentProjects.workerToJson(WorkerInfo(
       id: 1,
       title: 't',
       status: 'running',
       started: _t0,
-      progress: 'p' * 2000,
+      progress: medium,
+      question: '¿Confirmas desplegar ahora?',
     ));
-    expect((j['progress'] as String).length, lessThan(410));
-    expect(j.containsKey('result'), isFalse);
-    expect(j.containsKey('finished'), isFalse);
+    expect(jMedium['progress'], medium);
+    expect(jMedium['question'], '¿Confirmas desplegar ahora?');
+    expect(jMedium.containsKey('result'), isFalse);
+    expect(jMedium.containsKey('finished'), isFalse);
+
+    final huge = 'p' * 10000;
+    final jHuge = SentProjects.workerToJson(WorkerInfo(
+      id: 2,
+      title: 't',
+      status: 'done',
+      started: _t0,
+      finished: _t0.add(const Duration(minutes: 1)),
+      progress: huge,
+      result: huge,
+    ));
+    expect((jHuge['progress'] as String).length, SentProjects.maxProgressChars + 1);
+    expect((jHuge['result'] as String).length, SentProjects.maxResultChars + 1);
   });
 
   testWidgets('the phone lists what is in progress first, clearly marked', (tester) async {
@@ -421,6 +437,257 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('30 docs/mes'), findsNothing);
     expect(find.textContaining('Nano Banana 3'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('mobile expanded running project worker and ad-hoc worker cards show full multi-line text without 3-line truncation',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    const longRunningTitle =
+        'Reconstrucción completa del motor de física 3D, IA de animales y paridad total del servidor en producción';
+    final longProgress = List.generate(
+      8,
+      (i) => 'Paso ${i + 1}: verificando sincronización de entidades, colisiones y eventos en el servidor remoto.',
+    ).join('\n');
+    const longAdHocTitle =
+        'Auditoría exhaustiva de memoria, red y tiempos de respuesta en todos los servicios activos del entorno';
+    final longAdHocProgress = List.generate(
+      7,
+      (i) => 'Línea de progreso ${i + 1}: revisando trazas y métricas sin recorte en el móvil.',
+    ).join('\n');
+    final longReport = [
+      'Hecho: desplegado y verificado en producción.',
+      for (var i = 1; i <= 8; i++)
+        'Detalle $i: resultado completo de la verificación automática con enlaces y notas finales.',
+    ].join('\n');
+
+    final wire = jsonDecode(jsonEncode({
+      't': 'projects',
+      ...SentProjects.message(
+        [
+          ProjectInfo(
+            name: 'kernite3d',
+            summary: 'Motor 3D',
+            status: 'En desarrollo activo',
+            modified: _t0,
+            worker: WorkerInfo(
+              id: 750,
+              title: longRunningTitle,
+              status: 'running',
+              started: _t0,
+              model: 'Claude · Opus 5.5',
+              project: 'kernite3d',
+              progress: longProgress,
+            ),
+            runningWorkers: [
+              WorkerInfo(
+                id: 750,
+                title: longRunningTitle,
+                status: 'running',
+                started: _t0,
+                model: 'Claude · Opus 5.5',
+                project: 'kernite3d',
+                progress: longProgress,
+              ),
+            ],
+          ),
+        ],
+        [
+          WorkerInfo(
+            id: 751,
+            title: longAdHocTitle,
+            status: 'running',
+            started: _t0,
+            model: 'Antigravity · Gemini 4',
+            progress: longAdHocProgress,
+          ),
+          WorkerInfo(
+            id: 748,
+            title: 'Informe completo de migración',
+            status: 'done',
+            started: _t0.subtract(const Duration(minutes: 10)),
+            finished: _t0.subtract(const Duration(minutes: 2)),
+            model: 'Claude · Opus 5.5',
+            result: longReport,
+          ),
+        ],
+      ),
+    })) as Map<String, dynamic>;
+
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage(wire);
+
+    Future<void> settleFrames() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump(const Duration(milliseconds: 260));
+    }
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await settleFrames();
+    expect(tester.takeException(), isNull);
+
+    final runningProjectCard = find.byKey(const ValueKey('p:kernite3d:750'));
+    final runningAdHocCard = find.byKey(const ValueKey('w:751'));
+    final finishedAdHocCard = find.byKey(const ValueKey('w:748'));
+    expect(runningProjectCard, findsOneWidget);
+    expect(runningAdHocCard, findsOneWidget);
+    expect(finishedAdHocCard, findsOneWidget);
+
+    final collapsedRunningProjectH = tester.getSize(runningProjectCard).height;
+    final collapsedRunningAdHocH = tester.getSize(runningAdHocCard).height;
+    final collapsedFinishedAdHocH = tester.getSize(finishedAdHocCard).height;
+
+    // Collapsed cards stay compact; multi-line report details stay hidden until expanded.
+    expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
+    expect(find.byKey(AdHocWorkerCard.expandedBodyKey), findsNothing);
+    expect(find.textContaining('Detalle 8:'), findsNothing);
+
+    // 1. Tap running project worker -> expands full title and full 8-line progress note (no maxLines).
+    await tester.tap(runningProjectCard);
+    await settleFrames();
+    expect(tester.takeException(), isNull);
+    final activeTitle = tester.widget<Text>(find.byKey(ProjectCard.activeTitleKey));
+    final activeNote = tester.widget<Text>(find.byKey(ProjectCard.activeNoteKey));
+    expect(activeTitle.maxLines, isNull);
+    expect(activeTitle.overflow, isNull);
+    expect(activeNote.maxLines, isNull);
+    expect(activeNote.overflow, isNull);
+    expect(activeNote.data, longProgress);
+    // Must grow well beyond a 3-line truncation.
+    expect(tester.getSize(runningProjectCard).height, greaterThan(collapsedRunningProjectH + 100));
+
+    // Scroll down in ListView so the running ad-hoc worker is in view, then tap it -> accordion switches.
+    await tester.drag(find.byType(ListView), const Offset(0, -350));
+    await settleFrames();
+    await tester.tap(runningAdHocCard);
+    await settleFrames();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
+    final runningAdHocBody = tester.widget<Text>(find.byKey(AdHocWorkerCard.expandedBodyKey));
+    expect(runningAdHocBody.maxLines, isNull);
+    expect(runningAdHocBody.overflow, isNull);
+    expect(runningAdHocBody.data, longAdHocProgress);
+    expect(tester.widget<Text>(find.text(longAdHocTitle)).maxLines, isNull);
+    expect(tester.getSize(runningAdHocCard).height, greaterThan(collapsedRunningAdHocH + 100));
+
+    // Scroll down to finished ad-hoc worker (past the tall expanded running ad-hoc card) and tap.
+    await tester.scrollUntilVisible(finishedAdHocCard, 250, scrollable: find.byType(Scrollable).first);
+    await settleFrames();
+    await tester.tap(finishedAdHocCard);
+    await settleFrames();
+    expect(tester.takeException(), isNull);
+    final finishedBody = tester.widget<Text>(find.byKey(AdHocWorkerCard.expandedBodyKey));
+    expect(finishedBody.maxLines, isNull);
+    expect(finishedBody.overflow, isNull);
+    expect(finishedBody.data, contains('Detalle 8:'));
+    expect(tester.getSize(finishedAdHocCard).height, greaterThan(collapsedFinishedAdHocH + 120));
+
+    // Tap header area of the tall expanded card -> collapses cleanly back to compact mode.
+    await tester.tapAt(tester.getTopLeft(finishedAdHocCard) + const Offset(40, 20));
+    await settleFrames();
+    expect(find.byKey(AdHocWorkerCard.expandedBodyKey), findsNothing);
+    expect(tester.getSize(finishedAdHocCard).height, closeTo(collapsedFinishedAdHocH, 0.5));
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('mobile expanded idle project card shows full >500-char multi-line status without truncation and scrolls cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final tabekalStatus = List.generate(
+      10,
+      (i) => 'Tabekal hito ${i + 1}: despliegue verificado en iOS, Android y servidor de producción sin errores.',
+    ).join('\n');
+    final minervaStatus = List.generate(
+      10,
+      (i) => 'Minerva hito ${i + 1}: sincronización completa y tarjetas móviles expandibles sin corte.',
+    ).join('\n');
+    expect(tabekalStatus.length, greaterThan(700));
+    expect(minervaStatus.length, greaterThan(700));
+
+    final wire = jsonDecode(jsonEncode({
+      't': 'projects',
+      ...SentProjects.message(
+        [
+          ProjectInfo(
+            name: 'tabekal',
+            summary: 'App de nutrición',
+            status: tabekalStatus,
+            stats: ':users: 320 ([green]+42 30d[/green]) · :live: 2.1.0',
+            icon: 'phone',
+            modified: _t0,
+          ),
+          ProjectInfo(
+            name: 'minerva',
+            summary: 'Asistente de voz',
+            status: minervaStatus,
+            icon: 'ai',
+            modified: _t0.subtract(const Duration(hours: 1)),
+          ),
+        ],
+        const [],
+      ),
+    })) as Map<String, dynamic>;
+
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage(wire);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    final tabekalCard = find.byKey(const ValueKey('p:tabekal'));
+    final minervaCard = find.byKey(const ValueKey('p:minerva'));
+    final collapsedTabekalH = tester.getSize(tabekalCard).height;
+    final collapsedMinervaH = tester.getSize(minervaCard).height;
+
+    // Collapsed: tabekal shows stats only (status hidden), minerva keeps 2-line limit.
+    expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+    expect(
+      tester.widget<ProjectStatusText>(find.descendant(of: minervaCard, matching: find.byType(ProjectStatusText))).maxLines,
+      2,
+    );
+
+    // Tap project with stats + very long status -> full status rendered with maxLines == null.
+    await tester.tap(tabekalCard);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final expandedStatus = tester.widget<ProjectStatusText>(find.byKey(ProjectCard.expandedStatusKey));
+    expect(expandedStatus.maxLines, isNull);
+    expect(expandedStatus.text, tabekalStatus);
+    expect(tester.getSize(tabekalCard).height, greaterThan(collapsedTabekalH + 200));
+
+    // Scroll down past the tall expanded tabekal card to minerva and expand plain-status project (no stats).
+    await tester.scrollUntilVisible(minervaCard, 250, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.tap(minervaCard);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final minervaStatusWidget = tester.widget<ProjectStatusText>(
+      find.descendant(of: minervaCard, matching: find.byType(ProjectStatusText)),
+    );
+    expect(minervaStatusWidget.maxLines, isNull);
+    expect(minervaStatusWidget.text, minervaStatus);
+    expect(tester.getSize(minervaCard).height, greaterThan(collapsedMinervaH + 200));
 
     await tester.pumpWidget(const SizedBox());
   });

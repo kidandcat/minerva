@@ -545,5 +545,62 @@ void main() {
       expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
       expect(tester.getSize(plainCard).height, greaterThan(collapsedPlain + 20));
     });
+
+    testWidgets('active running-worker ProjectCard stays compact collapsed and expands full title and note on tap',
+        (tester) async {
+      const longTitle = 'Migración del backend a Kernite con pruebas';
+      final longProgress = List.generate(
+        5,
+        (i) => 'Paso ${i + 1}: pruebas OK.',
+      ).join('\n');
+      final worker = WorkerInfo(
+        id: 42,
+        title: longTitle,
+        status: 'running',
+        started: _t0.subtract(const Duration(minutes: 2)),
+        model: 'Claude · Opus 5.5',
+        project: 'kernite3d',
+        progress: longProgress,
+      );
+      final proj = _project('kernite3d', 'En marcha', worker: worker);
+
+      Future<void> settleFrames() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+      }
+
+      for (final density in [ProjectDensity.full, ProjectDensity.snug]) {
+        await tester.pumpWidget(_cardHarness(
+          SingleChildScrollView(
+            child: ProjectCard(key: ValueKey('active-$density'), project: proj, density: density, now: _t0),
+          ),
+          width: 260,
+        ));
+        await settleFrames();
+
+        final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+        final collapsedH = tester.getSize(find.byType(ProjectCard)).height;
+        expect(collapsedH, lessThanOrEqualTo(ProjectCard.extent(proj, density, scaler) + 0.01),
+            reason: 'collapsed active $density exceeded extent');
+        expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
+
+        await tester.tap(find.byType(ProjectCard));
+        await settleFrames();
+
+        final note = tester.widget<Text>(find.byKey(ProjectCard.activeNoteKey));
+        final title = tester.widget<Text>(find.byKey(ProjectCard.activeTitleKey));
+        expect(note.maxLines, isNull);
+        expect(note.overflow, isNull);
+        expect(note.data, longProgress);
+        expect(title.maxLines, isNull);
+        expect(title.overflow, isNull);
+        expect(tester.getSize(find.byType(ProjectCard)).height, greaterThan(collapsedH + 40));
+
+        await tester.tap(find.byType(ProjectCard));
+        await settleFrames();
+        expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
+        expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedH, 0.5));
+      }
+    });
   });
 }

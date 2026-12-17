@@ -104,13 +104,23 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                   )),
                 for (final w in runningAdHoc)
                   gap(AdHocWorkerCard(
-                      key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
+                    key: ValueKey('w:${w.id}'),
+                    worker: w,
+                    density: AdHocWorkerDensity.detailed,
+                    now: now,
+                    expansion: _expansion,
+                  )),
               ],
               if (finishedAdHoc.isNotEmpty) ...[
                 _Section(l.projectsRecentWorkers),
                 for (final w in finishedAdHoc)
                   gap(AdHocWorkerCard(
-                      key: ValueKey('w:${w.id}'), worker: w, density: AdHocWorkerDensity.detailed, now: now)),
+                    key: ValueKey('w:${w.id}'),
+                    worker: w,
+                    density: AdHocWorkerDensity.detailed,
+                    now: now,
+                    expansion: _expansion,
+                  )),
               ],
               if (genericTodos.isNotEmpty)
                 Padding(

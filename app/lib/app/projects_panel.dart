@@ -12,6 +12,7 @@ import 'main_view.dart';
 import 'project_icons.dart';
 import 'project_status_text.dart';
 import 'workers_panel.dart';
+export 'workers_panel.dart' show ProjectCardExpansion;
 
 typedef ProjectsBoardLayout = ({
   ProjectDensity density,
@@ -481,57 +482,6 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   }
 }
 
-/// Coordinates accordion-style expansion across a group of [ProjectCard]s so at most one card
-/// is expanded (via hover or tap/click) at any time.
-class ProjectCardExpansion extends ChangeNotifier {
-  String? _id;
-  bool _pinned = false;
-
-  /// Identifier of the currently expanded card, or null when all cards are collapsed.
-  String? get expandedId => _id;
-
-  /// Whether the currently expanded card is pinned by tap/click (rather than hover-only).
-  bool get isPinned => _pinned;
-
-  bool isExpanded(String id) => _id == id;
-
-  void hoverEnter(String id) {
-    if (_id == id) return;
-    _id = id;
-    _pinned = false;
-    notifyListeners();
-  }
-
-  void hoverExit(String id) {
-    if (_id == id && !_pinned) {
-      _id = null;
-      notifyListeners();
-    }
-  }
-
-  /// Toggles pin for [id]. Returns true when this tap collapsed [id] (so the card can suppress
-  /// immediate hover re-expansion until the pointer leaves).
-  bool toggleTap(String id) {
-    if (_id == id && _pinned) {
-      _id = null;
-      _pinned = false;
-      notifyListeners();
-      return true;
-    }
-    _id = id;
-    _pinned = true;
-    notifyListeners();
-    return false;
-  }
-
-  void clear() {
-    if (_id == null) return;
-    _id = null;
-    _pinned = false;
-    notifyListeners();
-  }
-}
-
 /// A project's card in [ProjectsPanel] or [RemoteProjectsPage], at a [ProjectDensity].
 ///
 /// Idle cards permanently show up to [collapsedMaxLines] (2) lines of [ProjectInfo.stats] when
@@ -556,6 +506,8 @@ class ProjectCard extends StatefulWidget {
   static const expandedStatsKey = ValueKey('project-expanded-stats');
   static const expandedStatusKey = ValueKey('project-expanded-status');
   static const expandedTodosKey = ValueKey('project-expanded-todos');
+  static const activeTitleKey = ValueKey('project-active-title');
+  static const activeNoteKey = ValueKey('project-active-note');
 
   /// Key for the numeric to-do badge pill on a project card's header.
   static ValueKey<String> todoBadgeKey(String projectName) => ValueKey('project-todo-badge-$projectName');
@@ -720,14 +672,7 @@ class _ProjectCardState extends State<ProjectCard> {
 
   void _ensureVisible() {
     if (!mounted) return;
-    if (Scrollable.maybeOf(context) != null) {
-      Scrollable.ensureVisible(
-        context,
-        duration: const Duration(milliseconds: 140),
-        curve: Curves.easeOutCubic,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-      );
-    }
+    scrollCardIntoView(context);
   }
 
   @override
@@ -834,124 +779,204 @@ class _ProjectCardState extends State<ProjectCard> {
       final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
       final latest = active.question != null ? l.workerAsks(active.question!) : active.latest ?? l.workerStarting;
       final meta = active.model ?? '';
-      final canExpandActive = openTodos.isNotEmpty;
-      final expandedActive = canExpandActive && _wantsExpanded;
-      final children = switch (density) {
-        ProjectDensity.full => [
-            header,
-            const SizedBox(height: 4),
-            if (active.computer)
-              Row(
-                children: [
-                  const Icon(Icons.desktop_mac_outlined, size: ProjectCard._detailIcon, color: kPresenceWorkerAccent),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      active.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: small?.copyWith(color: Colors.white),
-                    ),
-                  ),
-                ],
-              )
-            else
-              Text(
-                active.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: small?.copyWith(color: Colors.white),
-              ),
-            const SizedBox(height: 3),
-            fadingWorkerNote(
-              latest,
-              Text(
-                latest,
-                key: ValueKey(latest),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: note?.copyWith(color: Colors.white70),
-              ),
+      final textDirection = Directionality.of(context);
+      final textScaler = MediaQuery.textScalerOf(context);
+      final resolvedSmall = defaultText.merge(small);
+      final resolvedNote = defaultText.merge(note);
+      final titleIcon = active.computer
+          ? Icons.desktop_mac_outlined
+          : (active.phoneCall ? Icons.phone_in_talk_outlined : null);
+
+      Widget buildActiveTitle({required bool expanded}) {
+        final text = Text(
+          active.title,
+          key: expanded ? ProjectCard.activeTitleKey : null,
+          maxLines: expanded ? null : 1,
+          overflow: expanded ? null : TextOverflow.ellipsis,
+          style: small?.copyWith(color: Colors.white),
+        );
+        if (titleIcon == null) return text;
+        return Row(
+          crossAxisAlignment: expanded ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+          children: [
+            Padding(
+              padding: EdgeInsets.only(top: expanded ? 2 : 0),
+              child: Icon(titleIcon, size: ProjectCard._detailIcon, color: kPresenceWorkerAccent),
             ),
-            if (meta.isNotEmpty) ...[
-              const SizedBox(height: 5),
-              Row(
-                children: [
-                  const Icon(Icons.memory, size: ProjectCard._detailIcon, color: Colors.white38),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      meta,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: small?.copyWith(color: Colors.white38),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+            const SizedBox(width: 5),
+            Expanded(child: text),
           ],
-        ProjectDensity.snug || ProjectDensity.line => [
-            header,
-            const SizedBox(height: 2),
-            Text.rich(
-              TextSpan(children: [
-                TextSpan(text: active.title, style: const TextStyle(color: Colors.white70)),
-                if (meta.isNotEmpty) TextSpan(text: ' · $meta', style: const TextStyle(color: Colors.white38)),
-              ]),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: small,
-            ),
-            const SizedBox(height: 2),
-            fadingWorkerNote(
-              latest,
-              Text(
-                latest,
-                key: ValueKey(latest),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: small?.copyWith(color: Colors.white60),
-              ),
-            ),
-          ],
-      };
-      if (canExpandActive) {
-        children.add(
-          AnimatedSize(
-            duration: _expandDuration,
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topLeft,
-            onEnd: () {
-              if (expandedActive) _ensureVisible();
-            },
-            child: SizedBox(
-              width: double.infinity,
-              child: expandedActive ? buildTodosSection(showDivider: true) : const SizedBox.shrink(),
-            ),
-          ),
         );
       }
-      final card = Container(
-        width: double.infinity,
-        padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
-        decoration: sideCardDecoration(active: true, highlighted: expandedActive),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: children,
-        ),
-      );
-      if (!canExpandActive) return card;
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: _onEnter,
-        onExit: _onExit,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _onTap,
-          child: card,
-        ),
+
+      Widget buildActiveMeta({required bool expanded}) => Row(
+            crossAxisAlignment: expanded ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+            children: [
+              Padding(
+                padding: EdgeInsets.only(top: expanded ? 2 : 0),
+                child: const Icon(Icons.memory, size: ProjectCard._detailIcon, color: Colors.white38),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  meta,
+                  maxLines: expanded ? null : 1,
+                  overflow: expanded ? null : TextOverflow.ellipsis,
+                  style: small?.copyWith(color: Colors.white38),
+                ),
+              ),
+            ],
+          );
+
+      return LayoutBuilder(
+        builder: (context, box) {
+          final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
+          final titleWidth = titleIcon != null
+              ? math.max(0.0, contentWidth - ProjectCard._detailIcon - 5)
+              : contentWidth;
+          final metaWidth = math.max(0.0, contentWidth - ProjectCard._detailIcon - 6);
+          final textOverflows = switch (density) {
+            ProjectDensity.full => textExceedsMaxLines(
+                  active.title,
+                  style: resolvedSmall,
+                  maxLines: 1,
+                  maxWidth: titleWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ) ||
+                textExceedsMaxLines(
+                  latest,
+                  style: resolvedNote,
+                  maxLines: 2,
+                  maxWidth: contentWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ) ||
+                (meta.isNotEmpty &&
+                    textExceedsMaxLines(
+                      meta,
+                      style: resolvedSmall,
+                      maxLines: 1,
+                      maxWidth: metaWidth,
+                      textDirection: textDirection,
+                      textScaler: textScaler,
+                    )),
+            ProjectDensity.snug || ProjectDensity.line => textExceedsMaxLines(
+                  meta.isNotEmpty ? '${active.title} · $meta' : active.title,
+                  style: resolvedSmall,
+                  maxLines: 1,
+                  maxWidth: contentWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ) ||
+                textExceedsMaxLines(
+                  latest,
+                  style: resolvedSmall,
+                  maxLines: 1,
+                  maxWidth: contentWidth,
+                  textDirection: textDirection,
+                  textScaler: textScaler,
+                ),
+          };
+          final canExpandActive = openTodos.isNotEmpty || textOverflows;
+          final expandedActive = canExpandActive && _wantsExpanded;
+
+          final children = expandedActive
+              ? <Widget>[
+                  header,
+                  const SizedBox(height: 4),
+                  buildActiveTitle(expanded: true),
+                  const SizedBox(height: 4),
+                  Text(
+                    latest,
+                    key: ProjectCard.activeNoteKey,
+                    style: note?.copyWith(color: Colors.white.withValues(alpha: 0.85)),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    buildActiveMeta(expanded: true),
+                  ],
+                  if (openTodos.isNotEmpty) buildTodosSection(showDivider: true),
+                ]
+              : switch (density) {
+                  ProjectDensity.full => <Widget>[
+                      header,
+                      const SizedBox(height: 4),
+                      buildActiveTitle(expanded: false),
+                      const SizedBox(height: 3),
+                      fadingWorkerNote(
+                        latest,
+                        Text(
+                          latest,
+                          key: ValueKey(latest),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: note?.copyWith(color: Colors.white70),
+                        ),
+                      ),
+                      if (meta.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        buildActiveMeta(expanded: false),
+                      ],
+                    ],
+                  ProjectDensity.snug || ProjectDensity.line => <Widget>[
+                      header,
+                      const SizedBox(height: 2),
+                      Text.rich(
+                        TextSpan(children: [
+                          TextSpan(text: active.title, style: const TextStyle(color: Colors.white70)),
+                          if (meta.isNotEmpty) TextSpan(text: ' · $meta', style: const TextStyle(color: Colors.white38)),
+                        ]),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: small,
+                      ),
+                      const SizedBox(height: 2),
+                      fadingWorkerNote(
+                        latest,
+                        Text(
+                          latest,
+                          key: ValueKey(latest),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: small?.copyWith(color: Colors.white60),
+                        ),
+                      ),
+                    ],
+                };
+
+          final card = AnimatedContainer(
+            duration: _expandDuration,
+            curve: Curves.easeOutCubic,
+            width: double.infinity,
+            padding: EdgeInsets.symmetric(horizontal: hPad, vertical: density.padding),
+            decoration: sideCardDecoration(active: true, highlighted: expandedActive),
+            child: AnimatedSize(
+              duration: _expandDuration,
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              onEnd: () {
+                if (expandedActive) _ensureVisible();
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: children,
+              ),
+            ),
+          );
+
+          return MouseRegion(
+            cursor: canExpandActive ? SystemMouseCursors.click : MouseCursor.defer,
+            onEnter: canExpandActive ? _onEnter : null,
+            onExit: canExpandActive || _hovered || _hoverSuppressed ? _onExit : null,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: canExpandActive ? _onTap : null,
+              child: card,
+            ),
+          );
+        },
       );
     }
 

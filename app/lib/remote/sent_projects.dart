@@ -6,8 +6,9 @@ import '../workers/workers.dart';
 /// The desktop's projects and workers board as it travels to the phone (the `projects` message,
 /// see protocol.dart), and as the phone keeps it for its projects page.
 ///
-/// Times are ms since epoch. Long texts are cut: the phone shows up to 3 lines of status (tap to
-/// expand) and the first line of a report.
+/// Times are ms since epoch. Safety caps keep WebSocket payloads bounded while still sending
+/// full project statuses, worker progress notes, and multi-line worker reports so expanded cards
+/// on the phone show the complete content without cutting off after a few lines.
 class SentProjects extends ChangeNotifier {
   /// The desktop has sent its board (a desktop from before there was one never does).
   bool known = false;
@@ -115,6 +116,14 @@ class SentProjects extends ChangeNotifier {
       runningAdHoc.length +
       projects.fold(0, (n, p) => n + (p.runningWorkers.isNotEmpty ? p.runningWorkers.length : (p.running ? 1 : 0)));
 
+  static const maxTitleChars = 500;
+  static const maxProgressChars = 4000;
+  static const maxResultChars = 4000;
+  static const maxStatusChars = 4000;
+  static const maxStatsChars = 1000;
+  static const maxSummaryChars = 1000;
+  static const maxTodoChars = 1000;
+
   static String? _cut(String? s, int most) {
     if (s == null) return null;
     final t = s.trim();
@@ -123,15 +132,15 @@ class SentProjects extends ChangeNotifier {
 
   static Map<String, Object?> workerToJson(WorkerInfo w) => {
         'id': w.id,
-        'title': _cut(w.title, 200),
+        'title': _cut(w.title, maxTitleChars),
         'status': w.status,
         'started': w.started.millisecondsSinceEpoch,
         if (w.finished != null) 'finished': w.finished!.millisecondsSinceEpoch,
         if (w.model != null) 'model': w.model,
         if (w.project != null) 'project': w.project,
-        if (w.progress != null) 'progress': _cut(w.progress, 400),
-        // Only its first line is shown (the outcome, see WorkerInfo.latest).
-        if (w.result?.trim().split('\n').first case final first? when first.isNotEmpty) 'result': _cut(first, 300),
+        if (w.progress != null && w.progress!.trim().isNotEmpty) 'progress': _cut(w.progress, maxProgressChars),
+        if (w.result != null && w.result!.trim().isNotEmpty) 'result': _cut(w.result, maxResultChars),
+        if (w.question != null && w.question!.trim().isNotEmpty) 'question': _cut(w.question, maxProgressChars),
         if (w.computer) 'computer': true,
         if (w.phoneCall) 'phone_call': true,
       };
@@ -151,6 +160,7 @@ class SentProjects extends ChangeNotifier {
         result: j['result'] as String?,
         computer: j['computer'] == true,
         phoneCall: j['phone_call'] == true,
+        question: j['question'] as String?,
       );
     }
     return null;
@@ -158,10 +168,10 @@ class SentProjects extends ChangeNotifier {
 
   static Map<String, Object?> projectToJson(ProjectInfo p) => {
         'name': p.name,
-        'summary': _cut(p.summary, 200),
-        'status': _cut(p.status, 500),
+        'summary': _cut(p.summary, maxSummaryChars),
+        'status': _cut(p.status, maxStatusChars),
         if (p.statusUpdated != null) 'status_at': p.statusUpdated!.millisecondsSinceEpoch,
-        if (p.stats != null && p.stats!.trim().isNotEmpty) 'stats': _cut(p.stats, 500),
+        if (p.stats != null && p.stats!.trim().isNotEmpty) 'stats': _cut(p.stats, maxStatsChars),
         if (p.icon != null && p.icon!.isNotEmpty) 'icon': p.icon,
         if (p.todos.isNotEmpty) 'todos': [for (final t in p.todos) todoToJson(t)],
         'modified': p.modified.millisecondsSinceEpoch,
@@ -201,7 +211,7 @@ class SentProjects extends ChangeNotifier {
 
   static Map<String, Object?> todoToJson(TodoItem t) => {
         'id': t.id,
-        'text': _cut(t.text, 300),
+        'text': _cut(t.text, maxTodoChars),
         'created_at': t.createdAt.millisecondsSinceEpoch,
       };
 
