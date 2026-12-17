@@ -58,7 +58,10 @@ class Workers extends ToolProvider with ChangeNotifier {
     String Function()? defaultLanguage,
     String? phoneCallExecutable,
     bool Function()? phoneCallAvailable,
+    String? incomingCallPromptPath,
     this.phoneCallStopGrace = PhoneCallWorker.defaultStopGrace,
+    this.incomingListenerPauseTimeout = PhoneCallWorker.defaultPauseTimeout,
+    this.incomingListenerReconnectDelay = const Duration(seconds: 5),
     this.computerWaitTimeout = const Duration(minutes: 5),
     this.askTimeout = const Duration(minutes: 14),
   })  : limits = limits ?? ProviderLimits(),
@@ -72,7 +75,8 @@ class Workers extends ToolProvider with ChangeNotifier {
         phoneCallAvailable = phoneCallAvailable ??
             (() => PhoneCallWorker.isAvailable(
                   executable: phoneCallExecutable ?? PhoneCallWorker.defaultExecutable(),
-                )) {
+                )),
+        incomingCallPromptPath = incomingCallPromptPath ?? PhoneCallWorker.defaultIncomingPromptPath(projects.dir) {
     // Workers that were running when the app closed are gone; message_worker resumes them.
     store.db.execute("UPDATE workers SET status = 'interrupted' WHERE status = 'running'");
   }
@@ -116,10 +120,19 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// When false, `phone_call` is omitted from [tools] (and therefore from ToolCatalog / More tools).
   final bool Function() phoneCallAvailable;
 
+  /// Path to the editable Markdown system prompt reloaded on every incoming phone call.
+  final String incomingCallPromptPath;
+
   /// Grace period after SIGTERM before escalating to SIGKILL when stopping a `phone_call` worker.
   final Duration phoneCallStopGrace;
 
-  /// Injectable process starter for `phone_call` workers in tests.
+  /// Max wait for the incoming-call listener to yield the serial port before an outbound call starts.
+  final Duration incomingListenerPauseTimeout;
+
+  /// Delay before restarting the incoming-call listener after an unexpected process exit.
+  final Duration incomingListenerReconnectDelay;
+
+  /// Injectable process starter for `phone_call` workers and incoming-call listener in tests.
   @visibleForTesting
   PhoneCallProcessStarter? startPhoneCallProcess;
 
@@ -179,14 +192,31 @@ class Workers extends ToolProvider with ChangeNotifier {
 
   final _running = <int, _Worker>{};
   final _phoneCalls = <int, ActivePhoneCall>{};
+  IncomingCallListener? _incomingListener;
+  int? _activeIncomingCallId;
+  String _activeIncomingCallTitle = '';
+  String _activeIncomingCallFrom = '';
+  String _activeIncomingCallLang = 'es';
+  String _activeIncomingCallProgress = '';
+  bool _activeIncomingCallStopping = false;
   _ScreenSlot? _screenSlot;
   final _screenQueue = <_ScreenWaiter>[];
   bool _disposed = false;
 
-  int get runningCount => _running.length + _phoneCalls.length;
+  /// Whether the background incoming-call auto-answer listener is enabled.
+  bool get incomingCallsEnabled => _incomingListener?.enabled ?? false;
+
+  /// Whether an incoming phone call is currently in progress.
+  bool get incomingCallActive => _activeIncomingCallId != null;
+
+  int get runningCount => _running.length + _phoneCalls.length + (_activeIncomingCallId != null ? 1 : 0);
 
   /// Ids of the running workers, oldest first.
-  Iterable<int> get runningIds => [..._running.keys, ..._phoneCalls.keys];
+  Iterable<int> get runningIds => [
+        ..._running.keys,
+        ..._phoneCalls.keys,
+        ?_activeIncomingCallId,
+      ];
 
   /// The host tools a computer-use worker keeps: commands and files (open -a, osascript, saving
   /// what it found), vault_list for {{vault:name.field}} placeholders and vault_save (e.g. a key it
@@ -839,7 +869,174 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
   /// Whether worker [id] is a native `phone_call` worker (running or not).
   bool isPhoneCall(int id) =>
       _phoneCalls.containsKey(id) ||
+      id == _activeIncomingCallId ||
       store.db.select('SELECT kind FROM workers WHERE id = ?', [id]).firstOrNull?['kind'] == _phoneCallKind;
+
+  /// Enables or disables automatic answering of incoming HFP phone calls (`minerva-call --listen`).
+  Future<void> setIncomingCallsEnabled(bool on) async {
+    if (_disposed) return;
+    if (!on) {
+      await _incomingListener?.stop();
+      notifyListeners();
+      return;
+    }
+    final listener = _incomingListener ??= _buildIncomingListener();
+    await listener.start();
+    notifyListeners();
+  }
+
+  /// Re-evaluates hardware/vault keys and starts the incoming listener if enabled and idle.
+  void refreshIncomingCallListener() {
+    if (_disposed) return;
+    unawaited(_incomingListener?.refresh());
+  }
+
+  IncomingCallListener _buildIncomingListener() => IncomingCallListener(
+        startProcess: (exe, args, {environment}) {
+          final starter = startPhoneCallProcess ??
+              (String e, List<String> a, {Map<String, String>? environment}) =>
+                  Process.start(e, a, environment: environment);
+          return starter(exe, args, environment: environment);
+        },
+        resolveLaunch: () {
+          if (!phoneCallAvailable()) return null;
+          if (startPhoneCallProcess == null && !File(phoneCallExecutable).existsSync()) return null;
+          final elevenKey = elevenLabsApiKey?.call()?.trim();
+          final geminiKey = geminiApiKey?.call()?.trim();
+          final hasEleven = elevenKey != null && elevenKey.isNotEmpty;
+          final hasGemini = geminiKey != null && geminiKey.isNotEmpty;
+          if (!hasEleven && !hasGemini) return null;
+          final provider = hasEleven ? PhoneCallWorker.providerElevenLabs : PhoneCallWorker.providerGemini;
+          final fallbackLang = defaultLanguage().trim();
+          final lang = fallbackLang.isNotEmpty ? fallbackLang : 'es';
+          final model = PhoneCallWorker.defaultModelFor(provider);
+          final voice = PhoneCallWorker.defaultVoiceFor(provider);
+          final cliArgs = PhoneCallWorker.buildListenArguments(
+            provider: provider,
+            promptFile: incomingCallPromptPath,
+            lang: lang,
+            model: model,
+            voice: voice,
+          );
+          final env = <String, String>{
+            ...Platform.environment,
+            if (hasEleven) 'ELEVENLABS_API_KEY': elevenKey,
+            if (hasGemini) 'GEMINI_API_KEY': geminiKey,
+            'PYTHONUNBUFFERED': '1',
+          };
+          return (executable: phoneCallExecutable, arguments: cliArgs, environment: env, lang: lang);
+        },
+        onIncomingCall: _onIncomingCallStarted,
+        onCallActive: _onIncomingCallActive,
+        onCallProgress: _onIncomingCallProgress,
+        onCallMissed: _onIncomingCallMissed,
+        onCallEnded: _onIncomingCallEnded,
+        pauseTimeout: incomingListenerPauseTimeout,
+        reconnectDelay: incomingListenerReconnectDelay,
+      );
+
+  void _onIncomingCallStarted({
+    required String from,
+    required String provider,
+    required String model,
+    required String lang,
+  }) {
+    if (_disposed) return;
+    final en = lang.trim().toLowerCase().startsWith('en');
+    final title = en ? 'Incoming call ($from)' : 'Llamada entrante ($from)';
+    final modelLabel = PhoneCallWorker.modelLabel(provider, model);
+    final initialProgress = PhoneCallProgress.answering(lang);
+    store.db.execute(
+      'INSERT INTO workers (title, task, status, session_id, started, model, progress, kind) '
+      "VALUES (?, ?, 'running', 'phone_call_in', ?, ?, ?, ?)",
+      [title, 'Incoming call from $from', Store.now(), modelLabel, initialProgress, _phoneCallKind],
+    );
+    _activeIncomingCallId = store.db.lastInsertRowId;
+    _activeIncomingCallTitle = title;
+    _activeIncomingCallFrom = from;
+    _activeIncomingCallLang = lang;
+    _activeIncomingCallProgress = initialProgress;
+    _activeIncomingCallStopping = false;
+    notifyListeners();
+  }
+
+  void _onIncomingCallActive({required String from}) {
+    if (_disposed) return;
+    final id = _activeIncomingCallId;
+    if (id == null) return;
+    final next = PhoneCallProgress.inCall(_activeIncomingCallLang);
+    if (_activeIncomingCallProgress != next) {
+      _activeIncomingCallProgress = next;
+      store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [next, id]);
+      notifyListeners();
+    }
+  }
+
+  void _onIncomingCallProgress(String next) {
+    if (_disposed) return;
+    final id = _activeIncomingCallId;
+    if (id == null || next == _activeIncomingCallProgress) return;
+    _activeIncomingCallProgress = next;
+    store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [next, id]);
+    notifyListeners();
+  }
+
+  void _onIncomingCallMissed({required String from, required String outcome}) {
+    if (_disposed) return;
+    final id = _activeIncomingCallId;
+    if (id == null) return;
+    final en = _activeIncomingCallLang.trim().toLowerCase().startsWith('en');
+    final note = en ? 'Missed incoming call from $from ($outcome).' : 'Llamada entrante perdida de $from ($outcome).';
+    _activeIncomingCallId = null;
+    _activeIncomingCallStopping = false;
+    store.db.execute(
+      "UPDATE workers SET status = 'stopped', finished = ?, result = ? WHERE id = ?",
+      [Store.now(), note, id],
+    );
+    notifyListeners();
+  }
+
+  void _onIncomingCallEnded(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final from = '${payload['from'] ?? _activeIncomingCallFrom}'.trim();
+    final lang = _activeIncomingCallLang;
+    final en = lang.trim().toLowerCase().startsWith('en');
+    var id = _activeIncomingCallId;
+    var title = _activeIncomingCallTitle;
+    final stopped = _activeIncomingCallStopping;
+
+    if (id == null) {
+      final caller = from.isEmpty ? (en ? 'unknown' : 'desconocido') : from;
+      title = en ? 'Incoming call ($caller)' : 'Llamada entrante ($caller)';
+      final provider = '${payload['provider'] ?? PhoneCallWorker.providerElevenLabs}'.trim();
+      final model = '${payload['model'] ?? PhoneCallWorker.defaultModelFor(provider)}'.trim();
+      store.db.execute(
+        'INSERT INTO workers (title, task, status, session_id, started, model, kind) '
+        "VALUES (?, ?, 'running', 'phone_call_in', ?, ?, ?)",
+        [title, 'Incoming call from $caller', Store.now(), PhoneCallWorker.modelLabel(provider, model), _phoneCallKind],
+      );
+      id = store.db.lastInsertRowId;
+    }
+
+    _activeIncomingCallId = null;
+    _activeIncomingCallStopping = false;
+
+    final built = PhoneCallReport.buildFromPayload(
+      payload,
+      fallbackNumber: from.isEmpty ? (en ? 'unknown' : 'desconocido') : from,
+      lang: lang,
+      stopped: stopped,
+    );
+    final scrubbed = scrub?.call(ToolResult(built.text)).text ?? built.text;
+    final status = stopped ? 'stopped' : (built.done ? 'done' : 'failed');
+    store.db.execute(
+      'UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
+      [status, Store.now(), scrubbed, id],
+    );
+    notifyListeners();
+    if (status == 'stopped') return;
+    notify(report(id, title, done: status == 'done', result: scrubbed));
+  }
 
   /// The workers table's kind of a computer-use worker, phone-call worker, and of a plain worker
   /// restricted from `computer_use` (null: a plain worker with `computer_use`).
@@ -877,6 +1074,12 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       return ToolResult.error(
         'error: phone call worker ${active.id} «${active.title}» is already in progress. '
         'Use stop_worker ${active.id} to hang up first',
+      );
+    }
+    if (_activeIncomingCallId case final incomingId?) {
+      return ToolResult.error(
+        'error: incoming phone call worker $incomingId «$_activeIncomingCallTitle» is already in progress. '
+        'Use stop_worker $incomingId to hang up first',
       );
     }
     final elevenKey = elevenLabsApiKey?.call()?.trim();
@@ -939,10 +1142,17 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       'PYTHONUNBUFFERED': '1',
     };
 
+    final listener = _incomingListener;
+    final pausedIncoming = listener != null && listener.enabled;
+    if (pausedIncoming) {
+      await listener.pause();
+    }
+
     final Process proc;
     try {
       proc = await starter(phoneCallExecutable, cliArgs, environment: env);
     } catch (e) {
+      if (pausedIncoming) unawaited(listener.resume());
       return ToolResult.error('error: failed to start phone_call process: $e');
     }
 
@@ -1007,6 +1217,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       await call.cleanup();
       if (_disposed || call.disposed) return;
       if (_phoneCalls.remove(call.id) == null) return;
+      if (_phoneCalls.isEmpty) unawaited(_incomingListener?.resume());
 
       final built = PhoneCallReport.build(
         to: call.to,
@@ -1737,6 +1948,17 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       call.requestStop(grace: phoneCallStopGrace);
       return true;
     }
+    if (_activeIncomingCallId == id) {
+      _activeIncomingCallStopping = true;
+      final hanging = PhoneCallProgress.hangingUp(_activeIncomingCallLang);
+      if (_activeIncomingCallProgress != hanging) {
+        _activeIncomingCallProgress = hanging;
+        store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [hanging, id]);
+        notifyListeners();
+      }
+      _incomingListener?.hangupActive();
+      return true;
+    }
     final slot = _screenSlot;
     if (slot != null && slot.workerId == id) {
       slot.cancelled = true;
@@ -1759,7 +1981,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     bool webhook = false,
   }) async {
     if (text.isEmpty) return const ToolResult.error('error: empty text');
-    if (_phoneCalls.containsKey(id)) {
+    if (_phoneCalls.containsKey(id) || _activeIncomingCallId == id) {
       return ToolResult.error(
         'error: phone call worker $id is in progress and does not accept messages; use stop_worker $id to hang up',
       );
@@ -2119,6 +2341,10 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
       call.requestStop(grace: phoneCallStopGrace);
       unawaited(call.cleanup());
     }
+    final listener = _incomingListener;
+    _incomingListener = null;
+    _activeIncomingCallId = null;
+    if (listener != null) unawaited(listener.dispose());
     super.dispose();
   }
 }

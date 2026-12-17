@@ -829,6 +829,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'Confirm with fingerprint to return to owner mode';
 
   @override
+  String get cancelListeningTooltip =>
+      'Exit blue mode and discard what was just heard';
+
+  @override
+  String get incomingCallsOn => 'Auto-answer incoming calls: ON';
+
+  @override
+  String get incomingCallsOff => 'Auto-answer incoming calls: OFF';
+
+  @override
   String get remoteHostsTitle => 'Computers';
 
   @override

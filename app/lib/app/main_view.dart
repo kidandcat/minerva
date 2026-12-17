@@ -120,6 +120,9 @@ class MainView extends StatelessWidget {
   /// Fingerprint button shown only in automatic wake-word blue mode (`foreignVoice`).
   static const confirmOwnerKey = ValueKey('confirm-owner-button');
 
+  /// Red cancel button shown in blue mode or during active/pending capture to exit blue mode and discard speech.
+  static const cancelListeningKey = ValueKey('cancel-listening-button');
+
   /// Behind the orb and behind a view on the display (null: their own near-black ones). The phone
   /// uses true black, for OLED screens.
   final Color? background;
@@ -138,6 +141,7 @@ class MainView extends StatelessWidget {
     }
     final showing = showDisplay && !a.display.isEmpty;
     final showConfirmOwner = a.ready && a.foreignVoice && !a.muted && a.pinPrompt == null;
+    final showCancelListening = a.ready && !a.muted && a.pinPrompt == null && (a.foreignVoice || a.canCancelListening);
     final tapMutes = micKeys || orbTap;
     return _MicMuteKeys(
       enabled: micKeys,
@@ -199,28 +203,54 @@ class MainView extends StatelessWidget {
                   ),
                 // Floating around the orb, over the presence, which stays in the middle.
                 if (showBoard) Positioned.fill(child: board!),
-                // Blue-mode fingerprint button: visible only when automatic wake-word mode flagged another voice.
-                if (showConfirmOwner && !showing)
+                // Blue-mode fingerprint & red cancel buttons under the orb.
+                if ((showConfirmOwner || showCancelListening) && !showing)
                   Positioned(
                     top: math.min((screen.height + layout.orbSize) / 2 + 8, screen.height - 44),
                     left: 0,
                     right: 0,
                     child: Center(
-                      child: _ConfirmOwnerButton(
-                        key: MainView.confirmOwnerKey,
-                        compact: false,
-                        onTap: a.confirmOwner,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (showConfirmOwner)
+                            _ConfirmOwnerButton(
+                              key: MainView.confirmOwnerKey,
+                              compact: false,
+                              onTap: a.confirmOwner,
+                            ),
+                          if (showConfirmOwner && showCancelListening) const SizedBox(width: 8),
+                          if (showCancelListening)
+                            _CancelListeningButton(
+                              key: MainView.cancelListeningKey,
+                              compact: false,
+                              onTap: a.cancelListening,
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                if (showConfirmOwner && showing)
+                if ((showConfirmOwner || showCancelListening) && showing)
                   Positioned(
                     top: 12 + compactOrb - 32,
-                    right: 12 + (compactOrb - 32) / 2,
-                    child: _ConfirmOwnerButton(
-                      key: MainView.confirmOwnerKey,
-                      compact: true,
-                      onTap: a.confirmOwner,
+                    right: 12 + (compactOrb - (showConfirmOwner && showCancelListening ? 70 : 32)) / 2,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (showConfirmOwner)
+                          _ConfirmOwnerButton(
+                            key: MainView.confirmOwnerKey,
+                            compact: true,
+                            onTap: a.confirmOwner,
+                          ),
+                        if (showConfirmOwner && showCancelListening) const SizedBox(width: 6),
+                        if (showCancelListening)
+                          _CancelListeningButton(
+                            key: MainView.cancelListeningKey,
+                            compact: true,
+                            onTap: a.cancelListening,
+                          ),
+                      ],
                     ),
                   ),
                 // The PIN that confirms an order is the owner's, over everything.
@@ -578,6 +608,69 @@ class _ConfirmOwnerButton extends StatelessWidget {
                           fontSize: 12,
                           fontWeight: FontWeight.w500,
                           color: kPresenceWakeAccent2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Red cancel button shown in automatic blue mode or during active/pending speech: exits blue mode
+/// and immediately discards whatever was just heard without dispatching or executing it.
+class _CancelListeningButton extends StatelessWidget {
+  const _CancelListeningButton({super.key, required this.compact, required this.onTap});
+
+  final bool compact;
+  final VoidCallback onTap;
+
+  static const _bg = Color(0xD9260A10);
+  static const _border = Color(0xFFFF4D5A);
+  static const _fg = Color(0xFFFF8A93);
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    return Tooltip(
+      message: l.cancelListeningTooltip,
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: compact
+              ? Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _bg,
+                    border: Border.all(color: _border, width: 1.2),
+                  ),
+                  child: const Icon(Icons.close_rounded, size: 18, color: _fg),
+                )
+              : Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _bg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: _border, width: 1.2),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.close_rounded, size: 16, color: _fg),
+                      const SizedBox(width: 6),
+                      Text(
+                        l.cancel,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: _fg,
                         ),
                       ),
                     ],

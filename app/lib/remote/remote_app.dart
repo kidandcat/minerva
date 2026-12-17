@@ -470,6 +470,14 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     }
   }
 
+  void _cancelListeningFromOverlay() {
+    for (final s in _sessions) {
+      if (s.assistant.ready && (s.assistant.foreignVoice || s.assistant.canCancelListening)) {
+        s.assistant.cancelListening();
+      }
+    }
+  }
+
   void _resumeSessions({bool fromAssist = false}) {
     for (final s in _sessions) {
       s.assistant.resumed();
@@ -546,6 +554,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
           cornerRadii: _cornerRadii,
           onToggleMic: _toggleMicFromOverlay,
           onConfirmOwner: _confirmOwnerFromOverlay,
+          onCancelListening: _cancelListeningFromOverlay,
           onExpand: () => unawaited(_assistBridge.expand()),
           onDismiss: () => unawaited(_assistBridge.dismiss()),
         ),

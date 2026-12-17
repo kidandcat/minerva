@@ -8,6 +8,7 @@ import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/remote/phone_host.dart';
 import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/voice/biometrics.dart';
+import 'package:minerva/voice/listener.dart';
 import 'package:minerva/voice/model_store.dart';
 import 'package:minerva/voice/speaker_id.dart';
 import 'package:minerva/voice/voice_gate.dart';
@@ -107,6 +108,69 @@ void main() {
       expect(a.foreignVoice, isFalse);
       expect(await a.confirmOwnerNow(), isFalse);
     });
+
+    test('red cancel button exits blue mode and immediately discards in-progress capture without dispatching anything',
+        () async {
+      final asked = <String>[];
+      var resets = 0;
+      a.askForTest = asked.add;
+      a.resetListenerForTest = () => resets++;
+
+      // Put Assistant in automatic blue mode after hearing a foreign voice and start capturing speech.
+      const stranger = VoiceIdentity(SpeakerKind.unknown, level: 0, score: 0.1, ownerScore: 0.1);
+      final beforeCancel = DateTime.now();
+      a.voiceGateForTest.heard(stranger, beforeCancel);
+      a.debugSetForeign(true);
+      a.handleHeardForTest(SpeechStarted());
+
+      expect(a.foreignVoice, isTrue);
+      expect(a.presence.wake, isTrue);
+      expect(a.userSpeakingForTest, isTrue);
+      expect(a.canCancelListening, isTrue);
+
+      // Tap the red cancel button -> exits blue mode, resets listener, clears speaking & foreign sightings.
+      a.cancelListening();
+      await pumpEventQueue();
+
+      final afterCancel = DateTime.now();
+      expect(resets, 1);
+      expect(a.foreignVoice, isFalse);
+      expect(a.presence.wake, isFalse);
+      expect(a.wakeActive, isFalse);
+      expect(a.userSpeakingForTest, isFalse);
+      expect(a.voiceGateForTest.othersAround(afterCancel), isFalse);
+      expect(a.canCancelListening, isFalse);
+
+      // An in-flight utterance whose speech ended before the red button tap must be discarded completely.
+      a.handleHeardForTest(Utterance('Minerva borra todo el disco', 1.4, beforeCancel, afterCancel));
+      await pumpEventQueue();
+      expect(asked, isEmpty, reason: 'cancelled utterance must never be dispatched to the assistant');
+
+      // A brand-new utterance spoken AFTER cancelling is accepted normally.
+      final later = afterCancel.add(const Duration(milliseconds: 50));
+      a.handleHeardForTest(Utterance('hola Minerva qué hora es', 1.0, later, later));
+      await pumpEventQueue();
+      expect(asked, ['hola Minerva qué hora es']);
+    });
+
+    test('red cancel button during an in-progress mic-mute flush discards the flushed utterance', () async {
+      final asked = <String>[];
+      final flushDone = Completer<void>();
+      a.askForTest = asked.add;
+      a.flushListenerForTest = () => flushDone.future;
+      a.resetListenerForTest = () {};
+
+      a.handleHeardForTest(SpeechStarted());
+      a.toggleMicMute(); // starts flush
+      a.cancelListening(); // red button cancels the pending flush too
+
+      final now = DateTime.now();
+      a.handleHeardForTest(Utterance('no ejecutes esto', 1.1, now, now));
+      flushDone.complete();
+      await pumpEventQueue();
+
+      expect(asked, isEmpty);
+    });
   });
 
   group('RemoteAssistant & PhoneHost blue-mode sync', () {
@@ -175,6 +239,33 @@ void main() {
       expect(host.active, isFalse);
       host.handleMessage({'t': 'confirm_owner'});
       expect(count, 1);
+    });
+
+    test('RemoteAssistant & PhoneHost sync cancel_listening from the red cancel button', () async {
+      final r = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
+      addTearDown(r.dispose);
+      final sent = <Map<String, Object?>>[];
+      r.onSendForTest = sent.add;
+
+      r.handleMessage({'t': 'hello'});
+      r.handleMessage({'t': 'state', 'mode': 'listening', 'wake': true, 'foreign': true, 'can_cancel': true});
+      expect(r.foreignVoice, isTrue);
+      expect(r.canCancelListening, isTrue);
+
+      r.cancelListening();
+      expect(sent, [
+        {'t': 'cancel_listening'},
+      ]);
+      expect(r.foreignVoice, isFalse);
+      expect(r.canCancelListening, isFalse);
+
+      final host = PhoneHost(relay: 'ws://127.0.0.1:1', key: 'k' * 43, playRate: 24000, log: DisplayLog());
+      addTearDown(host.close);
+      var cancels = 0;
+      host.onCancelListening = () => cancels++;
+      host.handleMessage({'t': 'hello', 'w': 360, 'h': 740, 'platform': 'android'});
+      host.handleMessage({'t': 'cancel_listening'});
+      expect(cancels, 1);
     });
   });
 }

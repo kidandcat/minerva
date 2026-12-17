@@ -243,6 +243,7 @@ class _HostOrbTile extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final running = a.projects.known ? a.projects.runningCount : a.backgroundJobs;
     final showConfirmOwner = a.ready && a.foreignVoice && !a.muted && a.pinPrompt == null;
+    final showCancelListening = a.ready && !a.muted && a.pinPrompt == null && (a.foreignVoice || a.canCancelListening);
 
     return Container(
       decoration: BoxDecoration(
@@ -424,6 +425,36 @@ class _HostOrbTile extends StatelessWidget {
                                   style: t.labelSmall?.copyWith(color: const Color(0xFFDBEAFE), fontSize: 11)),
                             ],
                           ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (showCancelListening)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Tooltip(
+                      message: l.cancelListeningTooltip,
+                      child: InkWell(
+                        onTap: a.cancelListening,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF331117),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFFF4D5A).withValues(alpha: 0.75)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.close_rounded, size: 14, color: Color(0xFFFF8A93)),
+                              if (!compact) ...[
+                                const SizedBox(width: 4),
+                                Text(l.cancel,
+                                    style: t.labelSmall?.copyWith(color: const Color(0xFFFFC2C7), fontSize: 11)),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

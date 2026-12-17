@@ -49,6 +49,20 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
     confirmOwnerCalls++;
     notifyListeners();
   }
+
+  bool canCancel = false;
+  int cancelListeningCalls = 0;
+
+  @override
+  bool get canCancelListening => canCancel || foreignVoice;
+
+  @override
+  void cancelListening() {
+    cancelListeningCalls++;
+    foreignVoice = false;
+    canCancel = false;
+    notifyListeners();
+  }
   @override
   String activity = '';
   @override
@@ -854,5 +868,42 @@ void main() {
       expect(tester.takeException(), isNull);
       await _tearDown(tester, phone);
     });
+  });
+
+  testWidgets('red cancel button appears in blue mode and active listening and invokes cancelListening', (tester) async {
+    final a = _FakeAssistant();
+    addTearDown(a.dispose);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      locale: const Locale('es'),
+      home: Scaffold(body: ListenableBuilder(listenable: a, builder: (_, _) => MainView(assistant: a))),
+    ));
+    await tester.pump();
+    expect(find.byKey(MainView.cancelListeningKey), findsNothing);
+
+    // Entering blue mode shows both blue "Soy yo" and red "Cancelar" buttons.
+    a.foreignVoice = true;
+    a.notifyListeners();
+    await tester.pump();
+    expect(find.byKey(MainView.confirmOwnerKey), findsOneWidget);
+    expect(find.byKey(MainView.cancelListeningKey), findsOneWidget);
+
+    await tester.tap(find.byKey(MainView.cancelListeningKey));
+    await tester.pump();
+    expect(a.cancelListeningCalls, 1);
+    expect(a.foreignVoice, isFalse);
+    expect(find.byKey(MainView.cancelListeningKey), findsNothing);
+
+    // Active listening/turn without blue mode also shows red cancel button.
+    a.canCancel = true;
+    a.notifyListeners();
+    await tester.pump();
+    expect(find.byKey(MainView.confirmOwnerKey), findsNothing);
+    expect(find.byKey(MainView.cancelListeningKey), findsOneWidget);
+
+    await tester.tap(find.byKey(MainView.cancelListeningKey));
+    await tester.pump();
+    expect(a.cancelListeningCalls, 2);
   });
 }

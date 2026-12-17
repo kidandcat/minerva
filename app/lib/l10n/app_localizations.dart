@@ -1460,6 +1460,24 @@ abstract class AppLocalizations {
   /// **'Confirm with fingerprint to return to owner mode'**
   String get confirmOwnerTooltip;
 
+  /// Tooltip for the red cancel button that exits blue mode and discards any in-progress capture or turn.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit blue mode and discard what was just heard'**
+  String get cancelListeningTooltip;
+
+  /// Tooltip for the status bar toggle when incoming HFP phone call auto-answer is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-answer incoming calls: ON'**
+  String get incomingCallsOn;
+
+  /// Tooltip for the status bar toggle when incoming HFP phone call auto-answer is paused/disabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-answer incoming calls: OFF'**
+  String get incomingCallsOff;
+
   /// Phone: page and menu item to manage paired Minerva computers.
   ///
   /// In en, this message translates to:

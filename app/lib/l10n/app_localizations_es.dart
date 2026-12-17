@@ -834,6 +834,17 @@ class AppLocalizationsEs extends AppLocalizations {
       'Confirmar con huella para volver al modo dueño';
 
   @override
+  String get cancelListeningTooltip =>
+      'Salir del modo azul y descartar lo escuchado';
+
+  @override
+  String get incomingCallsOn => 'Contestador de llamadas entrantes: activado';
+
+  @override
+  String get incomingCallsOff =>
+      'Contestador de llamadas entrantes: desactivado';
+
+  @override
   String get remoteHostsTitle => 'Ordenadores';
 
   @override

@@ -219,6 +219,15 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   @override
   bool foreignVoice = false;
 
+  bool _hostCanCancel = false;
+
+  @override
+  bool get canCancelListening =>
+      foreignVoice ||
+      _hostCanCancel ||
+      presence.mode == PresenceMode.thinking ||
+      presence.mode == PresenceMode.speaking;
+
   /// Captures outgoing protocol frames in tests.
   @visibleForTesting
   void Function(Map<String, Object?>)? onSendForTest;
@@ -305,6 +314,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _hostWakeActive = false;
           _multiWake = false;
           foreignVoice = false;
+          _hostCanCancel = false;
           presence
             ..mode = PresenceMode.idle
             ..wake = false
@@ -347,6 +357,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         foreignVoice = m.containsKey('foreign')
             ? m['foreign'] == true
             : (_hostWakeActive && wakeMode == WakeMode.auto);
+        _hostCanCancel = m['can_cancel'] == true;
         _syncListening();
         presence.wake = wakeActive;
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
@@ -543,6 +554,19 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void confirmOwner() {
     if (!_hostReady || !foreignVoice) return;
     _send({'t': 'confirm_owner'});
+  }
+
+  @override
+  void cancelListening() {
+    if (!_hostReady) return;
+    _send({'t': 'cancel_listening'});
+    if (foreignVoice || _hostCanCancel) {
+      foreignVoice = false;
+      _hostCanCancel = false;
+      if (wakeMode == WakeMode.auto) _hostWakeActive = false;
+      presence.wake = wakeActive;
+      notifyListeners();
+    }
   }
 
   /// Marks to-do [id] done (or reopens it) on the desktop and updates the local board immediately.

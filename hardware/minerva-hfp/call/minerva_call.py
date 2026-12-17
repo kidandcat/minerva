@@ -73,9 +73,11 @@ except ImportError:  # pragma: no cover - optional when using --provider gemini
 
 # ---- Protocol & audio constants ---------------------------------------------
 
+PROVIDER_AUTO = "auto"
 PROVIDER_GEMINI = "gemini"
 PROVIDER_ELEVENLABS = "elevenlabs"
 VALID_PROVIDERS = (PROVIDER_GEMINI, PROVIDER_ELEVENLABS)
+CLI_PROVIDERS = (PROVIDER_AUTO, PROVIDER_GEMINI, PROVIDER_ELEVENLABS)
 DEFAULT_PROVIDER = os.environ.get("MINERVA_CALL_PROVIDER", PROVIDER_GEMINI)
 
 DEFAULT_MODEL = "gemini-3.8-live"
@@ -113,6 +115,15 @@ SERIAL_PORT_PATTERNS = (
     "/dev/cu.wchusbserial*",
     "/dev/ttyUSB*",
 )
+DEFAULT_CONTROL_DIR = os.environ.get(
+    "MINERVA_CALL_CONTROL_DIR", os.path.expanduser("~/.config/minerva-call")
+)
+DEFAULT_INCOMING_PROMPT_FILE = os.environ.get(
+    "MINERVA_INCOMING_PROMPT_FILE",
+    os.path.expanduser(
+        "~/Library/Application Support/com.kidandcat.minerva/projects/minerva/incoming_call_prompt.md"
+    ),
+)
 DEFAULT_API_KEY_FILE = os.path.expanduser("~/.config/minerva-call/gemini_api_key")
 DEFAULT_ELEVENLABS_API_KEY_FILE = os.path.expanduser("~/.config/minerva-call/elevenlabs_api_key")
 DEFAULT_ELEVENLABS_AGENT_ID_FILE = os.path.expanduser("~/.config/minerva-call/elevenlabs_agent_id")
@@ -135,6 +146,7 @@ ELEVENLABS_RX_CHUNK_BYTES = 3200
 
 # HFP command packet IDs from core/protocol.kn (for ACK matching)
 PKT_CMD_DIAL = 0x02
+PKT_CMD_ANSWER = 0x03
 PKT_CMD_HANGUP = 0x04
 PKT_CMD_DTMF = 0x05
 PKT_CMD_CONNECT_AUDIO = 0x07
@@ -255,6 +267,25 @@ def resolve_provider_api_key(provider: str, explicit_key: Optional[str] = None) 
     if provider == PROVIDER_ELEVENLABS:
         return resolve_elevenlabs_api_key(explicit_key)
     return resolve_api_key(explicit_key)
+
+
+def has_elevenlabs_api_key(explicit_key: Optional[str] = None) -> bool:
+    """Return True if an ElevenLabs API key is configured via arg, env, or key file."""
+    try:
+        return bool(resolve_elevenlabs_api_key(explicit_key))
+    except RuntimeError:
+        return False
+
+
+def resolve_effective_provider(
+    requested: str = PROVIDER_AUTO,
+    explicit_key: Optional[str] = None,
+) -> str:
+    """Resolve `auto` to ElevenLabs when its API key is available, else Gemini."""
+    raw = (requested or "").strip().lower()
+    if not raw or raw == PROVIDER_AUTO:
+        return PROVIDER_ELEVENLABS if has_elevenlabs_api_key(explicit_key) else PROVIDER_GEMINI
+    return normalize_provider(raw)
 
 
 # ---- 24 kHz -> 16 kHz polyphase anti-aliased FIR resampler ------------------
@@ -475,6 +506,7 @@ class TranscriptLog:
         lang: str,
         caller_name: str,
         provider: str = PROVIDER_GEMINI,
+        direction: str = "outbound",
     ) -> None:
         self.to_number = to_number
         self.goal = goal
@@ -482,6 +514,7 @@ class TranscriptLog:
         self.lang = lang
         self.caller_name = caller_name
         self.provider = provider
+        self.direction = direction
         self.started_utc = dt.datetime.now(dt.timezone.utc)
         self._t0 = time.monotonic()
         self.turns: list[TranscriptTurn] = []
@@ -583,7 +616,8 @@ class TranscriptLog:
             out_dir.mkdir(parents=True, exist_ok=True)
             stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
             safe_num = re.sub(r"[^0-9A-Za-z+]+", "_", self.to_number).strip("_") or "call"
-            base = out_dir / f"{stamp}_{safe_num}"
+            prefix = f"{stamp}_in_{safe_num}" if self.direction == "incoming" else f"{stamp}_{safe_num}"
+            base = out_dir / prefix
             md_path = base.with_suffix(".md")
             json_path = base.with_suffix(".json")
 
@@ -593,11 +627,15 @@ class TranscriptLog:
             "dtmf": "DTMF",
             "system": "Sistema",
         }
+        is_incoming = self.direction == "incoming"
+        heading = f"# Llamada entrante — {self.to_number}" if is_incoming else f"# Llamada telefónica — {self.to_number}"
+        num_label = "Remitente" if is_incoming else "Número"
         md_lines = [
-            f"# Llamada telefónica — {self.to_number}",
+            heading,
             "",
             f"- **Fecha (UTC):** {self.started_utc.isoformat(timespec='seconds')}",
-            f"- **Número:** `{self.to_number}`",
+            f"- **Dirección:** `{self.direction}`",
+            f"- **{num_label}:** `{self.to_number}`",
             f"- **Objetivo:** {self.goal}",
             f"- **Proveedor:** `{self.provider}`",
             f"- **Modelo:** `{self.model}`",
@@ -623,6 +661,8 @@ class TranscriptLog:
         md_path.write_text("\n".join(md_lines), encoding="utf-8")
 
         payload = {
+            "direction": self.direction,
+            "from": self.to_number if self.direction == "incoming" else "",
             "to": self.to_number,
             "goal": self.goal,
             "provider": self.provider,
@@ -699,6 +739,122 @@ def build_system_instruction(
         f"despídete brevemente con educación y llama a `{hangup_tool}(summary)` incluyendo un resumen concreto "
         "(fechas, horas, nombres, confirmaciones, importes o siguientes pasos)."
     )
+
+
+_FIRST_MESSAGE_RE = re.compile(
+    r"<!--\s*first_message\s*:\s*(.+?)\s*-->",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def default_incoming_first_message(lang: str = DEFAULT_LANG, caller_name: str = "") -> str:
+    """Default initial greeting spoken when answering an incoming phone call."""
+    lang_code = (lang or DEFAULT_LANG).lower().split("-")[0]
+    owner = caller_name.strip()
+    if lang_code == "en":
+        if owner:
+            return f"Hello, this is Minerva, {owner}'s assistant. How can I help you?"
+        return "Hello, this is Minerva. How can I help you?"
+    if owner:
+        return f"Hola, buenas, soy Minerva, la asistente de {owner}. ¿En qué puedo ayudarte?"
+    return "Hola, buenas, soy Minerva. ¿En qué puedo ayudarte?"
+
+
+def default_incoming_prompt_text(lang: str = DEFAULT_LANG, caller_name: str = "") -> str:
+    """Fallback incoming-call instructions when no prompt file is configured or found."""
+    lang_code = (lang or DEFAULT_LANG).lower().split("-")[0]
+    owner = caller_name.strip()
+    if lang_code == "en":
+        role = f"Minerva, {owner}'s voice assistant" if owner else "Minerva, a voice assistant"
+        return (
+            f"You are {role}, answering an incoming phone call.\n"
+            "Speak politely, concisely, and naturally in English (1-2 short sentences per turn).\n"
+            "Take a clear message (caller name, reason for calling, contact details, and whether "
+            "they would like a callback). Never share private data or commit to payments or "
+            "appointments without explicit permission."
+        )
+    role = f"Minerva, la asistente de voz de {owner}" if owner else "Minerva, asistente de voz"
+    return (
+        "RESPOND IN SPANISH (SPAIN). YOU MUST SPEAK UNMISTAKABLY IN PENINSULAR CASTELLANO ACCENT "
+        "(España, pronunciación y vocabulario de España, nunca acento latinoamericano).\n"
+        f"Eres {role} y estás contestando una llamada telefónica entrante.\n"
+        "Habla con tono amable, natural y profesional en frases cortas (1 o 2 frases por turno).\n"
+        "Recoge el recado con claridad (nombre, motivo de la llamada, datos de contacto y si desea "
+        "que le devuelvan la llamada). Nunca des datos privados ni comprometas pagos ni citas sin permiso."
+    )
+
+
+def load_incoming_prompt(
+    prompt_file: Optional[str],
+    *,
+    lang: str = DEFAULT_LANG,
+    caller_number: str = "",
+    caller_name: str = "",
+    hangup_tool: str = "end_call",
+    explicit_first_message: str = "",
+) -> tuple[str, str]:
+    """Read incoming-call system prompt fresh from disk and build runtime instruction + greeting.
+
+    Supports an optional `<!-- first_message: ... -->` directive inside the Markdown prompt file.
+    Reloaded on every incoming call so edits take effect immediately without restarting `--listen`.
+    """
+    raw_text = ""
+    if prompt_file:
+        p = Path(os.path.expanduser(prompt_file))
+        if p.is_file():
+            raw_text = p.read_text(encoding="utf-8")
+
+    first_message = (explicit_first_message or "").strip()
+    if not first_message and raw_text:
+        m = _FIRST_MESSAGE_RE.search(raw_text)
+        if m:
+            first_message = " ".join(m.group(1).split()).strip()
+    if not first_message:
+        first_message = default_incoming_first_message(lang=lang, caller_name=caller_name)
+
+    body = _HTML_COMMENT_RE.sub("", raw_text).strip() if raw_text else ""
+    if not body:
+        body = default_incoming_prompt_text(lang=lang, caller_name=caller_name)
+
+    lang_code = (lang or DEFAULT_LANG).lower().split("-")[0]
+    now_local = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    caller_display = caller_number.strip() or ("unknown" if lang_code == "en" else "desconocido")
+
+    if lang_code == "en":
+        runtime_footer = (
+            "\n\n---\n"
+            f"Incoming call context: caller ID is {caller_display}; local time is {now_local}.\n"
+            "Phone call rules:\n"
+            "- Never read markdown formatting, headings, or bullet markers aloud.\n"
+            "- Keep each turn brief (1-2 natural sentences).\n"
+            "- If an automated system asks you to press keys, call `send_dtmf(digits)`.\n"
+            f"- When the call is finished or the caller says goodbye, say a brief polite goodbye and "
+            f"immediately call `{hangup_tool}(summary)` with a structured summary (who called, reason, "
+            "contact info, and next steps)."
+        )
+    else:
+        accent_header = (
+            "RESPOND IN SPANISH (SPAIN). YOU MUST SPEAK UNMISTAKABLY IN PENINSULAR CASTELLANO ACCENT "
+            "(España, pronunciación y vocabulario de España, nunca acento latinoamericano).\n\n"
+            if "PENINSULAR CASTELLANO" not in body.upper()
+            else ""
+        )
+        body = f"{accent_header}{body}"
+        runtime_footer = (
+            "\n\n---\n"
+            f"Contexto de esta llamada entrante: identificador del llamante `{caller_display}`; "
+            f"fecha y hora local {now_local}.\n"
+            "Reglas técnicas de la llamada:\n"
+            "- Nunca pronuncies formato markdown, encabezados, asteriscos ni guiones.\n"
+            "- Mantén cada turno breve (1 o 2 frases naturales).\n"
+            "- Si necesitas pulsar teclas DTMF, llama a `send_dtmf(digits)`.\n"
+            f"- En cuanto termine la conversación o la otra persona se despida, despídete brevemente y "
+            f"llama de inmediato a `{hangup_tool}(summary)` con un resumen concreto (quién llamó, motivo, "
+            "datos recogidos y siguientes pasos)."
+        )
+
+    return body + runtime_footer, first_message
 
 
 def build_live_tools() -> list[Any]:
@@ -1095,6 +1251,7 @@ class HfpDaemonBridge:
         self.bt_state: str = "unknown"
         self.peer_mac: str = ""
         self.call_state: str = "idle"
+        self.caller_clip: str = ""
         self.audio_state: str = "disconnected"
         self.rate_hz: int = 0
         self.last_status: dict[str, Any] = {}
@@ -1102,10 +1259,13 @@ class HfpDaemonBridge:
         # Events & queues
         self.status_evt = asyncio.Event()
         self.pong_evt = asyncio.Event()
+        self.incoming_ring_evt = asyncio.Event()
+        self.clip_evt = asyncio.Event()
         self.call_dialing_evt = asyncio.Event()
         self.call_active_evt = asyncio.Event()
         self.call_ended_evt = asyncio.Event()
         self.audio_open_evt = asyncio.Event()
+        self.bt_connected_evt = asyncio.Event()
         self.bt_disconnected_evt = asyncio.Event()
         self.daemon_exited_evt = asyncio.Event()
 
@@ -1237,8 +1397,19 @@ class HfpDaemonBridge:
             self.bt_state = str(evt.get("bt", "unknown"))
             self.peer_mac = str(evt.get("peer_mac", ""))
             self.call_state = str(evt.get("call", "idle"))
+            clip = str(evt.get("clip", "") or "").strip()
+            if clip:
+                self.caller_clip = clip
+                self.clip_evt.set()
+            elif self.call_state == "idle":
+                self.caller_clip = ""
             self.audio_state = str(evt.get("audio", "disconnected"))
             self.rate_hz = int(evt.get("rate_hz", 0) or 0)
+            if self.bt_state == "slc_connected":
+                self.bt_disconnected_evt.clear()
+                self.bt_connected_evt.set()
+            if self.call_state == "incoming":
+                self.incoming_ring_evt.set()
             if self.call_state == "active":
                 self.call_active_evt.set()
             if self.is_audio_open:
@@ -1252,6 +1423,17 @@ class HfpDaemonBridge:
             fut = self._ack_waiters.pop(cmd_id, None)
             if fut and not fut.done():
                 fut.set_result(status)
+        elif kind == "ring":
+            if self.call_state not in ("active", "dialing"):
+                self.call_state = "incoming"
+                self.incoming_ring_evt.set()
+                self._log("[hfp] Llamada entrante (ring)")
+        elif kind == "clip":
+            num = str(evt.get("number", "") or "").strip()
+            if num:
+                self.caller_clip = num
+                self.clip_evt.set()
+                self._log(f"[hfp] Identificador de llamada (CLIP): {num}")
         elif kind == "call_dialing":
             self.call_state = "dialing"
             self.call_dialing_evt.set()
@@ -1262,6 +1444,9 @@ class HfpDaemonBridge:
             self._log("[hfp] Llamada contestada (call_active)")
         elif kind == "call_ended":
             self.call_state = "idle"
+            self.caller_clip = ""
+            self.incoming_ring_evt.clear()
+            self.clip_evt.clear()
             self.call_ended_evt.set()
             self._log("[hfp] Llamada terminada (call_ended)")
         elif kind == "audio_state":
@@ -1276,6 +1461,8 @@ class HfpDaemonBridge:
         elif kind == "bt_connected":
             self.bt_state = "slc_connected"
             self.peer_mac = str(evt.get("mac", ""))
+            self.bt_disconnected_evt.clear()
+            self.bt_connected_evt.set()
             self._log(f"[hfp] BT conectado: {self.peer_mac}")
         elif kind == "bt_disconnected":
             self.bt_state = "disconnected"
@@ -1326,12 +1513,37 @@ class HfpDaemonBridge:
         await asyncio.wait_for(self.pong_evt.wait(), timeout=timeout_s)
         return (time.monotonic() - t0) * 1000.0
 
+    def drain_rx_queue(self) -> None:
+        """Discard any buffered RX audio chunks before starting a new call."""
+        while True:
+            try:
+                self.rx_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+    def reset_call_events(self) -> None:
+        """Reset per-call events between consecutive calls in --listen mode."""
+        self.rx_forward_enabled = False
+        self.drain_rx_queue()
+        self.incoming_ring_evt.clear()
+        self.clip_evt.clear()
+        self.call_dialing_evt.clear()
+        self.call_active_evt.clear()
+        self.call_ended_evt.clear()
+        if self.call_state == "idle":
+            self.caller_clip = ""
+
     async def dial(self, number: str) -> str:
         clean = sanitize_phone_number(number)
         self.call_dialing_evt.clear()
         self.call_active_evt.clear()
         self.call_ended_evt.clear()
         return await self.send_and_wait_ack(f"DIAL {clean}", PKT_CMD_DIAL, timeout_s=4.0)
+
+    async def answer(self) -> str:
+        self.call_active_evt.clear()
+        self.call_ended_evt.clear()
+        return await self.send_and_wait_ack("ANSWER", PKT_CMD_ANSWER, timeout_s=4.0)
 
     async def connect_audio(self) -> str:
         return await self.send_and_wait_ack("AUDIO_ON", PKT_CMD_CONNECT_AUDIO, timeout_s=3.0)
@@ -1453,6 +1665,10 @@ class CallConfig:
     show_logs: bool = False
     as_json: bool = False
     api_key: Optional[str] = None
+    direction: str = "outbound"
+    system_prompt: Optional[str] = None
+    first_message: str = ""
+    control_dir: str = DEFAULT_CONTROL_DIR
 
     def __post_init__(self) -> None:
         self.provider = normalize_provider(self.provider)
@@ -1465,9 +1681,14 @@ class CallConfig:
 
 
 class MinervaCallRunner:
-    """Orchestrates a single outbound phone call bridged to Gemini Live or ElevenLabs."""
+    """Orchestrates a single outbound or incoming phone call bridged to Gemini Live or ElevenLabs."""
 
-    def __init__(self, cfg: CallConfig) -> None:
+    def __init__(
+        self,
+        cfg: CallConfig,
+        *,
+        hfp: Optional[HfpDaemonBridge] = None,
+    ) -> None:
         self.cfg = cfg
         self.resampler = Resampler24kTo16k()
         self.tx_buf = TxPacerBuffer()
@@ -1478,13 +1699,17 @@ class MinervaCallRunner:
             lang=cfg.lang,
             caller_name=cfg.caller_name,
             provider=cfg.provider,
+            direction=cfg.direction,
         )
-        self.hfp = HfpDaemonBridge(
+        self._owns_hfp = hfp is None
+        self.hfp = hfp or HfpDaemonBridge(
             hfp_bin=cfg.hfp_bin,
             port=cfg.port,
             show_logs=cfg.show_logs,
             log_fn=self._log,
         )
+        self._rx_bytes_start: int = self.hfp.rx_bytes_total
+        self._tx_bytes_start: int = self.hfp.tx_bytes_total
         self._stop_evt = asyncio.Event()
         self._hangup_requested_evt = asyncio.Event()
         self._hangup_summary: Optional[str] = None
@@ -1515,12 +1740,16 @@ class MinervaCallRunner:
     def _build_live_config(self) -> Any:
         if types is None:
             raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar --provider gemini.")
-        system_text = build_system_instruction(
-            goal=self.cfg.goal,
-            lang=self.cfg.lang,
-            caller_name=self.cfg.caller_name,
-            to_number=self.cfg.to_number,
-            hangup_tool="hangup",
+        system_text = (
+            self.cfg.system_prompt
+            if self.cfg.system_prompt
+            else build_system_instruction(
+                goal=self.cfg.goal,
+                lang=self.cfg.lang,
+                caller_name=self.cfg.caller_name,
+                to_number=self.cfg.to_number,
+                hangup_tool="hangup",
+            )
         )
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
@@ -1539,30 +1768,38 @@ class MinervaCallRunner:
         )
 
     def _build_elevenlabs_init_payload(self) -> dict[str, Any]:
-        system_text = build_system_instruction(
-            goal=self.cfg.goal,
-            lang=self.cfg.lang,
-            caller_name=self.cfg.caller_name,
-            to_number=self.cfg.to_number,
-            hangup_tool="end_call",
+        system_text = (
+            self.cfg.system_prompt
+            if self.cfg.system_prompt
+            else build_system_instruction(
+                goal=self.cfg.goal,
+                lang=self.cfg.lang,
+                caller_name=self.cfg.caller_name,
+                to_number=self.cfg.to_number,
+                hangup_tool="end_call",
+            )
         )
         return build_elevenlabs_init_message(
             prompt=system_text,
             lang=self.cfg.lang,
             voice_id=self.cfg.voice,
             llm=self.cfg.model,
-            first_message="",
+            first_message=self.cfg.first_message,
         )
 
     async def run_preflight_check(self) -> dict[str, Any]:
         """Verify HFP bridge hardware + voice provider connectivity WITHOUT dialing."""
         api_key = resolve_provider_api_key(self.cfg.provider, self.cfg.api_key)
-        await self.hfp.start()
+        paused_listener_pid = await _pause_external_listener(self.cfg.control_dir, log_fn=self._log)
         try:
-            st = await self.hfp.wait_initial_status(timeout_s=4.0)
-            ping_ms = await self.hfp.ping(timeout_s=2.0)
+            await self.hfp.start()
+            try:
+                st = await self.hfp.wait_initial_status(timeout_s=4.0)
+                ping_ms = await self.hfp.ping(timeout_s=2.0)
+            finally:
+                await self.hfp.close(force_hangup=False)
         finally:
-            await self.hfp.close(force_hangup=False)
+            _resume_external_listener(paused_listener_pid, log_fn=self._log)
 
         ready = st.get("bt") == "slc_connected" and st.get("call") == "idle"
         base_res: dict[str, Any] = {
@@ -1651,6 +1888,7 @@ class MinervaCallRunner:
 
             self.resampler.reset()
             self.tx_buf.clear()
+            self.hfp.drain_rx_queue()
             self._tx_pushed_bytes = 0
             self.hfp.rx_forward_enabled = True
             self._log(
@@ -1678,6 +1916,7 @@ class MinervaCallRunner:
 
             self.resampler.reset()
             self.tx_buf.clear()
+            self.hfp.drain_rx_queue()
             self._el_pcm_carry = b""
             self._el_output_format = "pcm_16000"
             self._tx_pushed_bytes = 0
@@ -1710,6 +1949,7 @@ class MinervaCallRunner:
             self._rx_wav = WavTap(tdir / f"{stamp}_rx_16k.wav")
             self._tx_wav = WavTap(tdir / f"{stamp}_tx_16k.wav")
 
+        paused_listener_pid = await _pause_external_listener(self.cfg.control_dir, log_fn=self._log)
         try:
             # 1) Start minerva-hfp daemon and verify phone Bluetooth HFP SLC is up
             await self.hfp.start()
@@ -1782,7 +2022,62 @@ class MinervaCallRunner:
                 self._rx_wav.close()
             if self._tx_wav:
                 self._tx_wav.close()
-            await self.hfp.close(force_hangup=dialed)
+            if self._owns_hfp:
+                await self.hfp.close(force_hangup=dialed)
+            _resume_external_listener(paused_listener_pid, log_fn=self._log)
+
+    async def run_answered_incoming_call(
+        self,
+        *,
+        api_key: str,
+        elevenlabs_agent_id: str = "",
+    ) -> dict[str, Any]:
+        """Bridge an already-answered incoming call using the shared HfpDaemonBridge."""
+        t_start = time.monotonic()
+        self._call_answered_at = t_start
+        self._rx_bytes_start = self.hfp.rx_bytes_total
+        self._tx_bytes_start = self.hfp.tx_bytes_total
+        self.transcript.add_event("system", f"Llamada entrante contestada ({self.cfg.to_number})")
+
+        if self.cfg.save_audio:
+            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            tdir = Path(os.path.expanduser(self.cfg.transcript_dir))
+            self._rx_wav = WavTap(tdir / f"{stamp}_in_rx_16k.wav")
+            self._tx_wav = WavTap(tdir / f"{stamp}_in_tx_16k.wav")
+
+        try:
+            if self.cfg.provider == PROVIDER_ELEVENLABS:
+                agent_id = elevenlabs_agent_id or await ensure_elevenlabs_agent(
+                    api_key,
+                    agent_id=self.cfg.agent_id,
+                    agent_name=self.cfg.agent_name,
+                    voice_id=self.cfg.voice,
+                    llm=self.cfg.model,
+                    lang=self.cfg.lang,
+                )
+                await self._run_elevenlabs_call_session(api_key, agent_id)
+            else:
+                await self._run_gemini_call_session(api_key)
+        except Exception as exc:
+            if self._outcome == "completed":
+                self._outcome = "error"
+            self.transcript.add_event("system", f"Error en sesión de voz: {exc}")
+            self._log(f"Error en llamada entrante: {type(exc).__name__}: {exc}")
+        finally:
+            self.hfp.rx_forward_enabled = False
+            if self.hfp.call_state != "idle":
+                self._log("Colgando llamada entrante (HANGUP)...")
+                try:
+                    await self.hfp.hangup()
+                    await asyncio.wait_for(self.hfp.call_ended_evt.wait(), timeout=2.5)
+                except Exception:
+                    pass
+            if self._rx_wav:
+                self._rx_wav.close()
+            if self._tx_wav:
+                self._tx_wav.close()
+
+        return self._finalize_result(t_start)
 
     def _on_signal(self, sig: signal.Signals) -> None:
         self._log(f"Señal recibida ({sig.name}); colgando y cerrando...")
@@ -2275,6 +2570,22 @@ class MinervaCallRunner:
                 await asyncio.sleep(wait)
 
     def _pickup_nudge_text(self) -> str:
+        if self.cfg.direction == "incoming":
+            if self.cfg.first_message.strip():
+                if self.cfg.lang.lower().startswith("en"):
+                    return (
+                        f"[You just answered an incoming phone call. Greet the caller right now by saying: "
+                        f"{self.cfg.first_message.strip()}]"
+                    )
+                return (
+                    f"[Acabas de descolgar una llamada entrante. Saluda ahora mismo diciendo: "
+                    f"{self.cfg.first_message.strip()}]"
+                )
+            return (
+                "[You just answered an incoming phone call. Greet the caller warmly and ask how you can help.]"
+                if self.cfg.lang.lower().startswith("en")
+                else "[Acabas de descolgar una llamada entrante. Saluda con amabilidad y pregunta en qué puedes ayudar.]"
+            )
         return (
             "[The call is now connected and the other person is silent. Greet them briefly now.]"
             if self.cfg.lang.lower().startswith("en")
@@ -2282,9 +2593,10 @@ class MinervaCallRunner:
         )
 
     async def _silent_pickup_nudge(self, session: Any) -> None:
-        """If the callee answers silently, prompt Minerva to greet after 2.0 s."""
+        """Prompt Minerva to greet: immediately on incoming pickup, or after 2.0 s silence outbound."""
+        delay = 0.15 if self.cfg.direction == "incoming" else 2.0
         try:
-            await asyncio.wait_for(self._first_activity_evt.wait(), timeout=2.0)
+            await asyncio.wait_for(self._first_activity_evt.wait(), timeout=delay)
             return
         except asyncio.TimeoutError:
             pass
@@ -2375,8 +2687,12 @@ class MinervaCallRunner:
             summary=summary,
             duration_s=duration_s,
         )
+        rx_bytes = max(0, self.hfp.rx_bytes_total - self._rx_bytes_start)
+        tx_bytes = max(0, self.hfp.tx_bytes_total - self._tx_bytes_start)
         return {
             "ok": self._outcome in ("completed", "remote_hangup"),
+            "direction": self.cfg.direction,
+            "from": self.cfg.to_number if self.cfg.direction == "incoming" else "",
             "provider": self.cfg.provider,
             "to": self.cfg.to_number,
             "goal": self.cfg.goal,
@@ -2388,9 +2704,557 @@ class MinervaCallRunner:
             "dtmf_sent": "".join(self.transcript.dtmf_sent),
             "transcript_md": str(md_path),
             "transcript_json": str(json_path),
-            "rx_bytes": self.hfp.rx_bytes_total,
-            "tx_bytes": self.hfp.tx_bytes_total,
+            "rx_bytes": rx_bytes,
+            "tx_bytes": tx_bytes,
         }
+
+
+
+# ---- Cooperative serial-port handoff between --listen and outbound calls ----
+
+
+def _listener_control_paths(control_dir: str) -> tuple[Optional[Path], Optional[Path]]:
+    if not control_dir or not control_dir.strip():
+        return None, None
+    base = Path(os.path.expanduser(control_dir.strip()))
+    return base / "listener.pid", base / "listener.active"
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+async def _pause_external_listener(control_dir: str, *, log_fn: Any = None, timeout_s: float = 3.5) -> Optional[int]:
+    """If a background `minerva-call --listen` holds the serial port, pause it via SIGUSR1."""
+    pid_path, active_path = _listener_control_paths(control_dir)
+    if pid_path is None or active_path is None or not pid_path.is_file():
+        return None
+    try:
+        pid = int(pid_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if not _pid_is_alive(pid) or not active_path.exists():
+        return None
+    if log_fn:
+        log_fn(f"Pausando listener de llamadas entrantes (pid={pid}) para ceder el puerto serie...")
+    try:
+        os.kill(pid, signal.SIGUSR1)
+    except OSError:
+        return None
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not active_path.exists() or not _pid_is_alive(pid):
+            return pid
+        await asyncio.sleep(0.05)
+    if log_fn:
+        log_fn("Aviso: el listener de llamadas entrantes tardó en liberar el puerto serie.")
+    return pid
+
+
+def _resume_external_listener(pid: Optional[int], *, log_fn: Any = None) -> None:
+    """Resume a previously paused background `minerva-call --listen` via SIGUSR2."""
+    if pid is None or not _pid_is_alive(pid):
+        return
+    if log_fn:
+        log_fn(f"Reanudando listener de llamadas entrantes (pid={pid})...")
+    try:
+        os.kill(pid, signal.SIGUSR2)
+    except OSError:
+        pass
+
+
+# ---- Incoming Call Listener Daemon (--listen) -------------------------------
+
+
+@dataclasses.dataclass
+class ListenConfig:
+    prompt_file: str = DEFAULT_INCOMING_PROMPT_FILE
+    provider: str = PROVIDER_AUTO
+    lang: str = DEFAULT_LANG
+    max_seconds: int = 300
+    answer_delay: float = 0.4
+    model: str = ""
+    voice: str = ""
+    agent_id: str = ""
+    agent_name: str = DEFAULT_ELEVENLABS_AGENT_NAME
+    caller_name: str = DEFAULT_CALLER_NAME
+    first_message: str = ""
+    port: str = DEFAULT_PORT
+    hfp_bin: str = DEFAULT_HFP_BIN
+    transcript_dir: str = DEFAULT_TRANSCRIPT_DIR
+    control_dir: str = DEFAULT_CONTROL_DIR
+    save_audio: bool = False
+    show_logs: bool = False
+    as_json: bool = False
+    max_calls: int = 0
+    reconnect_delay: float = 2.0
+    api_key: Optional[str] = None
+
+
+class IncomingCallListenerDaemon:
+    """Listens on the ESP32 HFP bridge, auto-answers incoming calls, and yields the port on pause."""
+
+    def __init__(
+        self,
+        cfg: ListenConfig,
+        *,
+        emit_fn: Any = None,
+        log_fn: Any = None,
+        runner_factory: Any = None,
+        bridge_factory: Any = None,
+    ) -> None:
+        self.cfg = cfg
+        self._emit_fn = emit_fn
+        self._log_fn = log_fn
+        self._runner_factory = runner_factory
+        self._bridge_factory = bridge_factory
+
+        self.hfp: Optional[HfpDaemonBridge] = None
+        self._active_runner: Optional[MinervaCallRunner] = None
+        self._stop_evt = asyncio.Event()
+        self._pause_evt = asyncio.Event()
+        self._resume_evt = asyncio.Event()
+        self._in_call: bool = False
+        self._paused: bool = False
+        self.calls_handled: int = 0
+        self._cached_el_agent_id: str = cfg.agent_id
+        self._stdin_task: Optional[asyncio.Task[None]] = None
+
+    def _log(self, msg: str) -> None:
+        if self._log_fn is not None:
+            self._log_fn(msg)
+            return
+        ts = dt.datetime.now().strftime("%H:%M:%S")
+        print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
+
+    def _emit(self, payload: dict[str, Any]) -> None:
+        if self._emit_fn is not None:
+            self._emit_fn(payload)
+            return
+        if self.cfg.as_json:
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+            return
+        ev = payload.get("event", "")
+        if ev == "listening":
+            self._log(
+                f"Escuchando llamadas entrantes (bt={payload.get('bt')}, "
+                f"proveedor={payload.get('provider')}, prompt={payload.get('prompt_file')})"
+            )
+        elif ev == "paused":
+            self._log("Listener pausado (puerto serie liberado).")
+        elif ev == "incoming_call":
+            self._log(f"Llamada entrante de {payload.get('from')} ({payload.get('provider')})...")
+        elif ev == "call_ended":
+            self._log(
+                f"Llamada entrante finalizada ({payload.get('outcome')}, "
+                f"{payload.get('duration_s')}s): {payload.get('summary')}"
+            )
+
+    def _resolve_call_provider_and_key(self) -> tuple[str, str]:
+        requested = (self.cfg.provider or PROVIDER_AUTO).strip().lower()
+        if requested in ("", PROVIDER_AUTO):
+            if has_elevenlabs_api_key(self.cfg.api_key):
+                return PROVIDER_ELEVENLABS, resolve_elevenlabs_api_key(self.cfg.api_key)
+            return PROVIDER_GEMINI, resolve_api_key(self.cfg.api_key)
+        provider = normalize_provider(requested)
+        return provider, resolve_provider_api_key(provider, self.cfg.api_key)
+
+    def request_pause(self) -> None:
+        self._resume_evt.clear()
+        self._pause_evt.set()
+        if self._in_call:
+            self._emit({"event": "busy", "reason": "call_in_progress"})
+
+    def request_resume(self) -> None:
+        self._pause_evt.clear()
+        self._resume_evt.set()
+
+    def request_hangup_active(self) -> None:
+        runner = self._active_runner
+        if runner is not None:
+            self._log("Colgando llamada entrante activa por petición del controlador...")
+            runner._outcome = "interrupted"
+            runner._stop_evt.set()
+
+    def request_stop(self) -> None:
+        self._stop_evt.set()
+        self._resume_evt.set()
+        runner = self._active_runner
+        if runner is not None:
+            runner._outcome = "interrupted"
+            runner._stop_evt.set()
+
+    def _write_pid_file(self) -> None:
+        pid_path, _ = _listener_control_paths(self.cfg.control_dir)
+        if pid_path is None:
+            return
+        try:
+            pid_path.parent.mkdir(parents=True, exist_ok=True)
+            pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _set_active_marker(self, active: bool) -> None:
+        _, active_path = _listener_control_paths(self.cfg.control_dir)
+        if active_path is None:
+            return
+        try:
+            if active:
+                active_path.parent.mkdir(parents=True, exist_ok=True)
+                active_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            elif active_path.exists():
+                active_path.unlink()
+        except OSError:
+            pass
+
+    def _cleanup_control_files(self) -> None:
+        pid_path, active_path = _listener_control_paths(self.cfg.control_dir)
+        for p in (active_path, pid_path):
+            if p is None:
+                continue
+            try:
+                if p.exists() and p.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    p.unlink()
+            except OSError:
+                pass
+
+    def _create_bridge(self) -> HfpDaemonBridge:
+        if self._bridge_factory is not None:
+            return self._bridge_factory()
+        return HfpDaemonBridge(
+            hfp_bin=self.cfg.hfp_bin,
+            port=self.cfg.port,
+            show_logs=self.cfg.show_logs,
+            log_fn=self._log,
+        )
+
+    async def _start_bridge(self) -> dict[str, Any]:
+        bridge = self._create_bridge()
+        await bridge.start()
+        self.hfp = bridge
+        self._set_active_marker(True)
+        try:
+            st = await bridge.wait_initial_status(timeout_s=4.0)
+            return st
+        except Exception:
+            await self._close_bridge(force_hangup=False)
+            raise
+
+    async def _close_bridge(self, *, force_hangup: bool = False) -> None:
+        bridge = self.hfp
+        self.hfp = None
+        if bridge is not None:
+            try:
+                await bridge.close(force_hangup=force_hangup)
+            finally:
+                self._set_active_marker(False)
+        else:
+            self._set_active_marker(False)
+
+    async def _watch_stdin_commands(self) -> None:
+        """Read cooperative PAUSE / RESUME / HANGUP / QUIT control commands from stdin."""
+        if sys.stdin is None or sys.stdin.isatty():
+            return
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        protocol = asyncio.StreamReaderProtocol(reader)
+        try:
+            await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        except Exception:
+            return
+        while not self._stop_evt.is_set():
+            try:
+                raw = await reader.readline()
+            except Exception:
+                break
+            if not raw:
+                self.request_stop()
+                break
+            cmd = raw.decode("utf-8", errors="replace").strip().upper()
+            if cmd == "PAUSE":
+                self.request_pause()
+            elif cmd == "RESUME":
+                self.request_resume()
+            elif cmd == "HANGUP":
+                self.request_hangup_active()
+            elif cmd in ("QUIT", "EXIT", "STOP"):
+                self.request_stop()
+                break
+
+    async def _handle_incoming_ring(self, bridge: HfpDaemonBridge) -> None:
+        """Answer an incoming call, reload the editable prompt, and run the voice session."""
+        if not bridge.clip_evt.is_set() and self.cfg.answer_delay > 0:
+            waiters = [
+                asyncio.create_task(bridge.clip_evt.wait(), name="wait-clip"),
+                asyncio.create_task(bridge.call_ended_evt.wait(), name="wait-early-end"),
+                asyncio.create_task(self._stop_evt.wait(), name="wait-stop"),
+            ]
+            try:
+                await asyncio.wait(
+                    waiters,
+                    timeout=float(self.cfg.answer_delay),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for w in waiters:
+                    if not w.done():
+                        w.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
+
+        if self._stop_evt.is_set():
+            return
+        if bridge.call_ended_evt.is_set() or bridge.call_state == "idle":
+            self._log("La llamada entrante terminó antes de descolgar.")
+            self._emit({"event": "call_missed", "from": bridge.caller_clip or "desconocido", "outcome": "missed"})
+            bridge.reset_call_events()
+            return
+
+        caller_number = bridge.caller_clip.strip() or (
+            "unknown" if self.cfg.lang.lower().startswith("en") else "desconocido"
+        )
+
+        try:
+            provider, api_key = self._resolve_call_provider_and_key()
+        except Exception as exc:
+            self._log(f"Sin clave API para atender llamada entrante de {caller_number}: {exc}")
+            self._emit({"event": "error", "error": str(exc), "from": caller_number})
+            bridge.reset_call_events()
+            return
+
+        hangup_tool = "end_call" if provider == PROVIDER_ELEVENLABS else "hangup"
+        system_prompt, first_message = load_incoming_prompt(
+            self.cfg.prompt_file,
+            lang=self.cfg.lang,
+            caller_number=caller_number,
+            caller_name=self.cfg.caller_name,
+            hangup_tool=hangup_tool,
+            explicit_first_message=self.cfg.first_message,
+        )
+
+        model = self.cfg.model or default_model_for_provider(provider)
+        voice = self.cfg.voice or default_voice_for_provider(provider)
+        if provider == PROVIDER_ELEVENLABS:
+            voice = resolve_elevenlabs_voice_id(voice)
+
+        self._in_call = True
+        try:
+            self._emit(
+                {
+                    "event": "incoming_call",
+                    "from": caller_number,
+                    "provider": provider,
+                    "model": model,
+                    "voice": voice,
+                    "prompt_file": self.cfg.prompt_file,
+                }
+            )
+            self._log(f"Descolgando llamada entrante de {caller_number} ({provider})...")
+            ack = await bridge.answer()
+            if ack != "ok":
+                self._log(f"ANSWER devolvió ACK={ack}; esperando breve confirmación...")
+
+            ans_waiters = [
+                asyncio.create_task(bridge.call_active_evt.wait(), name="in-wait-active"),
+                asyncio.create_task(bridge.call_ended_evt.wait(), name="in-wait-ended"),
+                asyncio.create_task(bridge.bt_disconnected_evt.wait(), name="in-wait-bt-drop"),
+                asyncio.create_task(self._stop_evt.wait(), name="in-wait-stop"),
+            ]
+            try:
+                await asyncio.wait(ans_waiters, timeout=8.0, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in ans_waiters:
+                    if not w.done():
+                        w.cancel()
+                await asyncio.gather(*ans_waiters, return_exceptions=True)
+
+            if not bridge.call_active_evt.is_set():
+                outcome = (
+                    "interrupted"
+                    if self._stop_evt.is_set()
+                    else ("bt_disconnected" if bridge.bt_disconnected_evt.is_set() else f"answer_failed_{ack}")
+                )
+                self._log(f"No se pudo activar la llamada entrante de {caller_number} ({outcome}).")
+                self._emit({"event": "call_missed", "from": caller_number, "outcome": outcome})
+                return
+
+            self._emit({"event": "call_active", "from": caller_number})
+
+            call_cfg = CallConfig(
+                to_number=caller_number,
+                goal=f"Atender llamada entrante de {caller_number}",
+                lang=self.cfg.lang,
+                max_seconds=self.cfg.max_seconds,
+                provider=provider,
+                model=model,
+                voice=voice,
+                agent_id=self._cached_el_agent_id or self.cfg.agent_id,
+                agent_name=self.cfg.agent_name,
+                caller_name=self.cfg.caller_name,
+                port=self.cfg.port,
+                hfp_bin=self.cfg.hfp_bin,
+                transcript_dir=self.cfg.transcript_dir,
+                save_audio=self.cfg.save_audio,
+                show_logs=self.cfg.show_logs,
+                as_json=self.cfg.as_json,
+                api_key=api_key,
+                direction="incoming",
+                system_prompt=system_prompt,
+                first_message=first_message,
+                control_dir="",
+            )
+            runner = (
+                self._runner_factory(call_cfg, bridge)
+                if self._runner_factory is not None
+                else MinervaCallRunner(call_cfg, hfp=bridge)
+            )
+            self._active_runner = runner
+            try:
+                result = await runner.run_answered_incoming_call(
+                    api_key=api_key,
+                    elevenlabs_agent_id=self._cached_el_agent_id,
+                )
+            finally:
+                self._active_runner = None
+
+            self.calls_handled += 1
+            self._emit({"event": "call_ended", **result})
+        finally:
+            self._in_call = False
+            bridge.reset_call_events()
+
+    async def run(self, *, watch_stdin: bool = True) -> int:
+        """Main async listen loop; returns 0 on clean shutdown."""
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, self.request_stop)
+            except NotImplementedError:
+                pass
+        if hasattr(signal, "SIGUSR1"):
+            try:
+                loop.add_signal_handler(signal.SIGUSR1, self.request_pause)
+            except NotImplementedError:
+                pass
+        if hasattr(signal, "SIGUSR2"):
+            try:
+                loop.add_signal_handler(signal.SIGUSR2, self.request_resume)
+            except NotImplementedError:
+                pass
+
+        self._write_pid_file()
+        if watch_stdin:
+            self._stdin_task = asyncio.create_task(self._watch_stdin_commands(), name="listen-stdin")
+
+        # Warm ElevenLabs agent ID once at startup (best-effort) so pickup latency stays low
+        try:
+            eff_provider, eff_key = self._resolve_call_provider_and_key()
+            if eff_provider == PROVIDER_ELEVENLABS and not self._cached_el_agent_id and httpx is not None:
+                self._cached_el_agent_id = await ensure_elevenlabs_agent(
+                    eff_key,
+                    agent_id=self.cfg.agent_id,
+                    agent_name=self.cfg.agent_name,
+                    voice_id=self.cfg.voice or DEFAULT_ELEVENLABS_VOICE,
+                    llm=self.cfg.model or DEFAULT_ELEVENLABS_MODEL,
+                    lang=self.cfg.lang,
+                )
+        except Exception as exc:
+            self._log(f"Aviso en precalentamiento de proveedor: {exc}")
+
+        try:
+            while not self._stop_evt.is_set():
+                if self.cfg.max_calls > 0 and self.calls_handled >= self.cfg.max_calls:
+                    break
+
+                if self._pause_evt.is_set():
+                    await self._close_bridge(force_hangup=False)
+                    if not self._paused:
+                        self._paused = True
+                        self._emit({"event": "paused"})
+                    await self._resume_evt.wait()
+                    self._paused = False
+                    if self._stop_evt.is_set():
+                        break
+
+                if self.hfp is None:
+                    try:
+                        st = await self._start_bridge()
+                    except Exception as exc:
+                        self._log(
+                            f"No se pudo iniciar puente HFP ({exc}); reintentando en {self.cfg.reconnect_delay:.1f}s..."
+                        )
+                        self._emit({"event": "error", "error": str(exc)})
+                        try:
+                            await asyncio.wait_for(self._stop_evt.wait(), timeout=self.cfg.reconnect_delay)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
+
+                    eff_provider = resolve_effective_provider(self.cfg.provider, self.cfg.api_key)
+                    self._emit(
+                        {
+                            "event": "listening",
+                            "port": detect_serial_port(self.cfg.port),
+                            "bt": st.get("bt", "unknown"),
+                            "peer_mac": st.get("peer_mac", ""),
+                            "provider": eff_provider,
+                            "model": self.cfg.model or default_model_for_provider(eff_provider),
+                            "voice": self.cfg.voice or default_voice_for_provider(eff_provider),
+                            "prompt_file": self.cfg.prompt_file,
+                        }
+                    )
+
+                bridge = self.hfp
+                assert bridge is not None
+
+                if bridge.incoming_ring_evt.is_set() or bridge.call_state == "incoming":
+                    await self._handle_incoming_ring(bridge)
+                    continue
+
+                waiters = [
+                    asyncio.create_task(bridge.incoming_ring_evt.wait(), name="listen-ring"),
+                    asyncio.create_task(self._pause_evt.wait(), name="listen-pause"),
+                    asyncio.create_task(self._stop_evt.wait(), name="listen-stop"),
+                    asyncio.create_task(bridge.daemon_exited_evt.wait(), name="listen-daemon-exit"),
+                ]
+                try:
+                    await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for w in waiters:
+                        if not w.done():
+                            w.cancel()
+                    await asyncio.gather(*waiters, return_exceptions=True)
+
+                if self._stop_evt.is_set():
+                    break
+                if self._pause_evt.is_set():
+                    continue
+                if bridge.daemon_exited_evt.is_set():
+                    self._log("El subproceso minerva-hfp daemon se cerró; reconectando...")
+                    await self._close_bridge(force_hangup=False)
+                    self._emit({"event": "disconnected", "error": "hfp_daemon_exited"})
+                    try:
+                        await asyncio.wait_for(self._stop_evt.wait(), timeout=self.cfg.reconnect_delay)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                if bridge.incoming_ring_evt.is_set():
+                    await self._handle_incoming_ring(bridge)
+            return 0
+        finally:
+            if self._stdin_task and not self._stdin_task.done():
+                self._stdin_task.cancel()
+                try:
+                    await self._stdin_task
+                except asyncio.CancelledError:
+                    pass
+            await self._close_bridge(force_hangup=self._in_call)
+            self._cleanup_control_files()
 
 
 # ---- CLI --------------------------------------------------------------------
@@ -2406,9 +3270,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--provider",
-        choices=list(VALID_PROVIDERS),
-        default=DEFAULT_PROVIDER,
-        help=f"Proveedor de voz en tiempo real: elevenlabs o gemini (default: {DEFAULT_PROVIDER})",
+        choices=list(CLI_PROVIDERS),
+        default="",
+        help=(
+            f"Proveedor de voz en tiempo real: auto, elevenlabs o gemini "
+            f"(default saliente: {DEFAULT_PROVIDER}; en --listen: auto -> elevenlabs si hay clave, si no gemini)"
+        ),
     )
     p.add_argument("--to", help="Número de teléfono a marcar (ej. +34600112233)")
     p.add_argument("--goal", help="Objetivo de la llamada para Minerva")
@@ -2471,6 +3338,41 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Comprobación sin marcar: verifica minerva-hfp status + conexión al proveedor de voz",
     )
+    p.add_argument(
+        "--listen",
+        action="store_true",
+        help="Modo escucha en segundo plano: descuelga y atiende automáticamente llamadas entrantes",
+    )
+    p.add_argument(
+        "--prompt-file",
+        default=DEFAULT_INCOMING_PROMPT_FILE,
+        help=(
+            "Fichero editable con el system prompt para llamadas entrantes "
+            f"(se recarga en cada llamada; default: {DEFAULT_INCOMING_PROMPT_FILE})"
+        ),
+    )
+    p.add_argument(
+        "--first-message",
+        default="",
+        help="Saludo inicial opcional al descolgar una llamada entrante (anula <!-- first_message: ... -->)",
+    )
+    p.add_argument(
+        "--answer-delay",
+        type=float,
+        default=0.4,
+        help="Espera máxima (segundos) tras el primer ring para capturar CLIP antes de descolgar (default: 0.4)",
+    )
+    p.add_argument(
+        "--max-calls",
+        type=int,
+        default=0,
+        help="Número máximo de llamadas entrantes a atender en --listen antes de salir (0 = infinito)",
+    )
+    p.add_argument(
+        "--control-dir",
+        default=DEFAULT_CONTROL_DIR,
+        help=f"Carpeta de control PID/pausa cooperativa entre --listen y llamadas salientes (default: {DEFAULT_CONTROL_DIR})",
+    )
     return p
 
 
@@ -2478,16 +3380,54 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    if not args.check and (not args.to or not args.goal):
-        parser.error("Se requieren --to y --goal (o usa --check para comprobar el puente sin llamar).")
+    if args.listen:
+        listen_cfg = ListenConfig(
+            prompt_file=args.prompt_file,
+            provider=args.provider or PROVIDER_AUTO,
+            lang=args.lang,
+            max_seconds=max(10, args.max_seconds),
+            answer_delay=max(0.0, args.answer_delay),
+            model=args.model,
+            voice=args.voice,
+            agent_id=args.agent_id,
+            caller_name=args.caller_name,
+            first_message=args.first_message,
+            port=args.port,
+            hfp_bin=args.hfp_bin,
+            transcript_dir=args.transcript_dir,
+            control_dir=args.control_dir,
+            save_audio=args.save_audio,
+            show_logs=args.logs,
+            as_json=args.json,
+            max_calls=max(0, args.max_calls),
+        )
+        daemon = IncomingCallListenerDaemon(listen_cfg)
+        try:
+            return asyncio.run(daemon.run())
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"event": "error", "ok": False, "error": str(exc)}, ensure_ascii=False))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 1
 
+    if not args.check and (not args.to or not args.goal):
+        parser.error("Se requieren --to y --goal (o usa --check / --listen).")
+
+    effective_provider = (
+        resolve_effective_provider(args.provider)
+        if args.provider == PROVIDER_AUTO
+        else (args.provider or DEFAULT_PROVIDER)
+    )
     cfg = CallConfig(
         to_number=args.to or "",
         goal=args.goal or "Comprobación de conectividad",
         lang=args.lang,
         max_seconds=max(10, args.max_seconds),
         ring_timeout=max(5, args.ring_timeout),
-        provider=args.provider,
+        provider=effective_provider,
         model=args.model,
         voice=args.voice,
         agent_id=args.agent_id,
@@ -2499,6 +3439,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         save_audio=args.save_audio,
         show_logs=args.logs,
         as_json=args.json,
+        control_dir=args.control_dir,
     )
 
     runner = MinervaCallRunner(cfg)

@@ -130,6 +130,13 @@ class VoiceGate {
     _trustedUntil = now.add(trust);
   }
 
+  /// Clears recent foreign-voice sightings so automatic wake-word (blue) mode can exit
+  /// immediately without granting extra owner trust.
+  void clearOthers(DateTime now) {
+    _prune(now);
+    _seen.removeWhere((s) => s.isOther);
+  }
+
   /// Forgets every voice and confirmation (the profile was reset).
   void reset() {
     _seen.clear();

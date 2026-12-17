@@ -125,6 +125,7 @@ class HomePage extends StatelessWidget {
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
                 board: a.ready ? ProjectsPanel(workers: a.workers, todos: a.todos) : null,
                 actions: [
+                  if (a.ready && a.phoneCallAvailable) _IncomingCallsButton(assistant: a),
                   if (a.ready) WakeSettingsButton(assistant: a),
                   if (a.ready) ModelButton(assistant: a),
                   if (a.ready) _LanguageButton(assistant: a),
@@ -169,6 +170,29 @@ class _ModelsScreen extends StatelessWidget {
                   style: t.bodySmall?.copyWith(color: Colors.white38)),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Toggles automatic answering of incoming HFP phone calls (only shown when ESP32 HFP hardware is attached).
+class _IncomingCallsButton extends StatelessWidget {
+  const _IncomingCallsButton({required this.assistant});
+
+  final Assistant assistant;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = assistant.incomingCallsEnabled;
+    final l = AppLocalizations.of(context);
+    return ExcludeFocus(
+      child: IconButton(
+        tooltip: on ? l.incomingCallsOn : l.incomingCallsOff,
+        onPressed: () => assistant.setIncomingCallsEnabled(!on),
+        icon: Icon(
+          on ? Icons.phone_in_talk_outlined : Icons.phone_disabled_outlined,
+          color: on ? kAccent : Colors.white38,
         ),
       ),
     );

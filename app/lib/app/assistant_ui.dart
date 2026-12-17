@@ -34,6 +34,14 @@ abstract interface class AssistantUi implements Listenable {
   /// Asks the owner to confirm with fingerprint/biometric (or PIN) to exit blue mode and restore owner level 3.
   void confirmOwner();
 
+  /// Whether an active/pending voice capture, confirmation, turn or automatic blue mode can be
+  /// cancelled immediately via the red cancel button.
+  bool get canCancelListening;
+
+  /// Exits automatic wake-word (blue) mode and immediately discards any in-progress capture,
+  /// pending confirmation, or active turn without executing what was just heard.
+  void cancelListening();
+
   /// What the brain is doing right now ("Buscando en la web…"), or empty.
   String get activity;
 

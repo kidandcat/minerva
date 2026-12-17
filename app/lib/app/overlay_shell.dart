@@ -251,6 +251,9 @@ class _OverlayShellState extends State<OverlayShell> with SingleTickerProviderSt
                       foreignVoice: a.foreignVoice && !a.muted,
                       confirmOwnerTooltip: AppLocalizations.of(context).confirmOwnerTooltip,
                       onConfirmOwner: a.confirmOwner,
+                      showCancelListening: (a.foreignVoice || a.canCancelListening) && !a.muted,
+                      cancelListeningTooltip: AppLocalizations.of(context).cancelListeningTooltip,
+                      onCancelListening: a.cancelListening,
                       tooltip: AppLocalizations.of(context).orbOverlayTooltip(a.assistantName),
                       onTap: a.toggleMicMute,
                       onDoubleTap: () => unawaited(_window.show()),
@@ -420,6 +423,9 @@ class OverlayOrb extends StatelessWidget {
     this.foreignVoice = false,
     this.confirmOwnerTooltip = '',
     this.onConfirmOwner,
+    this.showCancelListening = false,
+    this.cancelListeningTooltip = '',
+    this.onCancelListening,
     required this.tooltip,
     required this.onTap,
     required this.onDoubleTap,
@@ -429,6 +435,7 @@ class OverlayOrb extends StatelessWidget {
   });
 
   static const confirmOwnerKey = ValueKey('overlay-confirm-owner-button');
+  static const cancelListeningKey = ValueKey('overlay-cancel-listening-button');
 
   final PresenceSignal presence;
   /// Only the mic is muted: a small mic-off sign on the orb (a click anywhere on the orb, the
@@ -439,6 +446,9 @@ class OverlayOrb extends StatelessWidget {
   final bool foreignVoice;
   final String confirmOwnerTooltip;
   final VoidCallback? onConfirmOwner;
+  final bool showCancelListening;
+  final String cancelListeningTooltip;
+  final VoidCallback? onCancelListening;
   /// What a click, a double click and a right click do.
   final String tooltip;
   /// Mutes or unmutes only the mic, as the space bar does in the full view.
@@ -452,6 +462,7 @@ class OverlayOrb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showConfirm = foreignVoice && onConfirmOwner != null;
+    final showCancel = showCancelListening && onCancelListening != null;
     Widget? confirmBtn;
     if (showConfirm) {
       Widget btn = MouseRegion(
@@ -481,6 +492,36 @@ class OverlayOrb extends StatelessWidget {
       }
       confirmBtn = btn;
     }
+    Widget? cancelBtn;
+    if (showCancel) {
+      Widget btn = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: OverlayOrb.cancelListeningKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: onCancelListening,
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xD9260A10),
+              border: Border.all(color: const Color(0xFFFF4D5A), width: 1.2),
+            ),
+            child: const Icon(Icons.close_rounded, size: 15, color: Color(0xFFFF8A93)),
+          ),
+        ),
+      );
+      if (cancelListeningTooltip.isNotEmpty) {
+        btn = Tooltip(
+          message: cancelListeningTooltip,
+          waitDuration: const Duration(milliseconds: 600),
+          child: btn,
+        );
+      }
+      cancelBtn = btn;
+    }
+    final badgesCount = (micMuted ? 1 : 0) + (confirmBtn != null ? 1 : 0) + (cancelBtn != null ? 1 : 0);
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -505,7 +546,7 @@ class OverlayOrb extends StatelessWidget {
                   if (micMuted)
                     Positioned(
                       bottom: 4,
-                      left: showConfirm ? 32 : null,
+                      left: badgesCount > 1 ? 18 : null,
                       child: IgnorePointer(
                         child: Container(
                           width: 24,
@@ -524,11 +565,18 @@ class OverlayOrb extends StatelessWidget {
             ),
           ),
         ),
-        if (confirmBtn != null)
+        if (confirmBtn != null || cancelBtn != null)
           Positioned(
             bottom: 4,
-            left: micMuted ? 64 : null,
-            child: confirmBtn,
+            left: micMuted ? 48 : null,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ?confirmBtn,
+                if (confirmBtn != null && cancelBtn != null) const SizedBox(width: 6),
+                ?cancelBtn,
+              ],
+            ),
           ),
       ],
     );

@@ -306,6 +306,17 @@ for raw in sys.stdin:
         emit({"event": "pong"})
     elif line.startswith("DTMF "):
         emit({"event": "ack", "cmd": 5, "status": "ok"})
+    elif line == "ANSWER":
+        emit({"event": "ack", "cmd": 3, "status": "ok"})
+        time.sleep(0.02)
+        emit({"event": "call_active"})
+        emit({"event": "audio_state", "state": "msbc_16k", "rate_hz": 16000})
+    elif line.startswith("SIMULATE_RING "):
+        num = line.split(" ", 1)[1].strip()
+        emit({"event": "ring"})
+        if num:
+            time.sleep(0.02)
+            emit({"event": "clip", "number": num})
     elif line == "HANGUP":
         emit({"event": "ack", "cmd": 4, "status": "ok"})
         emit({"event": "call_ended"})
@@ -941,6 +952,235 @@ class TestTxPacerPrefill(unittest.IsolatedAsyncioTestCase):
         finally:
             runner._stop_evt.set()
             await asyncio.wait_for(task, timeout=1.0)
+
+
+
+class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
+    def test_load_incoming_prompt_reloads_and_parses_first_message(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "incoming.md"
+            pfile.write_text(
+                "<!-- first_message: Hola, soy Minerva, ¿en qué puedo ayudarte? -->\n"
+                "# Prompt v1\nAtiende sobre Producto Alpha.\n",
+                encoding="utf-8",
+            )
+            prompt1, greet1 = mc.load_incoming_prompt(
+                str(pfile), lang="es", caller_number="+34600112233", hangup_tool="end_call"
+            )
+            self.assertEqual(greet1, "Hola, soy Minerva, ¿en qué puedo ayudarte?")
+            self.assertIn("Producto Alpha", prompt1)
+            self.assertIn("+34600112233", prompt1)
+            self.assertIn("end_call(summary)", prompt1)
+            self.assertNotIn("<!--", prompt1)
+
+            # Edit on disk -> immediately reflected on next load
+            pfile.write_text(
+                "<!-- first_message: Buenas tardes, soy Minerva. -->\n"
+                "# Prompt v2\nAtiende sobre Producto Beta.\n",
+                encoding="utf-8",
+            )
+            prompt2, greet2 = mc.load_incoming_prompt(
+                str(pfile), lang="es", caller_number="desconocido", hangup_tool="hangup"
+            )
+            self.assertEqual(greet2, "Buenas tardes, soy Minerva.")
+            self.assertIn("Producto Beta", prompt2)
+            self.assertNotIn("Producto Alpha", prompt2)
+            self.assertIn("hangup(summary)", prompt2)
+
+            # Missing file falls back cleanly
+            prompt_fb, greet_fb = mc.load_incoming_prompt(
+                str(Path(td) / "missing.md"), lang="en", caller_number="", hangup_tool="end_call"
+            )
+            self.assertIn("Hello, this is Minerva", greet_fb)
+            self.assertIn("end_call(summary)", prompt_fb)
+
+    def test_resolve_effective_provider_auto(self) -> None:
+        prev_el = os.environ.get("ELEVENLABS_API_KEY")
+        try:
+            os.environ["ELEVENLABS_API_KEY"] = "el-key-test"
+            self.assertEqual(mc.resolve_effective_provider("auto"), mc.PROVIDER_ELEVENLABS)
+            os.environ.pop("ELEVENLABS_API_KEY", None)
+            # Without explicit key or env (and pointing key file check via explicit empty), auto uses gemini when missing
+            old_path = mc.DEFAULT_ELEVENLABS_API_KEY_FILE
+            try:
+                mc.DEFAULT_ELEVENLABS_API_KEY_FILE = "/nonexistent/elevenlabs_key"
+                self.assertEqual(mc.resolve_effective_provider("auto"), mc.PROVIDER_GEMINI)
+            finally:
+                mc.DEFAULT_ELEVENLABS_API_KEY_FILE = old_path
+        finally:
+            if prev_el is None:
+                os.environ.pop("ELEVENLABS_API_KEY", None)
+            else:
+                os.environ["ELEVENLABS_API_KEY"] = prev_el
+
+    async def test_listen_answers_incoming_call_reloads_prompt_and_hangs_up(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mock_bin = Path(td) / "mock-hfp"
+            mock_bin.write_text(MOCK_DAEMON_SCRIPT, encoding="utf-8")
+            os.chmod(mock_bin, stat.S_IRWXU)
+
+            prompt_file = Path(td) / "incoming_call_prompt.md"
+            prompt_file.write_text(
+                "<!-- first_message: Hola, versión uno. -->\n"
+                "Instrucciones versión UNO para llamadas entrantes.\n",
+                encoding="utf-8",
+            )
+            transcript_dir = Path(td) / "transcripts"
+            control_dir = Path(td) / "ctrl"
+
+            seen_prompts: list[str] = []
+            seen_greetings: list[str] = []
+            emitted: list[dict[str, Any]] = []
+            listening_evt = asyncio.Event()
+            call_ended_evts: list[dict[str, Any]] = []
+            call_ended_signal = asyncio.Event()
+
+            def on_emit(ev: dict[str, Any]) -> None:
+                emitted.append(ev)
+                if ev.get("event") == "listening":
+                    listening_evt.set()
+                elif ev.get("event") == "call_ended":
+                    call_ended_evts.append(ev)
+                    call_ended_signal.set()
+
+            class _FakeIncomingRunner(mc.MinervaCallRunner):
+                async def _run_elevenlabs_call_session(self, api_key: str, agent_id: str) -> None:
+                    seen_prompts.append(self.cfg.system_prompt or "")
+                    seen_greetings.append(self.cfg.first_message)
+                    self.transcript.append_utterance("remote", "Hola, llamo por Acme Studio.")
+                    self.transcript.append_utterance("minerva", "Perfecto, tomo nota para el equipo.")
+                    self._hangup_summary = f"Recado recibido de {self.cfg.to_number}."
+                    self._outcome = "completed"
+                    await asyncio.sleep(0.02)
+
+            cfg = mc.ListenConfig(
+                prompt_file=str(prompt_file),
+                provider="elevenlabs",
+                lang="es",
+                max_seconds=30,
+                answer_delay=0.3,
+                port="/dev/null",
+                hfp_bin=str(mock_bin),
+                transcript_dir=str(transcript_dir),
+                control_dir=str(control_dir),
+                as_json=True,
+                max_calls=2,
+                api_key="fake-el-key",
+                agent_id="agent_mock_1",
+            )
+            daemon = mc.IncomingCallListenerDaemon(
+                cfg,
+                emit_fn=on_emit,
+                log_fn=lambda _: None,
+                runner_factory=lambda call_cfg, bridge: _FakeIncomingRunner(call_cfg, hfp=bridge),
+            )
+            task = asyncio.create_task(daemon.run(watch_stdin=False))
+            try:
+                await asyncio.wait_for(listening_evt.wait(), timeout=3.0)
+                assert daemon.hfp is not None
+
+                # 1st incoming call with prompt v1
+                await daemon.hfp.send_command("SIMULATE_RING +34600112233")
+                await asyncio.wait_for(call_ended_signal.wait(), timeout=4.0)
+                self.assertEqual(len(call_ended_evts), 1)
+                ev1 = call_ended_evts[0]
+                self.assertTrue(ev1["ok"])
+                self.assertEqual(ev1["direction"], "incoming")
+                self.assertEqual(ev1["from"], "+34600112233")
+                self.assertIn("Recado recibido de +34600112233", ev1["summary"])
+                self.assertTrue(Path(ev1["transcript_md"]).is_file())
+                self.assertTrue(Path(ev1["transcript_json"]).is_file())
+                self.assertIn("versión UNO", seen_prompts[0])
+                self.assertEqual(seen_greetings[0], "Hola, versión uno.")
+                # Verify HANGUP was sent and HFP returned to idle
+                self.assertEqual(daemon.hfp.call_state, "idle")
+
+                # Edit prompt on disk BEFORE 2nd incoming call (hot reload without restart)
+                prompt_file.write_text(
+                    "<!-- first_message: Hola, versión dos. -->\n"
+                    "Instrucciones versión DOS actualizadas.\n",
+                    encoding="utf-8",
+                )
+                call_ended_signal.clear()
+                await daemon.hfp.send_command("SIMULATE_RING +34600998877")
+                await asyncio.wait_for(call_ended_signal.wait(), timeout=4.0)
+                self.assertEqual(len(call_ended_evts), 2)
+                self.assertEqual(call_ended_evts[1]["from"], "+34600998877")
+                self.assertIn("versión DOS", seen_prompts[1])
+                self.assertNotIn("versión UNO", seen_prompts[1])
+                self.assertEqual(seen_greetings[1], "Hola, versión dos.")
+
+                rc = await asyncio.wait_for(task, timeout=3.0)
+                self.assertEqual(rc, 0)
+            finally:
+                if not task.done():
+                    daemon.request_stop()
+                    await asyncio.wait_for(task, timeout=3.0)
+
+            event_names = [e.get("event") for e in emitted]
+            self.assertIn("listening", event_names)
+            self.assertEqual(event_names.count("incoming_call"), 2)
+            self.assertEqual(event_names.count("call_active"), 2)
+            self.assertEqual(event_names.count("call_ended"), 2)
+
+    async def test_listen_pause_and_resume_releases_serial_port(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mock_bin = Path(td) / "mock-hfp"
+            mock_bin.write_text(MOCK_DAEMON_SCRIPT, encoding="utf-8")
+            os.chmod(mock_bin, stat.S_IRWXU)
+
+            control_dir = Path(td) / "ctrl"
+            listening_evt = asyncio.Event()
+            paused_evt = asyncio.Event()
+            events: list[dict[str, Any]] = []
+
+            def on_emit(ev: dict[str, Any]) -> None:
+                events.append(ev)
+                if ev.get("event") == "listening":
+                    listening_evt.set()
+                elif ev.get("event") == "paused":
+                    paused_evt.set()
+
+            cfg = mc.ListenConfig(
+                prompt_file=str(Path(td) / "missing.md"),
+                provider="gemini",
+                port="/dev/null",
+                hfp_bin=str(mock_bin),
+                transcript_dir=str(Path(td) / "transcripts"),
+                control_dir=str(control_dir),
+                as_json=True,
+                api_key="fake-gemini-key",
+            )
+            daemon = mc.IncomingCallListenerDaemon(cfg, emit_fn=on_emit, log_fn=lambda _: None)
+            task = asyncio.create_task(daemon.run(watch_stdin=False))
+            try:
+                await asyncio.wait_for(listening_evt.wait(), timeout=3.0)
+                self.assertIsNotNone(daemon.hfp)
+                self.assertTrue((control_dir / "listener.active").is_file())
+
+                # Pause -> closes HFP daemon and releases active marker for outbound phone_call
+                daemon.request_pause()
+                await asyncio.wait_for(paused_evt.wait(), timeout=3.0)
+                self.assertIsNone(daemon.hfp)
+                self.assertFalse((control_dir / "listener.active").exists())
+
+                # Resume -> restarts HFP daemon and restores listening state
+                listening_evt.clear()
+                daemon.request_resume()
+                await asyncio.wait_for(listening_evt.wait(), timeout=3.0)
+                self.assertIsNotNone(daemon.hfp)
+                self.assertTrue((control_dir / "listener.active").is_file())
+
+                daemon.request_stop()
+                rc = await asyncio.wait_for(task, timeout=3.0)
+                self.assertEqual(rc, 0)
+            finally:
+                if not task.done():
+                    daemon.request_stop()
+                    await asyncio.wait_for(task, timeout=3.0)
+
+            self.assertFalse((control_dir / "listener.active").exists())
+            self.assertFalse((control_dir / "listener.pid").exists())
 
 
 if __name__ == "__main__":

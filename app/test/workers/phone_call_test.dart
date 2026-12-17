@@ -16,8 +16,20 @@ import 'package:minerva/workers/workers.dart';
 
 /// In-memory fake [Process] for testing `phone_call` workers without spawning hardware or Python.
 class _FakeProcess implements Process {
+  _FakeProcess() {
+    _stdin = IOSink(_stdinController.sink);
+    _stdinController.stream.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+      stdinLines.add(line);
+      onStdinLine?.call(line);
+    });
+  }
+
   final _stdout = StreamController<List<int>>();
   final _stderr = StreamController<List<int>>();
+  final _stdinController = StreamController<List<int>>();
+  late final IOSink _stdin;
+  final stdinLines = <String>[];
+  void Function(String line)? onStdinLine;
   final _exitCode = Completer<int>();
   final signals = <ProcessSignal>[];
   bool _closed = false;
@@ -51,7 +63,7 @@ class _FakeProcess implements Process {
   int get pid => 4242;
 
   @override
-  IOSink get stdin => throw UnimplementedError();
+  IOSink get stdin => _stdin;
 
   @override
   Stream<List<int>> get stdout => _stdout.stream;
@@ -531,5 +543,120 @@ void main() {
     final resume = await workers.call('message_worker', {'id': wid, 'text': 'llama otra vez'});
     expect(resume.isError, isTrue);
     expect(resume.text, contains('cannot be resumed'));
+  });
+
+  test('incoming call listener auto-answers, reports summary + transcript, and yields serial port to outbound calls',
+      () async {
+    elevenLabsKey = 'test-el-key';
+    await workers.setIncomingCallsEnabled(true);
+
+    expect(workers.incomingCallsEnabled, isTrue);
+    expect(launches, hasLength(1));
+    final listenLaunch = launches.single;
+    expect(
+      listenLaunch.arguments,
+      containsAllInOrder([
+        '--listen',
+        '--provider',
+        'elevenlabs',
+        '--prompt-file',
+        '${tmp.path}/projects/minerva/incoming_call_prompt.md',
+        '--json',
+      ]),
+    );
+    expect(listenLaunch.environment?['ELEVENLABS_API_KEY'], 'test-el-key');
+    expect(listenLaunch.environment?['GEMINI_API_KEY'], 'test-gemini-key');
+
+    // Simulate incoming call: incoming_call -> call_active -> call_ended with transcript JSON.
+    final jsonFile = File('${tmp.path}/incoming_1.json')
+      ..writeAsStringSync(jsonEncode({
+        'direction': 'incoming',
+        'turns': [
+          {'role': 'remote', 'text': 'Hola, llamo por Acme Studio para automatizar facturas.', 'offset_s': 1.0},
+          {'role': 'minerva', 'text': 'Perfecto, tomo nota y se lo paso a Alex.', 'offset_s': 4.5},
+        ],
+      }));
+
+    listenLaunch.process.emitStdout('${jsonEncode({
+      'event': 'incoming_call',
+      'from': '+34600112233',
+      'provider': 'elevenlabs',
+      'model': PhoneCallWorker.defaultElevenLabsModel,
+    })}\n');
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+
+    expect(workers.incomingCallActive, isTrue);
+    expect(workers.runningCount, 1);
+    final incomingId = workers.runningIds.single;
+    expect(workers.isPhoneCall(incomingId), isTrue);
+    expect(workers.adHocBoard().single.title, 'Llamada entrante (+34600112233)');
+    expect(workers.adHocBoard().single.progress, 'Contestando…');
+
+    // Outbound phone_call is rejected cleanly while incoming call is active.
+    final busyOut = await workers.call('phone_call', {'to': '600998877', 'goal': 'Test', 'title': 'Saliente'});
+    expect(busyOut.isError, isTrue);
+    expect(busyOut.text, contains('incoming phone call worker $incomingId'));
+
+    listenLaunch.process.emitStdout('${jsonEncode({'event': 'call_active', 'from': '+34600112233'})}\n');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(workers.adHocBoard().single.progress, 'En llamada…');
+
+    listenLaunch.process.emitStdout('${jsonEncode({
+      'event': 'call_ended',
+      'ok': true,
+      'direction': 'incoming',
+      'from': '+34600112233',
+      'provider': 'elevenlabs',
+      'model': PhoneCallWorker.defaultElevenLabsModel,
+      'outcome': 'completed',
+      'duration_s': 24.0,
+      'summary': 'Lead de Acme Studio para automatización de facturas.',
+      'transcript_md': '${tmp.path}/incoming_1.md',
+      'transcript_json': jsonFile.path,
+    })}\n');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(workers.incomingCallActive, isFalse);
+    expect(workers.runningCount, 0);
+    expect(notices, hasLength(1));
+    expect(notices.single, startsWith('[worker $incomingId «Llamada entrante (+34600112233)» finished]'));
+    expect(notices.single, contains('Lead de Acme Studio para automatización de facturas.'));
+    expect(notices.single, contains('Remitente: +34600112233'));
+    expect(notices.single, contains('automatizar facturas'));
+
+    // Now place an outbound phone_call -> listener must receive PAUSE and yield serial port, then RESUME after exit.
+    listenLaunch.process.onStdinLine = (line) {
+      if (line == 'PAUSE') {
+        listenLaunch.process.emitStdout('${jsonEncode({'event': 'paused'})}\n');
+      }
+    };
+
+    final outRes = await workers.call('phone_call', {
+      'to': '+34600554433',
+      'goal': 'Confirmar cita',
+      'title': 'Llamada saliente',
+    });
+    expect(outRes.isError, isFalse, reason: outRes.text);
+    expect(listenLaunch.process.stdinLines, contains('PAUSE'));
+    expect(launches, hasLength(2));
+
+    final outboundProc = launches[1].process;
+    outboundProc.emitStdout(jsonEncode({
+      'ok': true,
+      'outcome': 'completed',
+      'duration_s': 8.0,
+      'summary': 'Cita confirmada.',
+    }));
+    await outboundProc.exit(0);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(listenLaunch.process.stdinLines, containsAllInOrder(['PAUSE', 'RESUME']));
+
+    // Stopping incoming listener cleanly sends QUIT/SIGTERM.
+    listenLaunch.process.onStdinLine = (line) {
+      if (line == 'QUIT') unawaited(listenLaunch.process.exit(0));
+    };
+    await workers.setIncomingCallsEnabled(false);
+    expect(workers.incomingCallsEnabled, isFalse);
   });
 }

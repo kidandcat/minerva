@@ -1006,6 +1006,18 @@
   "@confirmOwnerTooltip": {
     "description": "Tooltip for the blue-mode fingerprint unlock button."
   },
+  "cancelListeningTooltip": "Exit blue mode and discard what was just heard",
+  "@cancelListeningTooltip": {
+    "description": "Tooltip for the red cancel button that exits blue mode and discards any in-progress capture or turn."
+  },
+  "incomingCallsOn": "Auto-answer incoming calls: ON",
+  "@incomingCallsOn": {
+    "description": "Tooltip for the status bar toggle when incoming HFP phone call auto-answer is active."
+  },
+  "incomingCallsOff": "Auto-answer incoming calls: OFF",
+  "@incomingCallsOff": {
+    "description": "Tooltip for the status bar toggle when incoming HFP phone call auto-answer is paused/disabled."
+  },
   "remoteHostsTitle": "Computers",
   "@remoteHostsTitle": {
     "description": "Phone: page and menu item to manage paired Minerva computers."

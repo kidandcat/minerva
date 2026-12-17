@@ -25,6 +25,7 @@ void main() {
     WidgetTester tester, {
     bool micMuted = false,
     bool foreignVoice = false,
+    bool showCancelListening = false,
   }) async {
     final calls = <String>[];
     final presence = PresenceSignal();
@@ -38,6 +39,9 @@ void main() {
             foreignVoice: foreignVoice,
             confirmOwnerTooltip: 'Confirmar con huella',
             onConfirmOwner: () => calls.add('confirm'),
+            showCancelListening: showCancelListening,
+            cancelListeningTooltip: 'Salir del modo azul y descartar lo escuchado',
+            onCancelListening: () => calls.add('cancel'),
             tooltip: 'Clic: silenciar o activar el micro',
             onTap: () => calls.add('tap'),
             onDoubleTap: () => calls.add('double'),
@@ -139,15 +143,23 @@ void main() {
     expect(find.byKey(OverlayOrb.confirmOwnerKey), findsNothing);
     await tearDownOrb(tester, off.presence);
 
-    final blue = await pump(tester, foreignVoice: true, micMuted: true);
+    final blue = await pump(tester, foreignVoice: true, showCancelListening: true, micMuted: true);
     final fp = find.byKey(OverlayOrb.confirmOwnerKey);
     final mic = find.byIcon(Icons.mic_off_rounded);
     expect(fp, findsOneWidget);
     expect(mic, findsOneWidget);
 
+    final cancelBtn = find.byKey(OverlayOrb.cancelListeningKey);
+    expect(cancelBtn, findsOneWidget);
+
     await tester.tap(fp);
     await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
     expect(blue.calls, ['confirm']);
+
+    blue.calls.clear();
+    await tester.tap(cancelBtn);
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    expect(blue.calls, ['cancel']);
 
     blue.calls.clear();
     await tester.tap(mic, warnIfMissed: false);

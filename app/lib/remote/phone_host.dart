@@ -62,6 +62,9 @@ class PhoneHost extends ChangeNotifier {
   /// The user tapped the blue-mode fingerprint button on the phone to confirm they are the owner.
   void Function()? onConfirmOwner;
 
+  /// The user tapped the red cancel button on the phone to exit blue mode and discard what was heard.
+  void Function()? onCancelListening;
+
   /// The user muted or unmuted the microphone from the phone (a tap on the orb): the same mute as
   /// the desktop's space bar.
   void Function(bool on)? onMicMute;
@@ -157,6 +160,8 @@ class PhoneHost extends ChangeNotifier {
         if (active) onSettings?.call(m);
       case 'confirm_owner':
         if (active) onConfirmOwner?.call();
+      case 'cancel_listening':
+        if (active) onCancelListening?.call();
       case 'mic_mute':
         if (active) onMicMute?.call(m['on'] == true);
       case 'multi_wake':

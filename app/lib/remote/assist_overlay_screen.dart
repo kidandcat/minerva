@@ -30,6 +30,7 @@ class AssistOverlayScreen extends StatefulWidget {
     required this.cornerRadii,
     required this.onToggleMic,
     required this.onConfirmOwner,
+    this.onCancelListening,
     required this.onExpand,
     required this.onDismiss,
     this.autoDismissDelay = const Duration(seconds: 5),
@@ -41,6 +42,7 @@ class AssistOverlayScreen extends StatefulWidget {
   static const expandButtonKey = ValueKey('assist-expand-button');
   static const closeButtonKey = ValueKey('assist-close-button');
   static const confirmOwnerKey = ValueKey('assist-confirm-owner');
+  static const cancelListeningKey = ValueKey('assist-cancel-listening');
   static const setupButtonKey = ValueKey('assist-setup-button');
 
   final List<RemoteHostSession> sessions;
@@ -51,6 +53,7 @@ class AssistOverlayScreen extends StatefulWidget {
 
   final VoidCallback onToggleMic;
   final VoidCallback onConfirmOwner;
+  final VoidCallback? onCancelListening;
   final VoidCallback onExpand;
   final VoidCallback onDismiss;
   final Duration autoDismissDelay;
@@ -205,6 +208,7 @@ class _AssistOverlayScreenState extends State<AssistOverlayScreen>
           final allMicMuted = anyReady && readySessions.every((r) => r.micMuted);
           final allMuted = anyReady && readySessions.every((r) => r.muted);
           final anyForeign = readySessions.any((r) => r.foreignVoice);
+          final anyCanCancel = readySessions.any((r) => r.foreignVoice || r.canCancelListening);
           final name = a?.assistantName ?? assistantNameSetting.value;
           final hostTag = widget.sessions.length > 1 ? primary?.config.name : null;
 
@@ -351,18 +355,38 @@ class _AssistOverlayScreenState extends State<AssistOverlayScreen>
                                   ],
                                 ),
 
-                                if (anyForeign) ...[
+                                if (anyForeign || (anyCanCancel && widget.onCancelListening != null)) ...[
                                   const SizedBox(height: 10),
-                                  _FloatingActionChip(
-                                    key: AssistOverlayScreen.confirmOwnerKey,
-                                    icon: Icons.fingerprint_rounded,
-                                    label: l.confirmOwnerButton,
-                                    accent: kPresenceWakeAccent2,
-                                    onTap: () {
-                                      _cancelAutoDismiss();
-                                      unawaited(HapticFeedback.selectionClick());
-                                      widget.onConfirmOwner();
-                                    },
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      if (anyForeign)
+                                        _FloatingActionChip(
+                                          key: AssistOverlayScreen.confirmOwnerKey,
+                                          icon: Icons.fingerprint_rounded,
+                                          label: l.confirmOwnerButton,
+                                          accent: kPresenceWakeAccent2,
+                                          onTap: () {
+                                            _cancelAutoDismiss();
+                                            unawaited(HapticFeedback.selectionClick());
+                                            widget.onConfirmOwner();
+                                          },
+                                        ),
+                                      if (anyCanCancel && widget.onCancelListening != null)
+                                        _FloatingActionChip(
+                                          key: AssistOverlayScreen.cancelListeningKey,
+                                          icon: Icons.close_rounded,
+                                          label: l.cancel,
+                                          accent: const Color(0xFFFF6B76),
+                                          onTap: () {
+                                            _cancelAutoDismiss();
+                                            unawaited(HapticFeedback.selectionClick());
+                                            widget.onCancelListening!();
+                                          },
+                                        ),
+                                    ],
                                   ),
                                 ] else if (widget.sessions.isEmpty) ...[
                                   const SizedBox(height: 10),

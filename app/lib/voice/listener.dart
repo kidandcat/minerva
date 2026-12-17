@@ -560,8 +560,11 @@ class Listener {
   void add(Float32List samples) =>
       _send.send(TransferableTypedData.fromList([samples]));
 
-  /// Drop buffered audio and any half-detected speech (used when switching audio sources).
-  void reset() => _send.send('reset');
+  /// Drop buffered audio and any half-detected or queued speech (used when switching audio sources or cancelling).
+  void reset() {
+    _inOrder.clear();
+    _send.send('reset');
+  }
 
   /// When true, the isolate still runs Silero VAD and emits [SpeechStarted] / [SpeechDropped]
   /// so Minerva knows when somebody is talking in the room, without running STT or speaker
@@ -1109,12 +1112,20 @@ class _InOrder {
     _emit();
   }
 
-  void dispose() {
+  /// Drops any pending events/utterances queued behind the speaker isolate while resolving
+  /// pending flush barriers so callers never stall.
+  void clear() {
     _timer?.cancel();
+    _timer = null;
+    _early.clear();
     for (final q in _queue) {
       if (q is Completer<void> && !q.isCompleted) q.complete();
     }
     _queue.clear();
+  }
+
+  void dispose() {
+    clear();
   }
 
   void _emit() {

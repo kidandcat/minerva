@@ -213,6 +213,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @visibleForTesting
   Future<void> Function()? flushListenerForTest;
 
+  /// Replaced in tests to observe listener resets (discarding buffered audio) without ONNX models.
+  @visibleForTesting
+  VoidCallback? resetListenerForTest;
+
   /// Replaced in tests to observe listener VAD-only mode switches without ONNX models.
   @visibleForTesting
   void Function(bool vadOnly)? setVadOnlyForTest;
@@ -340,6 +344,23 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   bool get foreignVoice => wakeMode == WakeMode.auto && _foreign;
 
+  bool _phoneCallAvailable = false;
+
+  /// Whether the ESP32 HFP phone bridge (`minerva-call` + serial port) was detected at startup.
+  bool get phoneCallAvailable => _phoneCallAvailable;
+
+  /// Whether automatic answering of incoming HFP phone calls is enabled (persisted; default on when hardware exists).
+  bool get incomingCallsEnabled =>
+      _phoneCallAvailable && ready && store.get(PhoneCallWorker.incomingEnabledKey) != 'false';
+
+  /// Toggles automatic answering of incoming HFP phone calls and persists the preference.
+  void setIncomingCallsEnabled(bool on) {
+    if (!_phoneCallAvailable || !ready) return;
+    store.set(PhoneCallWorker.incomingEnabledKey, on ? null : 'false');
+    unawaited(workers.setIncomingCallsEnabled(on));
+    notifyListeners();
+  }
+
   /// The user can resume talking this long after the answer became audible and it still
   /// counts as the same turn (design §5, continuation merge).
   static const continuationWindow = Duration(seconds: 2);
@@ -381,6 +402,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Listener _listener;
   bool _listenerReady = false;
   int _flushingMic = 0;
+  bool _discardFlush = false;
+  DateTime? _discardSpeechBefore;
   bool _disposed = false;
   int _langSyncSeq = 0;
   int _hwSyncSeq = 0;
@@ -730,7 +753,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           fill: vault.substitute, oauth: McpOAuth(VaultOAuthStore(vault)), onSignIn: notify);
       await externalMcp.load();
       projects = Projects('${store.dir}/projects');
-      final phoneCallAvailable = PhoneCallWorker.isAvailable();
+      final phoneCallAvailable = _phoneCallAvailable = PhoneCallWorker.isAvailable();
       workers = Workers(
         store: store,
         hostTools: [
@@ -908,6 +931,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _updatePresence();
       routines.start();
       telegram?.start();
+      if (_phoneCallAvailable && Platform.environment['MINERVA_NO_INCOMING_CALLS'] == null) {
+        vault.addListener(workers.refreshIncomingCallListener);
+        if (incomingCallsEnabled) unawaited(workers.setIncomingCallsEnabled(true));
+      }
       _noticeTimer = Timer.periodic(const Duration(seconds: 2), (_) => _drainNotices());
       _idleCompaction = IdleCompaction(
         settings: () => IdleCompactionSettings.from(
@@ -1254,6 +1281,47 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   void confirmOwner() => unawaited(confirmOwnerNow());
 
+  @override
+  bool get canCancelListening =>
+      foreignVoice || _userSpeaking || _incomingVoiceActive || _held != null || _confirmingOwner || _flushingMic > 0 || busy;
+
+  /// Exits automatic wake-word (blue) mode and immediately discards any in-progress capture,
+  /// pending flush, pending owner confirmation, or active turn without executing what was heard.
+  @override
+  void cancelListening() {
+    final now = DateTime.now();
+    _discardSpeechBefore = now;
+    if (_flushingMic > 0) _discardFlush = true;
+    _resetListener();
+    _gate.clearOthers(now);
+    _setForeign(false);
+    if (_held != null || _confirmingOwner || _pinEntry != null) {
+      _held = null;
+      _confirmingOwner = false;
+      _abandonCheck();
+      if (activity == strings.confirmIdentityActivity) _setActivity('');
+    }
+    _wake.reset();
+    _userSpeaking = false;
+    _clearIncomingVoice();
+    _barged = false;
+    _carry = '';
+    _lastMutedSpeechEnd = null;
+    _activeRetryDelay = null;
+    _speechHold.clear();
+    if (busy) {
+      _stopTurn();
+    } else if (_speechPaused) {
+      _clearPause();
+      _stopAudio();
+    }
+    presence.reset();
+    debugPrint('voice: cancelled listening / exited blue mode and discarded capture');
+    _updatePresence();
+    _drainNotices();
+    notifyListeners();
+  }
+
   /// Asks the owner to confirm with their fingerprint/biometric (or PIN) to leave blue mode and
   /// return to owner level 3. True when confirmed.
   @visibleForTesting
@@ -1546,6 +1614,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onVault = _onVaultSubmission
       ..onSettings = _onPhoneSettings
       ..onConfirmOwner = confirmOwner
+      ..onCancelListening = cancelListening
       ..onMicMute = setMicMuted
       ..onMultiWake = setPhoneMultiWake
       ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
@@ -1661,6 +1730,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'mic_muted': _micMuted,
       'wake': wakeActive,
       'foreign': foreignVoice,
+      'can_cancel': canCancelListening,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });
@@ -1804,6 +1874,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return Future.value();
   }
 
+  void _resetListener() {
+    final hook = resetListenerForTest;
+    if (hook != null) {
+      hook();
+      return;
+    }
+    if (_listenerReady) _listener.reset();
+  }
+
   void _setListenerVadOnly(bool vadOnly) {
     final hook = setVadOnlyForTest;
     if (hook != null) {
@@ -1876,6 +1955,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     } finally {
       _flushingMic--;
       if (!_disposed && _flushingMic == 0) {
+        _discardFlush = false;
         if (_micMuted) {
           _wake.reset();
           if (_userSpeaking) _heardNothing();
@@ -1978,6 +2058,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onHeard(HeardEvent e) {
+    if (_discardFlush && _flushingMic > 0) {
+      if (e is SpeechDropped || e is Utterance) _heardNothing();
+      return;
+    }
     if (_micMuted && _flushingMic == 0) {
       switch (e) {
         case SpeechStarted():
@@ -2017,6 +2101,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       case SpeechDropped():
         _heardNothing();
       case Utterance():
+        final discardBefore = _discardSpeechBefore;
+        if (discardBefore != null && !e.speechEnd.isAfter(discardBefore)) {
+          debugPrint('voice: discarded cancelled utterance ("${e.text}")');
+          return _heardNothing();
+        }
         _userSpeaking = false;
         _clearIncomingVoice();
         final utteranceDelay = _activeRetryDelay = nextRetrySilence();
