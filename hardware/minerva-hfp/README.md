@@ -1,6 +1,6 @@
 # minerva-hfp
 
-Bluetooth Classic **HFP Hands-Free** USB-UART bridge and **Gemini Live API** voice-call runner for **Minerva**, running on a Classic-BT **ESP32** board (tested on LilyGO T-Display `ESP32-D0WDQ6` with CH9102 USB-UART). Shared protocol framing and the native macOS CLI/daemon are written in **Kernite**, and the real-time WebSocket call bridge is written in Python (`google-genai`).
+Bluetooth Classic **HFP Hands-Free** USB-UART bridge and real-time voice-call runner (**ElevenLabs Conversational AI** & **Gemini Live API**) for **Minerva**, running on a Classic-BT **ESP32** board (tested on LilyGO T-Display `ESP32-D0WDQ6` with CH9102 USB-UART). Shared protocol framing and the native macOS CLI/daemon are written in **Kernite**, and the real-time WebSocket call bridge is written in Python (`websockets`/`httpx` for ElevenLabs and `google-genai` for Gemini Live).
 
 When the bridge executable (`~/.local/bin/minerva-call`) and an ESP32 USB-UART serial port (`/dev/cu.usbserial-*`, `/dev/cu.SLAB_USBtoUART*`, `/dev/cu.wchusbserial*`, or `MINERVA_HFP_PORT`) are detected, Minerva automatically exposes the `phone_call` tool under **More tools**. Without the hardware, the tool stays hidden.
 
@@ -19,14 +19,14 @@ When the bridge executable (`~/.local/bin/minerva-call`) and an ESP32 USB-UART s
 [macOS Host — build/minerva-hfp (host/main.kn + host/hfp_sys.c)]
         │  • Pure Kernite CLI & NDJSON/PCM daemon (0 warnings, 0 leaks)
         ▼  NDJSON control + named FIFOs (16 kHz s16le mono PCM)
-[Gemini Live Voice Call Bridge — call/minerva_call.py (~/.local/bin/minerva-call)]
-        │  • RX: 16 kHz PCM (40 ms chunks) -> Gemini Live API (audio/pcm;rate=16000)
-        │  • TX: Gemini Live 24 kHz PCM -> 2:3 polyphase FIR anti-aliased resampler -> 16 kHz
-        │        -> 7.5 ms (240 B) monotonic pacer with instant barge-in flush
-        │  • Non-blocking tools: send_dtmf(digits), hangup(summary)
-        │  • Automatic Markdown + JSON transcripts in call/transcripts/
-        ▼  WebSocket TLS (official google-genai SDK)
-[Gemini Live API — gemini-live-1, gemini-3.8-live, gemini-4-live]
+[Real-Time Voice Call Bridge — call/minerva_call.py (~/.local/bin/minerva-call)]
+        │  • ElevenLabs (--provider elevenlabs): native 16 kHz PCM in/out, dynamic prompt
+        │    override, client tools send_dtmf(digits) & end_call(summary), instant barge-in flush
+        │  • Gemini Live (--provider gemini): RX 16 kHz PCM (40 ms chunks), TX 24 kHz -> 16 kHz
+        │    2:3 polyphase FIR anti-aliased resampler, tools send_dtmf(digits) & hangup(summary)
+        │  • 7.5 ms (240 B) monotonic TX pacer + automatic Markdown & JSON transcripts
+        ▼  WebSocket TLS
+[ElevenLabs Conversational AI (ElevenAgents)  |  Gemini Live API]
 ```
 
 ## Layout
@@ -35,8 +35,8 @@ When the bridge executable (`~/.local/bin/minerva-call`) and an ESP32 USB-UART s
 - `firmware/` — ESP-IDF project (`esp_hf_client`, Voice-over-HCI mSBC 16 kHz / CVSD 8 kHz, CoD Hands-Free, Just-Works SSP, framed log output, live LilyGO T-Display ST7789V 135×240 TFT status UI in `tft_ui.c`, 2 MB app partition, `sdkconfig.defaults`).
 - `host/` — Pure Kernite native macOS binary (`host/main.kn`, `host/sys.kn`) + minimal C99 POSIX/Darwin `termios`/`IOSSIOSPEED`/`poll(2)` shim (`host/hfp_sys.c`).
 - `tests/protocol_test.kn` — Kernite unit tests (CRC-16 vector `0x29B1`, framing round-trips, boot noise resync, bad CRC/header recovery, 240 B audio flags, state machine, dial/DTMF validation, and 8k↔16k resampling).
-- `call/minerva_call.py` — Bidirectional phone call bridge (`minerva-hfp daemon` ↔ Gemini Live API).
-- `call/test_minerva_call.py` — Unit & mock-FIFO integration tests (24 kHz → 16 kHz polyphase resampler, >40 dB anti-aliasing, odd-chunk streaming parity, TX framing/barge-in flush, DTMF/number sanitization, transcripts, mock daemon FIFO round-trip, and fake Gemini Live tool loop).
+- `call/minerva_call.py` — Bidirectional phone call bridge (`minerva-hfp daemon` ↔ ElevenLabs Conversational AI or Gemini Live API).
+- `call/test_minerva_call.py` — Unit & mock-FIFO integration tests (ElevenLabs agent lifecycle/overrides/WS loop/interruption/end_call, 24 kHz → 16 kHz polyphase resampler, >40 dB anti-aliasing, odd-chunk streaming parity, TX framing/barge-in flush, DTMF/number sanitization, transcripts, mock daemon FIFO round-trip, and fake Gemini Live tool loop).
 
 ## Build, Test & Flash
 
@@ -69,27 +69,39 @@ chmod +x ~/.local/bin/minerva-call
 
 ## Usage — Real Phone Calls (`minerva-call`)
 
-Requires `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in the environment (Minerva injects it automatically from its encrypted vault entry `gemini.api_key`):
+Minerva automatically injects `ELEVENLABS_API_KEY` (from vault `elevenlabs.api_key`, default provider when present) or `GEMINI_API_KEY` (from vault `gemini.api_key`):
 
 ```sh
-# Safe preflight check (verifies BT HFP slc_connected + UART ping + Gemini Live connect; does NOT dial)
-GEMINI_API_KEY="..." minerva-call --check
+# Safe preflight checks (verifies BT HFP slc_connected + UART ping + voice WS handshake; does NOT dial)
+ELEVENLABS_API_KEY="..." minerva-call --provider elevenlabs --check
+GEMINI_API_KEY="..." minerva-call --provider gemini --check
 
-# Place a real bidirectional voice call
+# Place a real bidirectional voice call with ElevenLabs Conversational AI (Peninsular Spanish voice)
+ELEVENLABS_API_KEY="..." minerva-call \
+  --provider elevenlabs \
+  --to "+34600112233" \
+  --goal "Reservar una mesa para dos personas mañana a las 21:00 a nombre de Alex" \
+  --lang es \
+  --max-seconds 300
+
+# Or with Gemini Live API
 GEMINI_API_KEY="..." minerva-call \
+  --provider gemini \
   --to "+34600112233" \
   --goal "Reservar una mesa para dos personas mañana a las 21:00 a nombre de Alex" \
   --lang es \
   --max-seconds 300
 
 # Optional flags:
-#   --port /dev/cu.usbserial-*  (auto-detected by default, or set MINERVA_HFP_PORT)
-#   --model gemini-live-1       (also supported: gemini-3.8-live, gemini-4-live)
-#   --voice Achernar            (default Gemini Live prebuilt voice)
-#   --caller-name "Alex"        (person Minerva is calling on behalf of, or MINERVA_CALLER_NAME)
-#   --ring-timeout 45           (seconds before hanging up unanswered call)
-#   --save-audio                (also write 16 kHz RX/TX WAV diagnostics)
-#   --json                      (machine-readable JSON result on stdout)
+#   --provider elevenlabs|gemini (default: gemini in CLI; elevenlabs in Minerva when elevenlabs.api_key is in vault)
+#   --port /dev/cu.usbserial-*   (auto-detected by default, or set MINERVA_HFP_PORT)
+#   --model <model>              (ElevenLabs LLM default: gemini-2.5-flash; Gemini Live default: gemini-3.8-live)
+#   --voice <voice>              (ElevenLabs default: Estela / iuYybvSfclFoJ9ab2Im6; Gemini default: Achernar)
+#   --agent-id <id>              (optional existing ElevenLabs agent ID; otherwise reuses/creates 'Minerva Phone')
+#   --caller-name "Alex"         (person Minerva is calling on behalf of, or MINERVA_CALLER_NAME)
+#   --ring-timeout 45            (seconds before hanging up unanswered call)
+#   --save-audio                 (also write 16 kHz RX/TX WAV diagnostics)
+#   --json                       (machine-readable JSON result on stdout)
 ```
 
 Transcripts (`.md` + `.json`) are saved automatically under `hardware/minerva-hfp/call/transcripts/` (ignored by git).

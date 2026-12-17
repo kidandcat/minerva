@@ -53,6 +53,7 @@ class Workers extends ToolProvider with ChangeNotifier {
     List<ToolProvider> Function()? computerTools,
     this.beforeComputerTool,
     this.geminiApiKey,
+    this.elevenLabsApiKey,
     String Function()? assistantName,
     String Function()? defaultLanguage,
     String? phoneCallExecutable,
@@ -93,6 +94,10 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// [GeminiComputerSession] to bypass `agy acp` for Antigravity Gemini computer-use workers.
   /// When null or empty, computer-use workers fall back transparently to [newSession] (`agy`).
   final String? Function()? geminiApiKey;
+
+  /// Optional ElevenLabs API key (`elevenlabs.api_key` in the vault) used by `phone_call`
+  /// workers when running on ElevenLabs Conversational AI (default when configured).
+  final String? Function()? elevenLabsApiKey;
 
   /// Injectable HTTP POST transport for [GeminiComputerSession] in tests.
   @visibleForTesting
@@ -484,23 +489,28 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
   static const McpTool phoneCallTool = McpTool(
     'phone_call',
     'Place a real two-way voice phone call via the Bluetooth HFP bridge (runs as a background '
-        'worker on Gemini Live without blocking the main conversation). Give a clear goal and '
-        'short title. Returns its worker id; its summary and transcript arrive as a "[worker" '
-        'message. Use stop_worker to hang up cleanly.',
+        'worker on ElevenLabs or Gemini Live without blocking the main conversation). Give a clear '
+        'goal and short title. Returns its worker id; its summary and transcript arrive as a '
+        '"[worker" message. Use stop_worker to hang up cleanly.',
     {
       'type': 'object',
       'properties': {
         'to': {'type': 'string', 'description': 'Phone number to dial (e.g. +34600112233).'},
         'goal': {'type': 'string', 'description': 'Clear instructions and goal for the voice agent on the call.'},
         'title': {'type': 'string', 'description': 'Short title in the user\'s language for the worker card.'},
+        'provider': {
+          'type': 'string',
+          'enum': PhoneCallWorker.validProviders,
+          'description': 'Optional voice provider: "elevenlabs" (default when configured) or "gemini".',
+        },
         'lang': {'type': 'string', 'description': 'Optional call language code (defaults to Minerva\'s language).'},
         'model': {
           'type': 'string',
-          'description': 'Optional Gemini Live model (default: ${PhoneCallWorker.defaultModel}).',
+          'description': 'Optional provider model (ElevenLabs default: ${PhoneCallWorker.defaultElevenLabsModel}; Gemini default: ${PhoneCallWorker.defaultModel}).',
         },
         'voice': {
           'type': 'string',
-          'description': 'Optional Gemini Live voice (default: ${PhoneCallWorker.defaultVoice}).',
+          'description': 'Optional voice name or ID for the chosen provider.',
         },
         'max_seconds': {
           'type': 'integer',
@@ -869,8 +879,24 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         'Use stop_worker ${active.id} to hang up first',
       );
     }
-    final apiKey = geminiApiKey?.call()?.trim();
-    if (apiKey == null || apiKey.isEmpty) {
+    final elevenKey = elevenLabsApiKey?.call()?.trim();
+    final geminiKey = geminiApiKey?.call()?.trim();
+    final rawProvider = (args['provider'] as String? ?? '').trim();
+    final provider = PhoneCallWorker.resolveProvider(
+      requested: rawProvider,
+      hasElevenLabsKey: elevenKey != null && elevenKey.isNotEmpty,
+    );
+    if (provider == null) {
+      return ToolResult.error(
+        'error: invalid provider "$rawProvider" (expected "elevenlabs" or "gemini")',
+      );
+    }
+    if (provider == PhoneCallWorker.providerElevenLabs && (elevenKey == null || elevenKey.isEmpty)) {
+      return const ToolResult.error(
+        'error: elevenlabs.api_key is missing in the vault; save it or pass provider="gemini"',
+      );
+    }
+    if (provider == PhoneCallWorker.providerGemini && (geminiKey == null || geminiKey.isEmpty)) {
       return const ToolResult.error(
         'error: gemini.api_key is missing in the vault; save it before making a phone call',
       );
@@ -880,9 +906,9 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     final fallbackLang = defaultLanguage().trim();
     final lang = rawLang.isNotEmpty ? rawLang : (fallbackLang.isNotEmpty ? fallbackLang : 'es');
     final rawModel = (args['model'] as String? ?? '').trim();
-    final model = rawModel.isNotEmpty ? rawModel : PhoneCallWorker.defaultModel;
+    final model = rawModel.isNotEmpty ? rawModel : PhoneCallWorker.defaultModelFor(provider);
     final rawVoice = (args['voice'] as String? ?? '').trim();
-    final voice = rawVoice.isNotEmpty ? rawVoice : PhoneCallWorker.defaultVoice;
+    final voice = rawVoice.isNotEmpty ? rawVoice : PhoneCallWorker.defaultVoiceFor(provider);
     final rawMax = args['max_seconds'];
     if (rawMax != null && rawMax is! num) {
       return const ToolResult.error('error: max_seconds must be an integer');
@@ -898,6 +924,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     }
 
     final cliArgs = PhoneCallWorker.buildArguments(
+      provider: provider,
       to: to,
       goal: goal,
       lang: lang,
@@ -907,7 +934,8 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     );
     final env = <String, String>{
       ...Platform.environment,
-      'GEMINI_API_KEY': apiKey,
+      if (provider == PhoneCallWorker.providerElevenLabs) 'ELEVENLABS_API_KEY': elevenKey!,
+      if (provider == PhoneCallWorker.providerGemini) 'GEMINI_API_KEY': geminiKey!,
       'PYTHONUNBUFFERED': '1',
     };
 
@@ -919,7 +947,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     }
 
     final initialProgress = PhoneCallProgress.initial(lang);
-    final modelLabel = 'Gemini Live · $model';
+    final modelLabel = PhoneCallWorker.modelLabel(provider, model);
     store.db.execute(
       'INSERT INTO workers (title, task, status, session_id, started, model, progress, kind) '
       "VALUES (?, ?, 'running', 'phone_call', ?, ?, ?, ?)",

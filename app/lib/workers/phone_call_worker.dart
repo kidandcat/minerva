@@ -11,11 +11,26 @@ typedef PhoneCallProcessStarter = Future<Process> Function(
 
 /// Configuration and pure helpers for Minerva's native `phone_call` background worker.
 abstract final class PhoneCallWorker {
+  /// Supported real-time voice providers for `minerva-call`.
+  static const providerElevenLabs = 'elevenlabs';
+  static const providerGemini = 'gemini';
+  static const validProviders = <String>[providerElevenLabs, providerGemini];
+
+  /// Vault entry storing the ElevenLabs API key (`elevenlabs.api_key`).
+  static const elevenLabsVaultName = 'elevenlabs';
+  static const elevenLabsVaultField = 'api_key';
+
   /// Default Gemini Live model for phone calls.
   static const defaultModel = 'gemini-live-1';
 
   /// Default Gemini Live prebuilt voice for phone calls.
   static const defaultVoice = 'Achernar';
+
+  /// Default ElevenLabs Conversational AI LLM model for phone calls.
+  static const defaultElevenLabsModel = 'gemini-2.5-flash';
+
+  /// Default ElevenLabs Conversational AI voice ID (`Estela - Conversacional peninsular`, es-ES).
+  static const defaultElevenLabsVoice = 'iuYybvSfclFoJ9ab2Im6';
 
   /// Default maximum call duration in seconds.
   static const defaultMaxSeconds = 300;
@@ -41,6 +56,32 @@ abstract final class PhoneCallWorker {
     'cu.wchusbserial',
     'ttyUSB',
   ];
+
+  /// Resolves the requested voice provider, defaulting to `elevenlabs` when `elevenlabs.api_key`
+  /// is configured in the vault and falling back to `gemini` otherwise. Returns null when invalid.
+  static String? resolveProvider({
+    String? requested,
+    required bool hasElevenLabsKey,
+  }) {
+    final trimmed = (requested ?? '').trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      return hasElevenLabsKey ? providerElevenLabs : providerGemini;
+    }
+    if (validProviders.contains(trimmed)) return trimmed;
+    return null;
+  }
+
+  /// Default model for [provider].
+  static String defaultModelFor(String provider) =>
+      provider == providerElevenLabs ? defaultElevenLabsModel : defaultModel;
+
+  /// Default voice for [provider].
+  static String defaultVoiceFor(String provider) =>
+      provider == providerElevenLabs ? defaultElevenLabsVoice : defaultVoice;
+
+  /// Human-readable worker card model label for [provider] and [model].
+  static String modelLabel(String provider, String model) =>
+      provider == providerElevenLabs ? 'ElevenLabs · $model' : 'Gemini Live · $model';
 
   /// Default path to the `minerva-call` CLI wrapper on macOS.
   static String defaultExecutable({Map<String, String>? environment}) {
@@ -123,6 +164,7 @@ abstract final class PhoneCallWorker {
 
   /// Builds the CLI arguments for `minerva-call`.
   static List<String> buildArguments({
+    String provider = providerGemini,
     required String to,
     required String goal,
     required String lang,
@@ -131,6 +173,8 @@ abstract final class PhoneCallWorker {
     required int maxSeconds,
   }) =>
       [
+        '--provider',
+        provider,
         '--to',
         to,
         '--goal',
@@ -179,7 +223,11 @@ abstract final class PhoneCallProgress {
         l.contains('call_active') ||
         l.contains('Audio bidireccional activo') ||
         l.contains('Conectando a Gemini Live') ||
-        l.contains('[live] Turno ')) {
+        l.contains('Conectando a ElevenLabs') ||
+        l.contains('[live] Turno ') ||
+        l.contains('[elevenlabs] Sesión iniciada') ||
+        l.contains('[elevenlabs] Turno ') ||
+        l.contains('[elevenlabs] Interlocutor:')) {
       return inCall(lang);
     }
     if (l.contains('Marcando') || l.contains('call_dialing')) {
