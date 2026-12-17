@@ -44,7 +44,7 @@ import 'dart:typed_data';
 ///                     settings {brain, workers, computer, brain_fallbacks, worker_fallbacks,
 ///                               computer_fallbacks, active_brain, limits, catalogs, catalog,
 ///                               unavailable, fast_unavailable, language, voice, assistant_name,
-///                               wake_aliases, wake_mode, recent_heard}
+///                               wake_aliases, wake_mode, recent_heard, telegram_proactive}
 ///                                                     the desktop's settings, when they change
 ///                     usage {providers: [{provider, read_at, windows: [{kind, used, resets_at?,
 ///                                         scope?, minutes?}]}]}
@@ -95,7 +95,7 @@ import 'dart:typed_data';
 ///                     todo_done {id, done?}           the user toggled a to-do checkbox on the phone
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,
-///                          wake_mode?}
+///                          wake_mode?, telegram_proactive?}
 ///                                                     the user changed settings on the phone
 ///                                                     (brain/workers/computer: {model, effort, fast};
 ///                                                     language null: follow the OS)

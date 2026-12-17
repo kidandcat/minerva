@@ -556,4 +556,42 @@ void main() {
     }
     sent.dispose();
   });
+
+  test('areWeeklyLimitsGreen matches dialRings + paceGreen across providers', () {
+    final now = DateTime(2026, 12, 17, 14);
+    expect(areWeeklyLimitsGreen(const [], now), isFalse);
+    expect(isPaceGreen(70), isTrue);
+    expect(isPaceGreen(70.1), isFalse);
+
+    final claudeGreen = ProviderUsage(
+      BrainProvider.claude,
+      [
+        UsageWindow(kind: UsageKind.session, used: 95, resetsAt: now.add(const Duration(hours: 4))),
+        // 4 days into week, 25 % used -> ~43.75 % projected (green).
+        UsageWindow(kind: UsageKind.week, used: 25, resetsAt: now.add(const Duration(days: 3))),
+      ],
+      readAt: now,
+    );
+    expect(areWeeklyLimitsGreen([claudeGreen], now), isTrue);
+
+    final agyGreenWithSpentThirdParty = ProviderUsage(
+      BrainProvider.antigravity,
+      [
+        UsageWindow(kind: UsageKind.week, used: 20, resetsAt: now.add(const Duration(days: 3))),
+        UsageWindow(kind: UsageKind.week, used: 100, resetsAt: now.add(const Duration(days: 3)), scope: 'Claude/GPT'),
+      ],
+      readAt: now,
+    );
+    expect(areWeeklyLimitsGreen([claudeGreen, agyGreenWithSpentThirdParty], now), isTrue);
+
+    final claudeYellowWeek = ProviderUsage(
+      BrainProvider.claude,
+      [
+        // Halfway through week, 40 % used -> 80 % projected (yellow-green, not green).
+        UsageWindow(kind: UsageKind.week, used: 40, resetsAt: now.add(const Duration(days: 3, hours: 12))),
+      ],
+      readAt: now,
+    );
+    expect(areWeeklyLimitsGreen([agyGreenWithSpentThirdParty, claudeYellowWeek], now), isFalse);
+  });
 }

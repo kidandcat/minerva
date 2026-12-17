@@ -135,7 +135,7 @@ void main() {
       final upgraded = await Store.open(dbDir);
       addTearDown(upgraded.close);
 
-      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 13);
+      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 14);
       expect(upgraded.projectStatus('minerva'), 'Ready');
       expect(upgraded.projectStatsFor('minerva'), ':live: 1.4.1');
       final id = upgraded.addTodo('Probar migración', project: 'minerva');

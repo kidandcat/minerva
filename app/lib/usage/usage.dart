@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -118,6 +119,75 @@ class UsageProjection {
 
   @override
   String toString() => 'UsageProjection($percent%, projected $projected%, runs out $runsOutAt)';
+}
+
+/// Upper bound (inclusive) of projected spending percent considered green (see `paceColor`).
+const double paceGreenMax = 70;
+
+/// Whether a limit's projected spending percent is in the green zone (`<= 70 %`, matching
+/// `paceColor(projected) == paceGreen`).
+bool isPaceGreen(double projected) => projected <= paceGreenMax;
+
+/// The rings from the outside in: the plan's own limits first (shortest window outermost), then
+/// the ones of a model or model group.
+List<UsageWindow> ringOrder(List<UsageWindow> windows) => [...windows]..sort((a, b) {
+    final s = (a.scope == null ? 0 : 1).compareTo(b.scope == null ? 0 : 1);
+    if (s != 0) return s;
+    final k = a.kind.index.compareTo(b.kind.index);
+    return k != 0 ? k : (a.minutes ?? 0).compareTo(b.minutes ?? 0);
+  });
+
+/// Whether a limit gets a ring in the dial: only the plan's own five hours and week. The others
+/// (a model's or model group's week, a window of another length) are only in the card.
+bool hasRing(UsageWindow w) => w.scope == null && w.kind != UsageKind.other;
+
+/// The dial's rings, outermost first, each with the projection its color goes by: the worst of its
+/// own and of the provider's limits without a ring (a model's week, a window of another length),
+/// each counted on the ring closest to it in length. So the dial never looks better than the
+/// provider's worst limit.
+///
+/// For Antigravity the dial tracks Gemini only: third-party model groups (Claude/GPT, etc., which
+/// carry a non-null [UsageWindow.scope]) do not affect the dial's rings and appear only in the
+/// detail card.
+List<(UsageWindow, double)> dialRings(List<UsageWindow> windows, DateTime now, {BrainProvider? provider}) {
+  final rings = ringOrder(windows).where(hasRing).toList();
+  if (rings.isEmpty) return const [];
+  final pace = [for (final w in rings) w.projectAt(now).percent];
+  for (final w in windows) {
+    if (hasRing(w)) continue;
+    if (provider == BrainProvider.antigravity && w.scope != null) continue;
+    final i = _closestRing(rings, w);
+    pace[i] = math.max(pace[i], w.projectAt(now).percent);
+  }
+  return [for (final (i, w) in rings.indexed) (w, pace[i])];
+}
+
+/// The index of the ring in [rings] whose window is closest in length to [w]'s (the longest when
+/// [w]'s is unknown).
+int _closestRing(List<UsageWindow> rings, UsageWindow w) {
+  final minutes = w.length?.inMinutes ?? 0;
+  if (minutes <= 0) return rings.length - 1;
+  double gap(UsageWindow r) => math.log(r.length!.inMinutes / minutes).abs();
+  var best = 0;
+  for (var i = 1; i < rings.length; i++) {
+    if (gap(rings[i]) < gap(rings[best])) best = i;
+  }
+  return best;
+}
+
+/// Whether all weekly usage limits across [providers] are currently in the green zone, using the
+/// exact same ring projection logic ([dialRings] + [isPaceGreen]) as the status bar dials.
+/// Returns false when no weekly limit reading is available.
+bool areWeeklyLimitsGreen(List<ProviderUsage> providers, DateTime now) {
+  var sawWeekly = false;
+  for (final u in providers) {
+    for (final (w, pace) in dialRings(u.windows, now, provider: u.provider)) {
+      if (w.kind != UsageKind.week) continue;
+      sawWeekly = true;
+      if (!isPaceGreen(pace)) return false;
+    }
+  }
+  return sawWeekly;
 }
 
 /// A provider's limits as last read.

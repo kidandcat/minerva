@@ -1699,6 +1699,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tap to use this Minerva for the Android assistant'**
   String get remoteHostsPrimarySetAction;
+
+  /// Settings switch title for proactive task suggestions on Telegram.
+  ///
+  /// In en, this message translates to:
+  /// **'Telegram proactivity'**
+  String get proactiveTelegramTitle;
+
+  /// Settings switch subtitle explaining when proactive Telegram suggestions are sent.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green'**
+  String get proactiveTelegramHelp;
+
+  /// Desktop status bar tooltip when Telegram proactivity is enabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Telegram proactivity: ON'**
+  String get proactiveTelegramOn;
+
+  /// Desktop status bar tooltip when Telegram proactivity is disabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Telegram proactivity: OFF'**
+  String get proactiveTelegramOff;
+
+  /// Telegram inline keyboard button label to launch a proactively suggested worker.
+  ///
+  /// In en, this message translates to:
+  /// **'🚀 Launch'**
+  String get proactiveButtonLaunch;
+
+  /// Telegram inline keyboard button label after the suggested worker has been launched.
+  ///
+  /// In en, this message translates to:
+  /// **'✅ Launched'**
+  String get proactiveButtonLaunched;
+
+  /// Telegram callback query toast shown when a proactive proposal launches a worker.
+  ///
+  /// In en, this message translates to:
+  /// **'Worker #{id} launched'**
+  String proactiveLaunchedToast(int id);
+
+  /// Telegram callback query toast when clicking a proposal button that was already launched.
+  ///
+  /// In en, this message translates to:
+  /// **'Already launched'**
+  String get proactiveAlreadyLaunched;
+
+  /// Telegram callback query toast when the proposal id is not found in the local database.
+  ///
+  /// In en, this message translates to:
+  /// **'This proposal is no longer available'**
+  String get proactiveNotFound;
+
+  /// Telegram callback query toast when the suggested project folder cannot be resolved.
+  ///
+  /// In en, this message translates to:
+  /// **'Project folder no longer exists'**
+  String get proactiveProjectMissing;
+
+  /// Telegram callback query alert when starting the worker for a proactive proposal fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not launch the worker'**
+  String get proactiveLaunchFailed;
 }
 
 class _AppLocalizationsDelegate

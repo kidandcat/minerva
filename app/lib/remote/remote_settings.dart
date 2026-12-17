@@ -24,6 +24,7 @@ class RemoteSettingsPage extends StatelessWidget {
   });
 
   static const primaryHostTileKey = ValueKey('settings-primary-host');
+  static const telegramProactiveSwitchKey = ValueKey('settings-telegram-proactive');
 
   final RemoteAssistant assistant;
   final String? title;
@@ -135,6 +136,15 @@ class RemoteSettingsPage extends StatelessWidget {
                 enabled: on,
                 items: {_system: l.languageSystem, for (final c in languageChoices) c: languageNames[c] ?? c},
                 onChanged: (v) => a.setLanguage(v == _system ? null : v),
+              ),
+              const Divider(height: 24, color: Colors.white12),
+              SwitchListTile(
+                key: telegramProactiveSwitchKey,
+                secondary: const Icon(Icons.tips_and_updates_outlined),
+                title: Text(l.proactiveTelegramTitle),
+                subtitle: Text(l.proactiveTelegramHelp, style: const TextStyle(color: Colors.white54)),
+                value: a.telegramProactive,
+                onChanged: on ? a.setTelegramProactive : null,
               ),
             ],
           );

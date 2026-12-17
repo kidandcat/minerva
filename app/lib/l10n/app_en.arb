@@ -1190,5 +1190,54 @@
   "remoteHostsPrimarySetAction": "Tap to use this Minerva for the Android assistant",
   "@remoteHostsPrimarySetAction": {
     "description": "Phone: subtitle in settings to make this computer the primary Minerva."
+  },
+  "proactiveTelegramTitle": "Telegram proactivity",
+  "@proactiveTelegramTitle": {
+    "description": "Settings switch title for proactive task suggestions on Telegram."
+  },
+  "proactiveTelegramHelp": "Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green",
+  "@proactiveTelegramHelp": {
+    "description": "Settings switch subtitle explaining when proactive Telegram suggestions are sent."
+  },
+  "proactiveTelegramOn": "Telegram proactivity: ON",
+  "@proactiveTelegramOn": {
+    "description": "Desktop status bar tooltip when Telegram proactivity is enabled."
+  },
+  "proactiveTelegramOff": "Telegram proactivity: OFF",
+  "@proactiveTelegramOff": {
+    "description": "Desktop status bar tooltip when Telegram proactivity is disabled."
+  },
+  "proactiveButtonLaunch": "🚀 Launch",
+  "@proactiveButtonLaunch": {
+    "description": "Telegram inline keyboard button label to launch a proactively suggested worker."
+  },
+  "proactiveButtonLaunched": "✅ Launched",
+  "@proactiveButtonLaunched": {
+    "description": "Telegram inline keyboard button label after the suggested worker has been launched."
+  },
+  "proactiveLaunchedToast": "Worker #{id} launched",
+  "@proactiveLaunchedToast": {
+    "description": "Telegram callback query toast shown when a proactive proposal launches a worker.",
+    "placeholders": {
+      "id": {
+        "type": "int"
+      }
+    }
+  },
+  "proactiveAlreadyLaunched": "Already launched",
+  "@proactiveAlreadyLaunched": {
+    "description": "Telegram callback query toast when clicking a proposal button that was already launched."
+  },
+  "proactiveNotFound": "This proposal is no longer available",
+  "@proactiveNotFound": {
+    "description": "Telegram callback query toast when the proposal id is not found in the local database."
+  },
+  "proactiveProjectMissing": "Project folder no longer exists",
+  "@proactiveProjectMissing": {
+    "description": "Telegram callback query toast when the suggested project folder cannot be resolved."
+  },
+  "proactiveLaunchFailed": "Could not launch the worker",
+  "@proactiveLaunchFailed": {
+    "description": "Telegram callback query alert when starting the worker for a proactive proposal fails."
   }
 }

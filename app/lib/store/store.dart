@@ -214,6 +214,25 @@ class Store {
         PRAGMA user_version = 13;
       ''');
     }
+    if (version < 14) {
+      // Proactive Telegram task proposals with inline launch button tracking.
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS proactive_proposals (
+          id INTEGER PRIMARY KEY,
+          title TEXT NOT NULL,
+          project TEXT NOT NULL DEFAULT '',
+          why TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          telegram_message_id INTEGER,
+          worker_id INTEGER,
+          created_at INTEGER NOT NULL,
+          launched_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS proactive_proposals_status ON proactive_proposals(status, id);
+        PRAGMA user_version = 14;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -527,6 +546,94 @@ class Store {
     return out;
   }
 
+  // ------------------------------------------------------------------ activity & proactive proposals
+
+  /// Timestamp of the latest user message in history, or null when none exists.
+  DateTime? lastUserMessageAt() {
+    final rows = db.select("SELECT MAX(ts) AS ts FROM messages WHERE role = 'user'");
+    final ts = rows.isEmpty ? null : rows.first['ts'] as int?;
+    return ts == null ? null : DateTime.fromMillisecondsSinceEpoch(ts);
+  }
+
+  /// Timestamp of the latest finished worker, or null when no worker has finished yet.
+  DateTime? lastWorkerFinishedAt() {
+    final rows = db.select('SELECT MAX(finished) AS ts FROM workers WHERE finished IS NOT NULL');
+    final ts = rows.isEmpty ? null : rows.first['ts'] as int?;
+    return ts == null ? null : DateTime.fromMillisecondsSinceEpoch(ts);
+  }
+
+  static ProactiveProposal _proposalFromRow(Row r) => ProactiveProposal(
+        id: r['id'] as int,
+        title: r['title'] as String,
+        project: r['project'] as String,
+        why: r['why'] as String,
+        prompt: r['prompt'] as String,
+        status: r['status'] as String,
+        telegramMessageId: r['telegram_message_id'] as int?,
+        workerId: r['worker_id'] as int?,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+        launchedAt: r['launched_at'] is int ? DateTime.fromMillisecondsSinceEpoch(r['launched_at'] as int) : null,
+      );
+
+  /// Inserts a pending proactive Telegram proposal and returns its row id.
+  int addProactiveProposal({
+    required String title,
+    String project = '',
+    required String why,
+    required String prompt,
+    int? createdAt,
+  }) {
+    db.execute(
+      "INSERT INTO proactive_proposals(title, project, why, prompt, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+      [title.trim(), project.trim(), why.trim(), prompt.trim(), createdAt ?? now()],
+    );
+    return db.lastInsertRowId;
+  }
+
+  /// Links [telegramMessageId] to proactive proposal [id] after sending it to Telegram.
+  void setProactiveProposalMessageId(int id, int telegramMessageId) {
+    db.execute('UPDATE proactive_proposals SET telegram_message_id = ? WHERE id = ?', [telegramMessageId, id]);
+  }
+
+  /// Returns proactive proposal [id], or null if missing.
+  ProactiveProposal? proactiveProposalById(int id) {
+    final rows = db.select(
+      'SELECT id, title, project, why, prompt, status, telegram_message_id, worker_id, created_at, launched_at '
+      'FROM proactive_proposals WHERE id = ?',
+      [id],
+    );
+    return rows.isEmpty ? null : _proposalFromRow(rows.first);
+  }
+
+  /// Latest proactive proposals, newest first.
+  List<ProactiveProposal> recentProactiveProposals({int limit = 20}) {
+    final rows = db.select(
+      'SELECT id, title, project, why, prompt, status, telegram_message_id, worker_id, created_at, launched_at '
+      'FROM proactive_proposals ORDER BY id DESC LIMIT ?',
+      [limit],
+    );
+    return [for (final r in rows) _proposalFromRow(r)];
+  }
+
+  /// Atomically transitions proposal [id] from `'pending'` to `'launching'` to prevent double launches.
+  bool claimProactiveProposal(int id) {
+    db.execute("UPDATE proactive_proposals SET status = 'launching' WHERE id = ? AND status = 'pending'", [id]);
+    return db.updatedRows > 0;
+  }
+
+  /// Marks proposal [id] as `'launched'` with its spawned [workerId].
+  void markProactiveProposalLaunched(int id, {required int workerId, int? launchedAt}) {
+    db.execute(
+      "UPDATE proactive_proposals SET status = 'launched', worker_id = ?, launched_at = ? WHERE id = ?",
+      [workerId, launchedAt ?? now(), id],
+    );
+  }
+
+  /// Reverts proposal [id] from `'launching'` back to `'pending'` if worker start failed.
+  void revertProactiveProposalPending(int id) {
+    db.execute("UPDATE proactive_proposals SET status = 'pending' WHERE id = ? AND status = 'launching'", [id]);
+  }
+
   /// Turns free text into an FTS5 query: every word as a prefix term, joined with OR, so a
   /// spoken query ("lo del dentista") finds rows with any of its words (best ranked first).
   static String ftsQuery(String text) {
@@ -562,3 +669,35 @@ class TodoItem {
   bool get isGeneric => project.isEmpty;
 }
 
+
+/// A persisted proactive Telegram task proposal linked to an inline launch button.
+class ProactiveProposal {
+  const ProactiveProposal({
+    required this.id,
+    required this.title,
+    required this.project,
+    required this.why,
+    required this.prompt,
+    required this.status,
+    this.telegramMessageId,
+    this.workerId,
+    required this.createdAt,
+    this.launchedAt,
+  });
+
+  final int id;
+  final String title;
+  final String project;
+  final String why;
+  final String prompt;
+
+  /// `'pending'`, `'launching'`, or `'launched'`.
+  final String status;
+  final int? telegramMessageId;
+  final int? workerId;
+  final DateTime createdAt;
+  final DateTime? launchedAt;
+
+  bool get isLaunched => status == 'launched';
+  bool get isPending => status == 'pending';
+}

@@ -266,5 +266,16 @@
   "remoteHostsPrimaryTooltip": "Minerva principal para el asistente de Android",
   "remoteHostsSetPrimaryTooltip": "Marcar como Minerva principal",
   "remoteHostsPrimaryActive": "Elegida para el asistente de Android",
-  "remoteHostsPrimarySetAction": "Toca para usar esta Minerva en el asistente de Android"
+  "remoteHostsPrimarySetAction": "Toca para usar esta Minerva en el asistente de Android",
+  "proactiveTelegramTitle": "Proactividad en Telegram",
+  "proactiveTelegramHelp": "Sugerir hasta 4 tareas por Telegram tras 1 h sin actividad si los límites semanales están en verde",
+  "proactiveTelegramOn": "Proactividad en Telegram: activada",
+  "proactiveTelegramOff": "Proactividad en Telegram: desactivada",
+  "proactiveButtonLaunch": "🚀 Lanzar",
+  "proactiveButtonLaunched": "✅ Lanzada",
+  "proactiveLaunchedToast": "Worker #{id} lanzado",
+  "proactiveAlreadyLaunched": "Ya lanzada",
+  "proactiveNotFound": "Esta propuesta ya no está disponible",
+  "proactiveProjectMissing": "La carpeta del proyecto ya no existe",
+  "proactiveLaunchFailed": "No se pudo lanzar el worker"
 }

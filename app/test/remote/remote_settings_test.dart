@@ -490,4 +490,43 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('syncs telegram_proactive switch in RemoteSettingsPage and sends set{telegram_proactive}', (tester) async {
+    tester.view.physicalSize = const Size(377, 702);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43);
+    addTearDown(a.dispose);
+    final sent = <Map<String, Object?>>[];
+    a.onSendForTest = sent.add;
+    a
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({..._settings(), 'telegram_proactive': true});
+    expect(a.telegramProactive, isTrue);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteSettingsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(RemoteSettingsPage.telegramProactiveSwitchKey);
+    await tester.scrollUntilVisible(toggle, 200);
+    await tester.pumpAndSettle();
+    expect(find.text('Proactividad en Telegram'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(a.telegramProactive, isFalse);
+    expect(sent, [
+      {'t': 'set', 'telegram_proactive': false},
+    ]);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+  });
 }

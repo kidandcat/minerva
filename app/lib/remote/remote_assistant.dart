@@ -184,6 +184,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   String? fastUnavailable;
   @override
   int voice = defaultVoice;
+  @override
+  bool telegramProactive = true;
   /// Whether wake-word (blue) mode is active right now, as reported by the desktop.
   bool wakeActive = false;
 
@@ -462,6 +464,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (m['recent_heard'] is List) {
       recentHeard = List.unmodifiable((m['recent_heard'] as List).whereType<String>());
     }
+    if (m['telegram_proactive'] is bool) {
+      telegramProactive = m['telegram_proactive'] as bool;
+    }
     notifyListeners();
   }
 
@@ -538,6 +543,13 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   void setWakeMode(WakeMode mode) {
     wakeMode = mode;
     _set({'wake_mode': mode.name});
+  }
+
+  @override
+  void setTelegramProactive(bool enabled) {
+    if (telegramProactive == enabled) return;
+    telegramProactive = enabled;
+    _set({'telegram_proactive': enabled});
   }
 
   @override

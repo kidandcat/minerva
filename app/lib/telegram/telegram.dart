@@ -23,6 +23,21 @@ class _FileTooLargeException implements Exception {
   final int? size;
 }
 
+/// An inline button click from the user's private Telegram chat.
+class TelegramCallbackQuery {
+  const TelegramCallbackQuery({
+    required this.id,
+    required this.data,
+    this.messageId,
+    this.messageText,
+  });
+
+  final String id;
+  final String data;
+  final int? messageId;
+  final String? messageText;
+}
+
 /// The written channel: a Telegram bot the user chats with when they can't talk or listen
 /// (docs/design.md §3.10).
 ///
@@ -39,12 +54,16 @@ class Telegram extends ChangeNotifier {
     required this.chatId,
     required this.dir,
     required this.onMessage,
+    this.onCallbackQuery,
     this.transcribe,
     this.offset = 0,
     this.onOffset,
+    bool lastSentProactive = false,
+    this.onLastSentProactive,
     this.api = 'https://api.telegram.org',
     http.Client Function()? client,
-  }) : _newClient = client ?? http.Client.new;
+  })  : _lastProactive = lastSentProactive,
+        _newClient = client ?? http.Client.new;
 
   /// The bot's token (null or empty: Telegram is off).
   final String? Function() token;
@@ -58,6 +77,9 @@ class Telegram extends ChangeNotifier {
   /// A message from the user, as the brain gets it (without the `[telegram]` tag).
   final void Function(String text) onMessage;
 
+  /// An inline keyboard button press from the user's private chat.
+  final FutureOr<void> Function(TelegramCallbackQuery query)? onCallbackQuery;
+
   /// The transcript of a saved voice note or audio file (empty when there is no speech in it), by
   /// the local speech recognizer. Null: audio gets the "not supported" answer.
   final Future<String> Function(String path)? transcribe;
@@ -65,6 +87,18 @@ class Telegram extends ChangeNotifier {
   /// The next update to ask for; [onOffset] is told each new one, to keep it across restarts.
   int offset;
   final void Function(int offset)? onOffset;
+
+  /// Whether the latest Telegram chat activity was an outgoing proactive suggestion from Minerva.
+  /// Persisted via [onLastSentProactive] so restarts preserve the anti-spam guard.
+  bool _lastProactive;
+  bool get lastSentProactive => _lastProactive;
+  final void Function(bool proactive)? onLastSentProactive;
+
+  void _setLastSentProactive(bool proactive) {
+    if (_lastProactive == proactive) return;
+    _lastProactive = proactive;
+    onLastSentProactive?.call(proactive);
+  }
 
   final String api;
   final http.Client Function() _newClient;
@@ -151,7 +185,7 @@ class Telegram extends ChangeNotifier {
         final updates = await _call('getUpdates', {
           'offset': offset,
           'timeout': 50,
-          'allowed_updates': ['message'],
+          'allowed_updates': ['message', 'callback_query'],
         }, timeout: const Duration(seconds: 65));
         _failures = 0;
         _setState(true, null);
@@ -161,6 +195,8 @@ class Telegram extends ChangeNotifier {
           onOffset?.call(offset);
           final msg = m['message'];
           if (msg is Map<String, dynamic>) await _onUpdate(msg);
+          final cb = m['callback_query'];
+          if (cb is Map<String, dynamic>) await _onCallbackQuery(cb);
         }
       } on TelegramException catch (e) {
         if (_closed || _wake.isCompleted) continue;
@@ -207,6 +243,7 @@ class Telegram extends ChangeNotifier {
       debugPrint('telegram: ignored a message from chat $chat ($type)${allowed == null ? ' (no chat configured)' : ''}');
       return;
     }
+    _setLastSentProactive(false);
     final text = '${m['text'] ?? m['caption'] ?? ''}'.trim();
     final hearing = transcribe != null;
     int? sizeOf(Map obj) => (obj['file_size'] as num?)?.toInt();
@@ -342,6 +379,35 @@ class Telegram extends ChangeNotifier {
     onMessage(b.toString().trim());
   }
 
+  Future<void> _onCallbackQuery(Map<String, dynamic> cb) async {
+    final allowed = chatId();
+    final from = (cb['from'] as Map?)?['id'];
+    final msg = cb['message'] as Map<String, dynamic>?;
+    final chat = (msg?['chat'] as Map?)?['id'];
+    final type = (msg?['chat'] as Map?)?['type'];
+    if (allowed == null || from != allowed || chat != allowed || type != 'private') {
+      debugPrint(
+        'telegram: ignored a callback_query from chat $chat ($type)${allowed == null ? ' (no chat configured)' : ''}',
+      );
+      return;
+    }
+    final id = '${cb['id'] ?? ''}'.trim();
+    final data = '${cb['data'] ?? ''}'.trim();
+    if (id.isEmpty) return;
+    _setLastSentProactive(false);
+    final query = TelegramCallbackQuery(
+      id: id,
+      data: data,
+      messageId: (msg?['message_id'] as num?)?.toInt(),
+      messageText: msg?['text'] as String?,
+    );
+    try {
+      await onCallbackQuery?.call(query);
+    } catch (e) {
+      debugPrint('telegram: callback_query handler failed: ${_scrub('$e')}');
+    }
+  }
+
   /// The largest size up to about 1600 px, else the smallest (Telegram lists them smallest first).
   static Map<String, dynamic> _bestPhoto(List sizes) {
     Map<String, dynamic> best = sizes.first as Map<String, dynamic>;
@@ -410,29 +476,84 @@ class Telegram extends ChangeNotifier {
 
   /// Sends [markdown] to the user: as Telegram HTML, split under Telegram's 4096 characters, in
   /// plain text when Telegram rejects the formatting. Sends go out one after the other.
-  Future<void> send(String markdown) {
+  Future<void> send(String markdown) => sendInteractive(markdown).then((_) {});
+
+  /// Sends [markdown] with optional [replyMarkup] (e.g. `InlineKeyboardMarkup`) attached to the
+  /// last chunk, marking the outgoing message as [proactive] or normal for the anti-spam guard.
+  /// Returns the Telegram `message_id` of the last sent chunk, or null if not sent.
+  Future<int?> sendInteractive(
+    String markdown, {
+    Map<String, dynamic>? replyMarkup,
+    bool proactive = false,
+  }) {
     final done = _sends.then((_) async {
       final chat = chatId();
-      if (chat == null || !configured) return;
-      for (final chunk in TelegramFormat.chunks(markdown)) {
+      if (chat == null || !configured) return null;
+      final chunks = TelegramFormat.chunks(markdown);
+      if (chunks.isEmpty) return null;
+      int? lastMessageId;
+      for (var i = 0; i < chunks.length; i++) {
+        final chunk = chunks[i];
+        final isLast = i == chunks.length - 1;
         final html = TelegramFormat.toHtml(chunk);
+        Object? res;
         try {
           if (html.length > TelegramFormat.maxLength) throw TelegramException(400, 'too long as HTML');
-          await _call('sendMessage', {
+          res = await _call('sendMessage', {
             'chat_id': chat,
             'text': html,
             'parse_mode': 'HTML',
             'link_preview_options': {'is_disabled': true},
+            if (isLast && replyMarkup != null) 'reply_markup': replyMarkup,
           });
         } on TelegramException catch (e) {
           if (e.code != 400) rethrow;
           debugPrint('telegram: sending as plain text ($e)');
-          await _call('sendMessage', {'chat_id': chat, 'text': chunk});
+          res = await _call('sendMessage', {
+            'chat_id': chat,
+            'text': chunk,
+            if (isLast && replyMarkup != null) 'reply_markup': replyMarkup,
+          });
+        }
+        if (res is Map) {
+          lastMessageId = (res['message_id'] as num?)?.toInt() ?? lastMessageId;
         }
       }
+      _setLastSentProactive(proactive);
+      return lastMessageId;
     });
-    _sends = done.catchError((Object e) => debugPrint('telegram: send failed: ${_scrub('$e')}'));
-    return _sends;
+    _sends = done.then((_) {}, onError: (Object e) => debugPrint('telegram: send failed: ${_scrub('$e')}'));
+    return done.catchError((Object _) => null);
+  }
+
+  /// Answers a Telegram `callback_query` (stops the button's loading spinner and optionally shows
+  /// a toast or alert).
+  Future<void> answerCallbackQuery(String callbackQueryId, {String? text, bool showAlert = false}) async {
+    if (!configured) return;
+    try {
+      await _call('answerCallbackQuery', {
+        'callback_query_id': callbackQueryId,
+        if (text != null && text.isNotEmpty) 'text': text,
+        if (showAlert) 'show_alert': true,
+      });
+    } catch (e) {
+      debugPrint('telegram: answerCallbackQuery failed: ${_scrub('$e')}');
+    }
+  }
+
+  /// Updates the inline keyboard of [messageId] in the user's private chat.
+  Future<void> editMessageReplyMarkup(int messageId, {Map<String, dynamic>? replyMarkup}) async {
+    final chat = chatId();
+    if (chat == null || !configured) return;
+    try {
+      await _call('editMessageReplyMarkup', {
+        'chat_id': chat,
+        'message_id': messageId,
+        'reply_markup': replyMarkup ?? const {'inline_keyboard': <Object>[]},
+      });
+    } catch (e) {
+      debugPrint('telegram: editMessageReplyMarkup failed: ${_scrub('$e')}');
+    }
   }
 
   /// Shows "typing…" in the chat for about five seconds.
@@ -516,6 +637,7 @@ class Telegram extends ChangeNotifier {
       await _call('sendMessage', {'chat_id': chat, 'text': caption});
       sent.add('the caption as a message (over $maxCaption characters)');
     }
+    _setLastSentProactive(false);
     return sent;
   }
 

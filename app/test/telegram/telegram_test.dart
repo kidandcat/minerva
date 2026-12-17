@@ -669,4 +669,54 @@ void main() {
       await bot.close();
     });
   });
+
+  test('proactive flag persists via callback and clears on incoming user message or normal send', () async {
+    final tmp = Directory.systemTemp.createTempSync('minerva-telegram-proactive-flag');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    var polls = 0;
+    final client = MockClient((req) async {
+      final method = req.url.pathSegments.last;
+      if (method == 'getUpdates') {
+        if (polls++ > 0) return Completer<http.Response>().future;
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'result': [
+              {
+                'update_id': 1,
+                'message': {
+                  'message_id': 1,
+                  'chat': {'id': 42, 'type': 'private'},
+                  'from': {'id': 42},
+                  'text': 'hola',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'ok': true, 'result': {'message_id': 10}}), 200);
+    });
+    final persisted = <bool>[];
+    final bot = Telegram(
+      token: () => 'TOKEN',
+      chatId: () => 42,
+      dir: tmp.path,
+      onMessage: (_) {},
+      onLastSentProactive: persisted.add,
+      api: 'https://api.test',
+      client: () => client,
+    );
+    expect(bot.lastSentProactive, isFalse);
+    final mid = await bot.sendInteractive('💡 **Idea**', proactive: true);
+    expect(mid, 10);
+    expect(bot.lastSentProactive, isTrue);
+
+    bot.start();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(bot.lastSentProactive, isFalse);
+    expect(persisted, [true, false]);
+    await bot.close();
+  });
 }

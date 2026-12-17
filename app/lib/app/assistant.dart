@@ -43,6 +43,7 @@ import '../store/secrets.dart';
 import '../store/store.dart';
 import '../store/file_modes.dart';
 import '../telegram/telegram.dart';
+import '../telegram/telegram_proactive.dart';
 import '../telegram/telegram_tools.dart';
 import '../tools/command_tools.dart';
 import '../tools/history_tools.dart';
@@ -354,6 +355,17 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
+  /// Whether proactive Telegram task suggestions are enabled (persisted; default on).
+  @override
+  bool get telegramProactive => !ready || store.get(TelegramProactive.enabledKey) != 'false';
+
+  @override
+  void setTelegramProactive(bool enabled) {
+    if (!ready || telegramProactive == enabled) return;
+    store.set(TelegramProactive.enabledKey, enabled ? null : 'false');
+    notifyListeners();
+  }
+
   /// The user can resume talking this long after the answer became audible and it still
   /// counts as the same turn (design §5, continuation merge).
   static const continuationWindow = Duration(seconds: 2);
@@ -385,6 +397,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// The written channel: the user's chat with a Telegram bot (token in the vault).
   Telegram? telegram;
+
+  /// Proactive Telegram suggestions with one-tap worker launch buttons.
+  TelegramProactive? proactive;
 
   /// What built the display, so it can move to the phone and back.
   final _displayLog = DisplayLog();
@@ -824,7 +839,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           dir: '${store.dir}/telegram',
           offset: int.tryParse(store.get('telegram_offset') ?? '') ?? 0,
           onOffset: (o) => store.set('telegram_offset', '$o'),
+          lastSentProactive: store.get(TelegramProactive.lastProactiveKey) == '1',
+          onLastSentProactive: (p) => store.set(TelegramProactive.lastProactiveKey, p ? '1' : null),
           onMessage: _onTelegram,
+          onCallbackQuery: _onTelegramCallback,
           // Same recognizer as the mic (started before polling begins).
           transcribe: (path) async => _listener.transcribe(await AudioFile.decode(path)),
         )..addListener(notifyListeners);
@@ -924,6 +942,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _updatePresence();
       routines.start();
       telegram?.start();
+      if (telegram case final tg?) {
+        proactive = TelegramProactive(
+          store: store,
+          projects: projects,
+          todos: todos,
+          telegram: tg,
+          usage: usage,
+          runningWorkersCount: () => workers.runningCount,
+          isAssistantBusy: () => busy || _userSpeaking,
+          isEnabled: () => telegramProactive,
+          projectsBoard: ({int limit = 30}) => workers.projectsBoard(limit: limit),
+          generate: _generateProactiveSuggestions,
+          startWorker: (title, task, {cwd, origin}) => workers.start(title, task, cwd: cwd, origin: origin),
+          clock: _clock,
+        )..start();
+      }
       if (_phoneCallAvailable && Platform.environment['MINERVA_NO_INCOMING_CALLS'] == null) {
         vault.addListener(workers.refreshIncomingCallListener);
         if (incomingCallsEnabled) unawaited(workers.setIncomingCallsEnabled(true));
@@ -1744,6 +1778,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'wake_aliases': wakeAliases,
       'wake_mode': wakeMode.name,
       'recent_heard': _recentHeard,
+      'telegram_proactive': telegramProactive,
     });
   }
 
@@ -1816,6 +1851,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       if (nextName != assistantName || !listEquals(nextAliases, wakeAliases)) {
         unawaited(setWakeIdentity(name: nextName, aliases: nextAliases));
       }
+    }
+    if (m['telegram_proactive'] is bool) {
+      setTelegramProactive(m['telegram_proactive'] as bool);
     }
   }
 
@@ -2183,6 +2221,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   void _onDisplayEvent(String event) {
+    proactive?.recordUserActivity();
     if (busy) {
       _stopTurn();
       _carry = '';
@@ -2335,6 +2374,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _elevating = null;
     final tag = speaker == null ? '' : '[speaker: $speaker] ';
     store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : '$tag$text');
+    if (!event && !notice) proactive?.recordUserActivity();
     _idleCompaction?.activity();
     if (!notice) _lastOnTelegram = telegram;
     final p = phone;
@@ -2548,9 +2588,81 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// A message from the user on Telegram: answered there as soon as the brain is free.
   void _onTelegram(String text) {
+    proactive?.recordUserActivity();
     _telegramInbox.add(text);
     unawaited(telegram?.typing());
     _drainNotices();
+  }
+
+  /// An inline button click from the user on Telegram (e.g. launching a proactive proposal).
+  Future<void> _onTelegramCallback(TelegramCallbackQuery query) async {
+    _lastOnTelegram = true;
+    proactive?.recordUserActivity();
+    await proactive?.handleCallbackQuery(query);
+  }
+
+  /// Runs an isolated, toolless one-shot brain turn to generate up to 4 proactive task proposals
+  /// without polluting the user's main conversation history.
+  Future<String?> _generateProactiveSuggestions(String systemPrompt, String userPrompt) async {
+    final chain = brainChain;
+    final tried = <BrainProvider>{};
+    var choice = limits.pick(chain, unavailable: unavailableProviders);
+    while (true) {
+      tried.add(choice.provider);
+      final r = choice.resolve(_catalogs[choice.provider]);
+      final mcp = DisplayMcpServer(
+        tools: const [],
+        handler: (_, _) async => const ToolResult.error('error: no tools available'),
+      );
+      BrainSession? session;
+      StreamSubscription<BrainEvent>? sub;
+      try {
+        await mcp.start();
+        session = BrainSession.create(
+          provider: choice.provider,
+          model: r.model,
+          effort: r.effort,
+          fast: r.fast,
+          systemPrompt: systemPrompt,
+          mcpUrl: mcp.url,
+          workDir: '${store.dir}/proactive',
+          sessionId: null,
+          fileTools: false,
+          toolSearch: false,
+        );
+        final text = StringBuffer();
+        final done = Completer<TurnDone>();
+        sub = session.events.listen((e) {
+          if (e is TextDelta) text.write(e.text);
+          if (e is TurnDone && !done.isCompleted) done.complete(e);
+        });
+        await session.start();
+        await session.send(userPrompt);
+        final res = await done.future.timeout(const Duration(minutes: 2));
+        if (res.limit != null) {
+          limits.hit(choice.provider, res.limit!);
+          final next = limits.next(chain, choice.provider, unavailable: {...unavailableProviders, ...tried});
+          if (next != null) {
+            choice = next;
+            continue;
+          }
+          return null;
+        }
+        if (res.error != null) {
+          debugPrint('telegram proactive: brain error (${choice.provider.name}): ${res.error}');
+          return null;
+        }
+        final out = res.result.trim().isNotEmpty ? res.result.trim() : text.toString().trim();
+        return out.isEmpty ? null : out;
+      } catch (e) {
+        debugPrint('telegram proactive: generator error (${choice.provider.name}): $e');
+        return null;
+      } finally {
+        await sub?.cancel();
+        session?.dispose();
+        await mcp.stop();
+      }
+    }
   }
 
   /// Sends what the brain wrote since the last send.
@@ -3053,6 +3165,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();
+    proactive?.dispose();
     telegram?.dispose();
     window.removeListener(_syncAudio);
     window.removeListener(_syncAway);

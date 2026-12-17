@@ -968,4 +968,40 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get remoteHostsPrimarySetAction =>
       'Toca para usar esta Minerva en el asistente de Android';
+
+  @override
+  String get proactiveTelegramTitle => 'Proactividad en Telegram';
+
+  @override
+  String get proactiveTelegramHelp =>
+      'Sugerir hasta 4 tareas por Telegram tras 1 h sin actividad si los límites semanales están en verde';
+
+  @override
+  String get proactiveTelegramOn => 'Proactividad en Telegram: activada';
+
+  @override
+  String get proactiveTelegramOff => 'Proactividad en Telegram: desactivada';
+
+  @override
+  String get proactiveButtonLaunch => '🚀 Lanzar';
+
+  @override
+  String get proactiveButtonLaunched => '✅ Lanzada';
+
+  @override
+  String proactiveLaunchedToast(int id) {
+    return 'Worker #$id lanzado';
+  }
+
+  @override
+  String get proactiveAlreadyLaunched => 'Ya lanzada';
+
+  @override
+  String get proactiveNotFound => 'Esta propuesta ya no está disponible';
+
+  @override
+  String get proactiveProjectMissing => 'La carpeta del proyecto ya no existe';
+
+  @override
+  String get proactiveLaunchFailed => 'No se pudo lanzar el worker';
 }

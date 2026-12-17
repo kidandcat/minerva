@@ -213,6 +213,15 @@ class _FakeSettings extends ChangeNotifier implements AssistantSettings {
     voice = validVoice(v) ?? voice;
     notifyListeners();
   }
+
+  @override
+  bool telegramProactive = true;
+
+  @override
+  void setTelegramProactive(bool enabled) {
+    telegramProactive = enabled;
+    notifyListeners();
+  }
 }
 
 final _home = find.byKey(StatusBar.homeKey);

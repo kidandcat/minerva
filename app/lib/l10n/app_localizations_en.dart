@@ -961,4 +961,40 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get remoteHostsPrimarySetAction =>
       'Tap to use this Minerva for the Android assistant';
+
+  @override
+  String get proactiveTelegramTitle => 'Telegram proactivity';
+
+  @override
+  String get proactiveTelegramHelp =>
+      'Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green';
+
+  @override
+  String get proactiveTelegramOn => 'Telegram proactivity: ON';
+
+  @override
+  String get proactiveTelegramOff => 'Telegram proactivity: OFF';
+
+  @override
+  String get proactiveButtonLaunch => '🚀 Launch';
+
+  @override
+  String get proactiveButtonLaunched => '✅ Launched';
+
+  @override
+  String proactiveLaunchedToast(int id) {
+    return 'Worker #$id launched';
+  }
+
+  @override
+  String get proactiveAlreadyLaunched => 'Already launched';
+
+  @override
+  String get proactiveNotFound => 'This proposal is no longer available';
+
+  @override
+  String get proactiveProjectMissing => 'Project folder no longer exists';
+
+  @override
+  String get proactiveLaunchFailed => 'Could not launch the worker';
 }

@@ -1,0 +1,671 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:minerva/brain/models.dart';
+import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/projects/projects.dart';
+import 'package:minerva/store/store.dart';
+import 'package:minerva/telegram/telegram.dart';
+import 'package:minerva/telegram/telegram_proactive.dart';
+import 'package:minerva/todos/todos.dart';
+import 'package:minerva/usage/usage.dart';
+import 'package:minerva/workers/workers.dart';
+
+class _FakeUsage extends ChangeNotifier implements UsageSource {
+  @override
+  List<ProviderUsage> shown = const [];
+}
+
+void main() {
+  late Directory tmp;
+  late Store store;
+  late Projects projects;
+  late Todos todos;
+  late _FakeUsage usage;
+  late DateTime now;
+  late int runningWorkers;
+  late bool assistantBusy;
+  late bool enabled;
+  late List<(String method, Map<String, dynamic> body)> tgCalls;
+  late List<(String system, String user)> generateCalls;
+  late List<({String title, String task, String? cwd, String? origin})> launchedWorkers;
+  late List<bool> proactivePersistLog;
+  late Telegram telegram;
+  late TelegramProactive proactive;
+
+  Future<String?> Function(String, String)? generateImpl;
+  Future<int> Function(String, String, {String? cwd, String? origin})? startWorkerImpl;
+
+  List<ProviderUsage> greenWeeklyUsage(DateTime t, {BrainProvider provider = BrainProvider.claude}) => [
+        ProviderUsage(
+          provider,
+          [
+            UsageWindow(kind: UsageKind.session, used: 10, resetsAt: t.add(const Duration(hours: 2))),
+            // 4 days into a 7-day week with 20 % spent -> ~35 % projected (green <= 70 %).
+            UsageWindow(kind: UsageKind.week, used: 20, resetsAt: t.add(const Duration(days: 3))),
+          ],
+          readAt: t,
+        ),
+      ];
+
+  void addProject(String name, {String? readme, String? status}) {
+    final dir = Directory('${projects.dir}/$name')..createSync(recursive: true);
+    File('${dir.path}/README.md').writeAsStringSync(readme ?? '# $name\nDemo project for $name.');
+    if (status != null) {
+      File('${dir.path}/STATUS.md').writeAsStringSync(status);
+    }
+  }
+
+  void insertFinishedWorker(DateTime finishedAt, {String title = 'Past task', String status = 'done'}) {
+    store.db.execute(
+      'INSERT INTO workers(title, task, status, session_id, started, finished) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        title,
+        'task',
+        status,
+        'sid',
+        finishedAt.subtract(const Duration(minutes: 5)).millisecondsSinceEpoch,
+        finishedAt.millisecondsSinceEpoch,
+      ],
+    );
+  }
+
+  List<ProjectInfo> fakeBoard({int limit = 30}) {
+    final openByProject = todos.openByProject();
+    return [
+      for (final p in projects.list().take(limit))
+        ProjectInfo(
+          name: p.name,
+          summary: p.summary,
+          status: store.projectStatus(p.name) ?? p.summary,
+          stats: store.projectStatsFor(p.name),
+          todos: openByProject[p.name.toLowerCase()] ?? const [],
+          modified: Projects.modified('${projects.dir}/${p.name}'),
+        ),
+    ];
+  }
+
+  setUp(() {
+    languageSetting.value = 'es';
+    tmp = Directory.systemTemp.createTempSync('minerva-proactive-test');
+    store = Store.memory(tmp.path);
+    projects = Projects('${tmp.path}/projects', home: tmp.path);
+    todos = Todos(store: store, projects: projects);
+    usage = _FakeUsage();
+    // 14:30 local time (outside quiet hours 00:00–08:00).
+    now = DateTime(2026, 12, 17, 14, 30);
+    runningWorkers = 0;
+    assistantBusy = false;
+    enabled = true;
+    tgCalls = [];
+    generateCalls = [];
+    launchedWorkers = [];
+    proactivePersistLog = [];
+    generateImpl = null;
+    startWorkerImpl = null;
+
+    var nextMsgId = 100;
+    final client = MockClient((req) async {
+      final method = req.url.pathSegments.last;
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      tgCalls.add((method, body));
+      if (method == 'sendMessage') {
+        return http.Response(jsonEncode({'ok': true, 'result': {'message_id': ++nextMsgId}}), 200);
+      }
+      return http.Response(jsonEncode({'ok': true, 'result': true}), 200);
+    });
+
+    telegram = Telegram(
+      token: () => 'TEST-TOKEN',
+      chatId: () => 42,
+      dir: '${tmp.path}/telegram',
+      onMessage: (_) {},
+      onLastSentProactive: proactivePersistLog.add,
+      api: 'https://api.test',
+      client: () => client,
+    );
+
+    proactive = TelegramProactive(
+      store: store,
+      projects: projects,
+      todos: todos,
+      telegram: telegram,
+      usage: usage,
+      runningWorkersCount: () => runningWorkers,
+      isAssistantBusy: () => assistantBusy,
+      isEnabled: () => enabled,
+      projectsBoard: fakeBoard,
+      generate: (sys, usr) async {
+        generateCalls.add((sys, usr));
+        if (generateImpl != null) return generateImpl!(sys, usr);
+        return jsonEncode([
+          {
+            'title': 'Añadir tests de regresión',
+            'project': 'alpha',
+            'why': 'El módulo de pagos cambió ayer y todavía no tiene cobertura de casos límite.',
+            'prompt': 'Revisa el módulo de pagos en alpha y añade tests unitarios para reembolsos y errores de red.',
+          },
+          {
+            'title': 'Revisar backlog de beta',
+            'project': 'Beta',
+            'why': 'Hay dos to-dos abiertos y STATUS.md marca la auditoría como siguiente paso.',
+            'prompt': 'Ejecuta la auditoría de rendimiento de beta y documenta los hallazgos en STATUS.md.',
+          },
+        ]);
+      },
+      startWorker: (title, task, {cwd, origin}) async {
+        launchedWorkers.add((title: title, task: task, cwd: cwd, origin: origin));
+        if (startWorkerImpl != null) return startWorkerImpl!(title, task, cwd: cwd, origin: origin);
+        return 700 + launchedWorkers.length;
+      },
+      clock: () => now,
+      language: () => 'es',
+    );
+  });
+
+  tearDown(() async {
+    languageSetting.value = null;
+    proactive.dispose();
+    await telegram.close();
+    store.close();
+    tmp.deleteSync(recursive: true);
+  });
+
+  group('trigger eligibility (0 tokens when blocked)', () {
+    setUp(() {
+      addProject('alpha', status: 'Pending: regression tests for checkout.');
+      usage.shown = greenWeeklyUsage(now);
+      insertFinishedWorker(now.subtract(const Duration(hours: 2)));
+      store.addMessage('user', 'hola', ts: now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch);
+    });
+
+    test('fires when idle >= 1 h, weekly limits green, last Telegram msg NOT proactive, active hours', () async {
+      addProject('beta', readme: '# Beta\nApp project');
+      todos.add('Auditar rendimiento', project: 'beta');
+      todos.add('Comprar cable USB-C');
+
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, isNull);
+      expect(res.didSend, isTrue);
+      expect(res.sent, hasLength(2));
+      expect(generateCalls, hasLength(1));
+
+      // Context passed to LLM includes STATUS.md, README.md, project todos, and generic todos.
+      final userPrompt = generateCalls.single.$2;
+      expect(userPrompt, contains('STATUS.md:'));
+      expect(userPrompt, contains('Pending: regression tests for checkout.'));
+      expect(userPrompt, contains('Auditar rendimiento'));
+      expect(userPrompt, contains('Comprar cable USB-C'));
+
+      // Sent two independent Telegram messages with inline launch buttons.
+      final sentMsgs = [for (final (m, b) in tgCalls) if (m == 'sendMessage') b];
+      expect(sentMsgs, hasLength(2));
+      for (var i = 0; i < 2; i++) {
+        final markup = sentMsgs[i]['reply_markup'] as Map<String, dynamic>;
+        final row = (markup['inline_keyboard'] as List).single as List;
+        final btn = row.single as Map<String, dynamic>;
+        expect(btn['text'], '🚀 Lanzar');
+        expect(btn['callback_data'], '${TelegramProactive.launchPrefix}${res.sent[i].id}');
+      }
+      expect(res.sent[0].project, 'alpha');
+      expect(res.sent[1].project, 'beta', reason: 'project name normalized to canonical folder spelling');
+      expect(res.sent[0].telegramMessageId, 101);
+      expect(res.sent[1].telegramMessageId, 102);
+
+      // Marked as proactive in Telegram channel state and persisted.
+      expect(telegram.lastSentProactive, isTrue);
+      expect(proactivePersistLog, [true]);
+
+      // Subsequent check is immediately blocked at 0 tokens by strict anti-spam rule.
+      now = now.add(const Duration(hours: 3));
+      usage.shown = greenWeeklyUsage(now);
+      final second = await proactive.checkAndSuggest();
+      expect(second.blockedBy, ProactiveBlockReason.lastMessageProactive);
+      expect(generateCalls, hasLength(1), reason: 'strict anti-spam must spend 0 tokens');
+    });
+
+    test('caps suggestions to at most 4 independent messages', () async {
+      generateImpl = (_, _) async => jsonEncode([
+            for (var i = 1; i <= 6; i++)
+              {
+                'title': 'Tarea $i',
+                'project': 'alpha',
+                'why': 'Motivo $i.',
+                'prompt': 'Haz la tarea $i.',
+              },
+          ]);
+
+      final res = await proactive.checkAndSuggest();
+      expect(res.sent, hasLength(4));
+      final sentMsgs = [for (final (m, b) in tgCalls) if (m == 'sendMessage') b];
+      expect(sentMsgs, hasLength(4));
+    });
+
+    test('blocks at 0 tokens when a worker is currently running', () async {
+      runningWorkers = 1;
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.workerRunning);
+      expect(generateCalls, isEmpty);
+    });
+
+    test('blocks at 0 tokens when assistant is busy', () async {
+      assistantBusy = true;
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.assistantBusy);
+      expect(generateCalls, isEmpty);
+    });
+
+    test('blocks at 0 tokens when last worker finished less than 1 hour ago', () async {
+      insertFinishedWorker(now.subtract(const Duration(minutes: 59)));
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.recentWorker);
+      expect(generateCalls, isEmpty);
+
+      // At exactly 1 hour elapsed, it becomes eligible.
+      now = now.add(const Duration(minutes: 1));
+      usage.shown = greenWeeklyUsage(now);
+      expect(proactive.checkEligibility(), isNull);
+    });
+
+    test('blocks at 0 tokens when last user message was less than 1 hour ago', () async {
+      store.addMessage('user', 'acabo de hablar', ts: now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch);
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.recentUserMessage);
+      expect(generateCalls, isEmpty);
+    });
+
+    test('blocks at 0 tokens when live user activity was recorded less than 1 hour ago', () async {
+      proactive.recordUserActivity(now.subtract(const Duration(minutes: 15)));
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.recentUserMessage);
+      expect(generateCalls, isEmpty);
+    });
+
+    test('blocks at 0 tokens when weekly usage limits are not green (empty, yellow, orange, red, or scoped)', () async {
+      // No usage readings yet.
+      usage.shown = const [];
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.limitsNotGreen);
+
+      // Only 5-hour session window (no weekly window).
+      usage.shown = [
+        ProviderUsage(
+          BrainProvider.claude,
+          [UsageWindow(kind: UsageKind.session, used: 10, resetsAt: now.add(const Duration(hours: 3)))],
+          readAt: now,
+        ),
+      ];
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.limitsNotGreen);
+
+      // Weekly limit transitioning yellow (> 70 % projected: 45 % spent at 50 % of week -> 90 %).
+      usage.shown = [
+        ProviderUsage(
+          BrainProvider.claude,
+          [UsageWindow(kind: UsageKind.week, used: 45, resetsAt: now.add(const Duration(days: 3, hours: 12)))],
+          readAt: now,
+        ),
+      ];
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.limitsNotGreen);
+
+      // Two providers: one green, one red -> blocked.
+      usage.shown = [
+        ...greenWeeklyUsage(now, provider: BrainProvider.antigravity),
+        ProviderUsage(
+          BrainProvider.claude,
+          [UsageWindow(kind: UsageKind.week, used: 80, resetsAt: now.add(const Duration(days: 3)))],
+          readAt: now,
+        ),
+      ];
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.limitsNotGreen);
+
+      // Claude plan week green, but scoped model weekly limit (Fable) red -> blocked (matches dialRings).
+      usage.shown = [
+        ProviderUsage(
+          BrainProvider.claude,
+          [
+            UsageWindow(kind: UsageKind.week, used: 20, resetsAt: now.add(const Duration(days: 3))),
+            UsageWindow(kind: UsageKind.week, used: 80, resetsAt: now.add(const Duration(days: 3)), scope: 'Fable'),
+          ],
+          readAt: now,
+        ),
+      ];
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.limitsNotGreen);
+      expect(generateCalls, isEmpty);
+
+      // Antigravity Gemini week green with spent Claude/GPT third-party bucket -> allowed (matches dialRings).
+      usage.shown = [
+        ProviderUsage(
+          BrainProvider.antigravity,
+          [
+            UsageWindow(kind: UsageKind.week, used: 15, resetsAt: now.add(const Duration(days: 3))),
+            UsageWindow(
+              kind: UsageKind.week,
+              used: 100,
+              resetsAt: now.add(const Duration(days: 3)),
+              scope: 'Claude/GPT',
+            ),
+          ],
+          readAt: now,
+        ),
+      ];
+      expect(proactive.checkEligibility(), isNull);
+    });
+
+    test('blocks at 0 tokens during quiet hours (00:00–08:00) and allows 08:00–23:59', () async {
+      for (final (h, m) in [(0, 0), (3, 30), (7, 59)]) {
+        now = DateTime(2026, 12, 18, h, m);
+        usage.shown = greenWeeklyUsage(now);
+        final res = await proactive.checkAndSuggest();
+        expect(res.blockedBy, ProactiveBlockReason.quietHours, reason: '$h:$m should be quiet');
+      }
+      expect(generateCalls, isEmpty);
+
+      for (final (h, m) in [(8, 0), (23, 59)]) {
+        now = DateTime(2026, 12, 18, h, m);
+        usage.shown = greenWeeklyUsage(now);
+        expect(proactive.checkEligibility(), isNull, reason: '$h:$m should be active');
+      }
+    });
+
+    test('blocks at 0 tokens when disabled via settings toggle', () async {
+      enabled = false;
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.disabled);
+      expect(generateCalls, isEmpty);
+    });
+
+    test('blocks at 0 tokens when last Telegram message was already proactive and unblocks after normal send', () async {
+      // Simulate persisted proactive state from an earlier run.
+      await telegram.sendInteractive('💡 **Old suggestion**', proactive: true);
+      expect(telegram.lastSentProactive, isTrue);
+
+      final blocked = await proactive.checkAndSuggest();
+      expect(blocked.blockedBy, ProactiveBlockReason.lastMessageProactive);
+      expect(generateCalls, isEmpty);
+
+      // A normal non-proactive Telegram reply clears the anti-spam lock.
+      await telegram.send('Aquí tienes el informe del worker.');
+      expect(telegram.lastSentProactive, isFalse);
+
+      final allowed = await proactive.checkAndSuggest();
+      expect(allowed.didSend, isTrue);
+      expect(generateCalls, hasLength(1));
+    });
+
+    test('aborts without sending if a worker starts while generation is in flight', () async {
+      generateImpl = (_, _) async {
+        runningWorkers = 1;
+        return jsonEncode([
+          {'title': 'Tarea tardía', 'project': 'alpha', 'why': 'Motivo', 'prompt': 'Hazlo'},
+        ]);
+      };
+
+      final res = await proactive.checkAndSuggest();
+      expect(res.blockedBy, ProactiveBlockReason.workerRunning);
+      expect(res.sent, isEmpty);
+      expect(tgCalls, isEmpty);
+      expect(telegram.lastSentProactive, isFalse);
+    });
+  });
+
+  group('callback_query launch flow & duplicate prevention', () {
+    setUp(() {
+      addProject('alpha', status: 'Next: fix flaky test.');
+      usage.shown = greenWeeklyUsage(now);
+    });
+
+    test('clicking launch answers callback, updates button to launched, starts worker, and blocks duplicates', () async {
+      final res = await proactive.checkAndSuggest();
+      expect(res.sent, hasLength(2));
+      final first = res.sent.first;
+      tgCalls.clear();
+
+      // First click launches the worker in the right project folder.
+      final handled = await proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-1',
+        data: '${TelegramProactive.launchPrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      expect(handled, isTrue);
+      expect(launchedWorkers, hasLength(1));
+      expect(launchedWorkers.single.title, first.title);
+      expect(launchedWorkers.single.task, first.prompt);
+      expect(launchedWorkers.single.cwd, '${projects.dir}/alpha');
+      expect(launchedWorkers.single.origin, contains('#${first.id}'));
+
+      final updated = store.proactiveProposalById(first.id)!;
+      expect(updated.isLaunched, isTrue);
+      expect(updated.workerId, 701);
+      expect(updated.launchedAt, isNotNull);
+
+      final answers = [for (final (m, b) in tgCalls) if (m == 'answerCallbackQuery') b];
+      expect(answers, hasLength(1));
+      expect(answers.single['callback_query_id'], 'cb-1');
+      expect(answers.single['text'], contains('701'));
+
+      final edits = [for (final (m, b) in tgCalls) if (m == 'editMessageReplyMarkup') b];
+      expect(edits, hasLength(1));
+      expect(edits.single['message_id'], first.telegramMessageId);
+      final btn = ((edits.single['reply_markup'] as Map)['inline_keyboard'] as List).single[0] as Map;
+      expect(btn['text'], '✅ Lanzada');
+      expect(btn['callback_data'], '${TelegramProactive.donePrefix}${first.id}');
+
+      // Rapid duplicate click on the original launch callback_data does NOT launch a second worker.
+      tgCalls.clear();
+      await proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-2',
+        data: '${TelegramProactive.launchPrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      expect(launchedWorkers, hasLength(1));
+      final dupAnswers = [for (final (m, b) in tgCalls) if (m == 'answerCallbackQuery') b];
+      expect(dupAnswers.single['text'], 'Ya lanzada');
+
+      // Clicking the updated ✅ Lanzada button also does NOT launch a second worker.
+      tgCalls.clear();
+      await proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-3',
+        data: '${TelegramProactive.donePrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      expect(launchedWorkers, hasLength(1));
+      expect(
+        [for (final (m, b) in tgCalls) if (m == 'answerCallbackQuery') b].single['text'],
+        'Ya lanzada',
+      );
+    });
+
+    test('concurrent double-click only starts one worker (atomic SQLite claim)', () async {
+      final res = await proactive.checkAndSuggest();
+      final first = res.sent.first;
+      final gate = Completer<int>();
+      startWorkerImpl = (_, _, {cwd, origin}) => gate.future;
+
+      final f1 = proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-a',
+        data: '${TelegramProactive.launchPrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      final f2 = proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-b',
+        data: '${TelegramProactive.launchPrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      gate.complete(999);
+      await Future.wait([f1, f2]);
+
+      expect(launchedWorkers, hasLength(1));
+      expect(store.proactiveProposalById(first.id)!.workerId, 999);
+    });
+
+    test('reverts proposal to pending and alerts user if startWorker fails', () async {
+      final res = await proactive.checkAndSuggest();
+      final first = res.sent.first;
+      startWorkerImpl = (_, _, {cwd, origin}) async => throw StateError('boom');
+      tgCalls.clear();
+
+      await proactive.handleCallbackQuery(TelegramCallbackQuery(
+        id: 'cb-err',
+        data: '${TelegramProactive.launchPrefix}${first.id}',
+        messageId: first.telegramMessageId,
+      ));
+      expect(store.proactiveProposalById(first.id)!.isPending, isTrue);
+      final ans = [for (final (m, b) in tgCalls) if (m == 'answerCallbackQuery') b].single;
+      expect(ans['show_alert'], isTrue);
+    });
+
+    test('end-to-end Telegram getUpdates polls callback_query, clears proactive flag, and rejects strangers', () async {
+      final proposalId = store.addProactiveProposal(
+        title: 'Arreglar tests',
+        project: 'alpha',
+        why: 'Hay un test roto.',
+        prompt: 'Arregla el test roto en alpha.',
+      );
+      store.setProactiveProposalMessageId(proposalId, 555);
+
+      var polls = 0;
+      final apiCalls = <(String, Map<String, dynamic>)>[];
+      final pollClient = MockClient((req) async {
+        final method = req.url.pathSegments.last;
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        apiCalls.add((method, body));
+        if (method == 'getUpdates') {
+          if (polls++ > 0) return Completer<http.Response>().future;
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'result': [
+                // Stranger callback_query: must be silently ignored.
+                {
+                  'update_id': 1,
+                  'callback_query': {
+                    'id': 'cb-stranger',
+                    'from': {'id': 999},
+                    'data': '${TelegramProactive.launchPrefix}$proposalId',
+                    'message': {
+                      'message_id': 555,
+                      'chat': {'id': 999, 'type': 'private'},
+                    },
+                  },
+                },
+                // Group chat callback_query: must be silently ignored.
+                {
+                  'update_id': 2,
+                  'callback_query': {
+                    'id': 'cb-group',
+                    'from': {'id': 42},
+                    'data': '${TelegramProactive.launchPrefix}$proposalId',
+                    'message': {
+                      'message_id': 555,
+                      'chat': {'id': 42, 'type': 'group'},
+                    },
+                  },
+                },
+                // Real user private chat callback_query: must launch the worker.
+                {
+                  'update_id': 3,
+                  'callback_query': {
+                    'id': 'cb-real',
+                    'from': {'id': 42},
+                    'data': '${TelegramProactive.launchPrefix}$proposalId',
+                    'message': {
+                      'message_id': 555,
+                      'chat': {'id': 42, 'type': 'private'},
+                    },
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'ok': true, 'result': true}), 200);
+      });
+
+      late TelegramProactive wiredProactive;
+      final pollingBot = Telegram(
+        token: () => 'TEST-TOKEN',
+        chatId: () => 42,
+        dir: '${tmp.path}/telegram-poll',
+        lastSentProactive: true,
+        onMessage: (_) {},
+        onCallbackQuery: (q) => wiredProactive.handleCallbackQuery(q),
+        api: 'https://api.test',
+        client: () => pollClient,
+      );
+      wiredProactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: pollingBot,
+        usage: usage,
+        runningWorkersCount: () => 0,
+        isAssistantBusy: () => false,
+        isEnabled: () => true,
+        projectsBoard: fakeBoard,
+        generate: (_, _) async => '[]',
+        startWorker: (title, task, {cwd, origin}) async {
+          launchedWorkers.add((title: title, task: task, cwd: cwd, origin: origin));
+          return 888;
+        },
+        clock: () => now,
+      );
+
+      pollingBot.start();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      final getUpdates = apiCalls.firstWhere((c) => c.$1 == 'getUpdates').$2;
+      expect(getUpdates['allowed_updates'], ['message', 'callback_query']);
+      expect(pollingBot.lastSentProactive, isFalse);
+      expect(launchedWorkers, hasLength(1));
+      expect(launchedWorkers.single.title, 'Arreglar tests');
+      expect(launchedWorkers.single.cwd, '${projects.dir}/alpha');
+
+      final answeredIds = [
+        for (final (m, b) in apiCalls)
+          if (m == 'answerCallbackQuery') b['callback_query_id'],
+      ];
+      expect(answeredIds, ['cb-real']);
+
+      wiredProactive.dispose();
+      await pollingBot.close();
+    });
+  });
+
+  group('parseSuggestions', () {
+    test('parses fenced JSON, normalizes project names, deduplicates titles, and caps at 4', () {
+      const raw = '''
+Aquí tienes las recomendaciones:
+```json
+[
+  {"title": "  Revisar   CI  ", "project": "ALPHA", "why": "Falla el build.", "prompt": "Arregla CI."},
+  {"title": "revisar ci", "project": "alpha", "why": "Duplicado.", "prompt": "Duplicado."},
+  {"title": "Limpiar docs", "project": "unknown-proj", "why": "Hay enlaces rotos.", "prompt": "Revisa enlaces."},
+  {"title": "Inválida sin prompt", "project": "alpha", "why": "Falta prompt", "prompt": ""},
+  {"title": "T3", "project": "", "why": "W3", "prompt": "P3"},
+  {"title": "T4", "project": "beta", "why": "W4", "prompt": "P4"},
+  {"title": "T5", "project": "beta", "why": "W5", "prompt": "P5"}
+]
+```
+''';
+      final parsed = TelegramProactive.parseSuggestions(raw, knownProjects: const ['alpha', 'Beta']);
+      expect(parsed, hasLength(4));
+      expect(parsed[0].title, 'Revisar CI');
+      expect(parsed[0].project, 'alpha');
+      expect(parsed[1].title, 'Limpiar docs');
+      expect(parsed[1].project, '', reason: 'unknown project falls back to generic');
+      expect(parsed[2].title, 'T3');
+      expect(parsed[3].title, 'T4');
+      expect(parsed[3].project, 'Beta');
+    });
+
+    test('returns empty list on malformed output', () {
+      expect(TelegramProactive.parseSuggestions('not json at all', knownProjects: const []), isEmpty);
+      expect(TelegramProactive.parseSuggestions('[]', knownProjects: const []), isEmpty);
+    });
+  });
+}

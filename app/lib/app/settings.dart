@@ -75,6 +75,11 @@ abstract interface class AssistantSettings implements Listenable {
   /// The Supertonic 3 speaker the replies are read with, 0 to [voiceCount] - 1.
   int get voice;
   void setVoice(int voice);
+
+  /// Whether Minerva proactively sends task suggestions with launch buttons on Telegram when idle
+  /// and weekly usage limits are green (default `true`).
+  bool get telegramProactive;
+  void setTelegramProactive(bool enabled);
 }
 
 /// Wake word mode: the assistant only takes what is said starting with its wake word (voice from

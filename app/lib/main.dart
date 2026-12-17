@@ -126,6 +126,7 @@ class HomePage extends StatelessWidget {
                 board: a.ready ? ProjectsPanel(workers: a.workers, todos: a.todos) : null,
                 actions: [
                   if (a.ready && a.phoneCallAvailable) _IncomingCallsButton(assistant: a),
+                  if (a.ready && (a.telegram?.configured ?? false)) _TelegramProactiveButton(assistant: a),
                   if (a.ready) WakeSettingsButton(assistant: a),
                   if (a.ready) ModelButton(assistant: a),
                   if (a.ready) _LanguageButton(assistant: a),
@@ -192,6 +193,29 @@ class _IncomingCallsButton extends StatelessWidget {
         onPressed: () => assistant.setIncomingCallsEnabled(!on),
         icon: Icon(
           on ? Icons.phone_in_talk_outlined : Icons.phone_disabled_outlined,
+          color: on ? kAccent : Colors.white38,
+        ),
+      ),
+    );
+  }
+}
+
+/// Toggles proactive Telegram task suggestions (shown when a Telegram bot is configured).
+class _TelegramProactiveButton extends StatelessWidget {
+  const _TelegramProactiveButton({required this.assistant});
+
+  final Assistant assistant;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = assistant.telegramProactive;
+    final l = AppLocalizations.of(context);
+    return ExcludeFocus(
+      child: IconButton(
+        tooltip: on ? l.proactiveTelegramOn : l.proactiveTelegramOff,
+        onPressed: () => assistant.setTelegramProactive(!on),
+        icon: Icon(
+          on ? Icons.tips_and_updates_outlined : Icons.notifications_off_outlined,
           color: on ? kAccent : Colors.white38,
         ),
       ),
