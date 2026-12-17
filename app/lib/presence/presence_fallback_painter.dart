@@ -28,7 +28,7 @@ class PresenceFallbackPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    if (!compact) {
+    if (!compact && background.a > 0) {
       canvas.drawRect(Offset.zero & size, Paint()..color = background);
     }
     final accent = frame.tint(this.accent);

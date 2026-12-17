@@ -1007,18 +1007,23 @@ works on the desktop; it uses the phone when the user asks for something there.
   screen has a "Phone control" page with each step's status. Nothing draws over other apps: while the brain
   acts there Minerva's app is behind; a view it shows afterwards brings the app back (through the service,
   which Android allows to start activities from the background), but not when the user left on their own.
-- **Android digital assistant overlay** (`AssistService.kt`, `AssistOverlayView.kt`, `AssistOrbView.kt`,
-  `MinervaEngine.kt`, `assist_service.xml`, `lib/remote/assist_overlay_bridge.dart`): when Minerva is selected
-  as Android's default digital assistant, invoking it opens a floating Gemini-style bottom overlay inside
-  `VoiceInteractionSession` right over the active app — and over the lock screen (`supportsAssist="true"`,
-  `supportsLaunchVoiceAssistFromKeyguard="true"`, `onLaunchVoiceAssistFromKeyguard`, `FLAG_SHOW_WHEN_LOCKED`,
-  `FLAG_TURN_SCREEN_ON`) — backed by a single process-wide cached `FlutterEngine` (`MinervaEngine`) shared with
-  `MainActivity`. The overlay renders a 60 fps audio-reactive Minerva orb fed directly from `VoiceAudio` RMS,
-  live status/transcript, tap-to-mute, swipe-down/tap-outside dismissal, and a 5 s post-speech auto-fade for
-  voice-only replies (suspending standalone links and mic on close so the Mac resumes listening on its own mic).
-  Full-screen `MainActivity` opens only when the user taps Expand or Minerva sends a live visual display view
-  (`show`/`html`/`graph`/`form`/`video`) or `confirm` prompt; `phone_*` tools hide the overlay while keeping the
-  voice session alive so accessibility reads/taps stay unobstructed.
+- **Android digital assistant overlay** (`AssistActivity.kt`, `AssistService.kt`, `MinervaEngine.kt`,
+  `assist_service.xml`, `lib/remote/assist_overlay_bridge.dart`, `lib/remote/assist_overlay_screen.dart`):
+  when Minerva is selected as Android's default digital assistant, invoking it launches `AssistSession`
+  (with `setUiEnabled(false)`), which hands off to `AssistActivity` — a fully transparent, edge-to-edge
+  `FlutterActivity` (`BackgroundMode.transparent`, `@style/AssistTheme`, separate `taskAffinity`,
+  `excludeFromRecents="true"`) right over the active app and over the lock screen (`supportsAssist="true"`,
+  `supportsLaunchVoiceAssistFromKeyguard="true"`, `onLaunchVoiceAssistFromKeyguard`, `showWhenLocked`,
+  `turnScreenOn`) — backed by the single process-wide cached `FlutterEngine` (`MinervaEngine`) shared with
+  `MainActivity` (which cleanly `recreate()`s if evicted while backgrounded). `AssistOverlayScreen` renders
+  without any floating card, sheet or box: Minerva's real holographic shader (`PresenceView` / `shaders/presence.frag`
+  with transparent backdrop), a full-screen luminous violet/indigo/cyan perimeter glow (`MinervaEdgeGlow`)
+  hugging the physical Android 12+ rounded display corners (`WindowInsets.getRoundedCorner`), subtle bottom
+  atmospheric contrast gradient, floating status/transcript, tap-to-mute, swipe-down/tap-outside dismissal,
+  and a 5 s post-speech auto-fade for voice-only replies (suspending standalone links and mic on close so
+  the Mac resumes listening on its own mic). Full-screen `MainActivity` opens only when the user taps Expand
+  or Minerva sends a live visual display view (`show`/`html`/`graph`/`form`/`video`) or `confirm` prompt;
+  `phone_*` tools hide the overlay while keeping the voice session alive so accessibility reads/taps stay unobstructed.
 - `app/tool/remote_smoke.dart` is a headless remote for testing without a phone.
 
 **Webhooks** (`relay/cmd/minerva-webhooks`, `relay/tunnel`, `relay/passthrough.go`, `app/lib/webhooks/`):

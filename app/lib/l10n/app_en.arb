@@ -1111,5 +1111,23 @@
   "todoMarkDone": "Mark as done",
   "@todoMarkDone": {
     "description": "Tooltip/accessibility label for a to-do checkbox."
+  },
+  "assistOpenApp": "Open {name}",
+  "@assistOpenApp": {
+    "description": "Tooltip or button in the Android assistant overlay to expand into the full app.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "assistSayName": "Say \"{name}\"…",
+  "@assistSayName": {
+    "description": "Prompt shown in the Android assistant overlay when wake-word mode is active.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   }
 }

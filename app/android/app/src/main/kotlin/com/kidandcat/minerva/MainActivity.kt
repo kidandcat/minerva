@@ -12,16 +12,18 @@ import io.flutter.embedding.engine.FlutterEngine
 /**
  * Minerva on a phone is the remote of a desktop that does all the processing. This activity
  * hosts the full-screen Flutter UI (orb, displays, projects, settings, QR pairing) on the
- * process-wide [MinervaEngine] shared with [AssistSession].
+ * process-wide [MinervaEngine] shared with [AssistActivity].
  *
- * Launching Minerva as the Android digital assistant normally stays in [AssistSession]'s
- * floating Gemini-style overlay; [MainActivity] only opens when the user opens the app,
- * taps Expand in the overlay, or Minerva sends a full-screen display view (`show`/`html`/`form`).
+ * Launching Minerva as the Android digital assistant opens [AssistActivity]'s transparent
+ * edge-to-edge overlay; [MainActivity] opens when the user opens the app, taps Expand in the
+ * overlay, or Minerva sends a full-screen display view (`show`/`html`/`form`).
  */
 class MainActivity : FlutterActivity() {
     private var launchedFromAssist = false
     private var launchedExpanded = false
     private var showingOverLock = false
+    private var evictedFromEngine = false
+    private var recreatingForEngine = false
 
     override fun provideFlutterEngine(context: Context): FlutterEngine =
         MinervaEngine.ensureStarted(context.applicationContext)
@@ -52,6 +54,9 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // If AssistActivity evicted our FlutterView while we were in the background, onResume()
+        // will immediately recreate() this activity with the new intent intact.
+        if (evictedFromEngine) return
         if (intent.action == Intent.ACTION_VIEW) {
             intent.dataString?.let { MinervaEngine.onNewLink(it) }
         }
@@ -68,7 +73,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Opened by a long press on home/power, expand from overlay, or legacy assistant intent. */
+    /** Opened by an expand from AssistActivity or a legacy assistant intent. */
     private fun isAssist(intent: Intent?) = intent != null &&
         (intent.getBooleanExtra(EXTRA_ASSIST, false) ||
             intent.action == Intent.ACTION_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND)
@@ -82,6 +87,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (evictedFromEngine) {
+            evictedFromEngine = false
+            recreatingForEngine = true
+            recreate()
+            return
+        }
         MinervaEngine.onMainActivityResumed(
             activity = this,
             fromAssist = launchedFromAssist,
@@ -97,8 +108,14 @@ class MainActivity : FlutterActivity() {
         super.onStop()
     }
 
+    override fun detachFromFlutterEngine() {
+        evictedFromEngine = true
+        super.detachFromFlutterEngine()
+    }
+
     override fun onDestroy() {
-        MinervaEngine.detachActivity(this, finishing = isFinishing && !isChangingConfigurations)
+        val closing = isFinishing && !isChangingConfigurations && !recreatingForEngine
+        MinervaEngine.detachActivity(this, finishing = closing)
         super.onDestroy()
     }
 

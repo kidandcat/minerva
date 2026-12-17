@@ -908,4 +908,14 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get todoMarkDone => 'Marcar como hecho';
+
+  @override
+  String assistOpenApp(String name) {
+    return 'Abrir $name';
+  }
+
+  @override
+  String assistSayName(String name) {
+    return 'Di «$name»…';
+  }
 }

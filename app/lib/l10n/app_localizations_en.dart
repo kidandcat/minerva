@@ -903,4 +903,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get todoMarkDone => 'Mark as done';
+
+  @override
+  String assistOpenApp(String name) {
+    return 'Open $name';
+  }
+
+  @override
+  String assistSayName(String name) {
+    return 'Say \"$name\"…';
+  }
 }

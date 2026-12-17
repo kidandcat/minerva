@@ -250,5 +250,7 @@
   "remoteMultiSoloMic": "Escuchar solo a esta",
   "remoteRemove": "Eliminar",
   "todosTitle": "Pendientes",
-  "todoMarkDone": "Marcar como hecho"
+  "todoMarkDone": "Marcar como hecho",
+  "assistOpenApp": "Abrir {name}",
+  "assistSayName": "Di «{name}»…"
 }

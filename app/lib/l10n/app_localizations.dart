@@ -1603,6 +1603,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Mark as done'**
   String get todoMarkDone;
+
+  /// Tooltip or button in the Android assistant overlay to expand into the full app.
+  ///
+  /// In en, this message translates to:
+  /// **'Open {name}'**
+  String assistOpenApp(String name);
+
+  /// Prompt shown in the Android assistant overlay when wake-word mode is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Say \"{name}\"…'**
+  String assistSayName(String name);
 }
 
 class _AppLocalizationsDelegate

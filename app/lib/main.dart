@@ -28,12 +28,6 @@ void main() {
   // On a phone Minerva is the remote of a desktop that does all the processing, held upright.
   if (Platform.isAndroid || Platform.isIOS) {
     unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));
-    // True black bars around its true black screens, so an OLED screen switches them off.
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.black,
-      systemNavigationBarColor: Colors.black,
-      systemNavigationBarDividerColor: Colors.black,
-    ));
     runApp(const RemoteApp());
   } else {
     runApp(const MinervaApp());

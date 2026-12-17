@@ -1,11 +1,10 @@
 package com.kidandcat.minerva
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Handler
-import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -14,18 +13,16 @@ import io.flutter.plugin.common.MethodChannel
 
 /**
  * Single process-wide FlutterEngine and native channel bridge shared by [MainActivity] and
- * [AssistSession].
+ * [AssistActivity].
  *
  * Keeping one cached engine prevents duplicate relay WebSockets (which the relay closes with
- * code 4000 "replaced") and lets the floating assistant overlay open instantly over any app or
- * over the lock screen even on a cold start, then expand into [MainActivity] with zero reconnect
- * or display reload.
+ * code 4000 "replaced") and lets the transparent assistant overlay open right over any app or
+ * over the lock screen using the real Minerva Flutter shader, then expand into [MainActivity]
+ * with zero reconnect or display reload.
  */
 object MinervaEngine {
     const val ENGINE_ID = "minerva_engine"
     const val MIC_REQUEST = 7
-
-    private val main = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var engine: FlutterEngine? = null
@@ -33,7 +30,8 @@ object MinervaEngine {
     private var links: MethodChannel? = null
     private var assist: MethodChannel? = null
 
-    private var currentActivity: MainActivity? = null
+    private var mainActivity: MainActivity? = null
+    private var activeAssist: AssistActivity? = null
     private var pendingStart: Pair<Int, MethodChannel.Result>? = null
     private var initialLink: String? = null
     private var initialAssist = false
@@ -43,15 +41,12 @@ object MinervaEngine {
     @Volatile var appSessionOwned: Boolean = false
         private set
 
-    private var activeSession: AssistSession? = null
     private var overlayActive = false
     private var overlayFromKeyguard = false
-    private var lastOverlayState = AssistOverlayState()
+    private var cornerRadii: List<Double> = listOf(0.0, 0.0, 0.0, 0.0)
 
-    fun liveAudioLevels(): Pair<Float, Float> {
-        val v = audio ?: return 0f to 0f
-        return v.micLevel to v.outLevel
-    }
+    private val currentActivity: Activity?
+        get() = activeAssist ?: mainActivity
 
     fun hasMicPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -85,11 +80,9 @@ object MinervaEngine {
                         if (act != null) {
                             pendingStart?.second?.error("superseded", "a newer start call", null)
                             pendingStart = rate to result
+                            (act as? AssistActivity)?.markAwaitingSystemDialog()
                             act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
                         } else {
-                            // Headless assist overlay without microphone permission yet: guide the user to grant it.
-                            lastOverlayState = lastOverlayState.copy(needsMicPermission = true)
-                            activeSession?.updateState(lastOverlayState)
                             result.error("permission", "microphone permission required", null)
                         }
                     }
@@ -124,7 +117,7 @@ object MinervaEngine {
         MethodChannel(messenger, "minerva/auth").setMethodCallHandler(Biometrics(app) { currentActivity })
         MethodChannel(messenger, "minerva/webview").setMethodCallHandler { call, result ->
             if (call.method == "snapshot") {
-                val act = currentActivity
+                val act = mainActivity
                 if (act != null) {
                     PageSnapshots.capture(act) { pages -> result.success(pages) }
                 } else {
@@ -158,34 +151,24 @@ object MinervaEngine {
                             "fromKeyguard" to overlayFromKeyguard,
                             "screenWidth" to w,
                             "screenHeight" to h,
+                            "cornerRadii" to cornerRadii,
                         )
                         initialAssist = false
                         result.success(payload)
                     }
-                    "state" -> {
-                        @Suppress("UNCHECKED_CAST")
-                        val raw = call.arguments as? Map<String, Any?> ?: emptyMap()
-                        val micMissing = !hasMicPermission(app)
-                        val parsed = AssistOverlayState.fromMap(raw).let {
-                            if (micMissing) it.copy(needsMicPermission = true) else it
-                        }
-                        lastOverlayState = parsed
-                        activeSession?.updateState(parsed)
-                        result.success(null)
-                    }
                     "expand" -> {
                         val forDisplay = call.argument<Boolean>("forDisplay") ?: false
-                        val session = activeSession
-                        if (session != null) {
-                            session.expandToApp(forDisplay)
+                        val act = activeAssist
+                        if (act != null) {
+                            act.expandToApp(forDisplay)
                         } else {
                             launchMainActivityFallback(app, fromAssist = true, expanded = true, showOverLock = false)
                         }
                         result.success(null)
                     }
-                    "hide" -> {
-                        val keepAlive = call.argument<Boolean>("keepSessionAlive") ?: true
-                        activeSession?.hideForPhoneControl(keepAlive)
+                    "dismiss", "hide" -> {
+                        val keepAlive = call.argument<Boolean>("keepSessionAlive") ?: false
+                        activeAssist?.dismissOverlay(keepAlive)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -223,7 +206,7 @@ object MinervaEngine {
     // ---------------------------------------------------------------- MainActivity hooks
 
     fun attachActivity(activity: MainActivity, link: String?, fromAssist: Boolean) {
-        currentActivity = activity
+        mainActivity = activity
         appSessionOwned = true
         if (link != null) {
             if (dartReady) links?.invokeMethod("link", link) else initialLink = link
@@ -238,8 +221,10 @@ object MinervaEngine {
     }
 
     fun onMainActivityResumed(activity: MainActivity, fromAssist: Boolean, expandedFromOverlay: Boolean) {
-        currentActivity = activity
+        mainActivity = activity
         appSessionOwned = true
+        overlayActive = false
+        overlayFromKeyguard = false
         if (dartReady) {
             assist?.invokeMethod(
                 "app_resumed",
@@ -260,8 +245,8 @@ object MinervaEngine {
     }
 
     fun detachActivity(activity: MainActivity, finishing: Boolean) {
-        if (currentActivity !== activity) return
-        currentActivity = null
+        if (mainActivity !== activity) return
+        mainActivity = null
         if (finishing) {
             appSessionOwned = false
             if (!overlayActive) {
@@ -275,28 +260,26 @@ object MinervaEngine {
         }
     }
 
-    // ---------------------------------------------------------------- AssistSession hooks
+    // ---------------------------------------------------------------- AssistActivity hooks
+
+    /** Marks overlay active before `super.onCreate()` so cold starts paint transparent on frame 1. */
+    fun prepareAssistLaunch(fromKeyguard: Boolean) {
+        overlayActive = true
+        overlayFromKeyguard = fromKeyguard
+    }
 
     /**
-     * Called when [AssistSession] shows the floating overlay. Returns whether [MainActivity]
-     * already owned an active session before the overlay opened.
+     * Called when [AssistActivity] is shown. Returns whether [MainActivity] already owned an
+     * active session before the overlay opened.
      */
-    fun onAssistShow(session: AssistSession, fromKeyguard: Boolean): Boolean {
+    fun onAssistShow(activity: AssistActivity, fromKeyguard: Boolean): Boolean {
         val wasAppOwned = appSessionOwned
-        activeSession = session
+        activeAssist = activity
         overlayActive = true
         overlayFromKeyguard = fromKeyguard
 
-        val app = session.context.applicationContext
+        val app = activity.applicationContext
         ensureStarted(app)
-
-        if (!hasMicPermission(app)) {
-            lastOverlayState = lastOverlayState.copy(needsMicPermission = true)
-            session.updateState(lastOverlayState)
-        } else if (lastOverlayState.needsMicPermission) {
-            lastOverlayState = lastOverlayState.copy(needsMicPermission = false)
-            session.updateState(lastOverlayState)
-        }
 
         if (dartReady) {
             val (w, h) = logicalScreenSize(app)
@@ -306,35 +289,31 @@ object MinervaEngine {
                     "fromKeyguard" to fromKeyguard,
                     "screenWidth" to w,
                     "screenHeight" to h,
+                    "cornerRadii" to cornerRadii,
                 ),
             )
         }
         return wasAppOwned
     }
 
-    fun onAssistHide(session: AssistSession, suspend: Boolean) {
-        if (activeSession === session) {
-            activeSession = null
-            overlayActive = false
-            overlayFromKeyguard = false
+    fun updateCornerRadii(radii: List<Double>) {
+        if (radii == cornerRadii) return
+        cornerRadii = radii
+        if (dartReady && overlayActive) {
+            assist?.invokeMethod("assist_corners", mapOf("cornerRadii" to radii))
         }
+    }
+
+    fun onAssistHide(activity: AssistActivity, suspend: Boolean) {
+        if (activeAssist !== activity) return
+        activeAssist = null
+        overlayActive = false
+        overlayFromKeyguard = false
         if (dartReady) {
             assist?.invokeMethod("assist_hide", mapOf("suspend" to suspend))
         } else if (suspend) {
             audio?.release()
             appContext?.let { LinkService.stop(it) }
-        }
-    }
-
-    fun toggleMicFromOverlay() {
-        main.post {
-            if (dartReady) assist?.invokeMethod("assist_toggle_mic", null)
-        }
-    }
-
-    fun confirmOwnerFromOverlay() {
-        main.post {
-            if (dartReady) assist?.invokeMethod("assist_confirm_owner", null)
         }
     }
 

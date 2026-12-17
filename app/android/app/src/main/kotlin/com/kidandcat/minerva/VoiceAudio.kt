@@ -16,7 +16,6 @@ import io.flutter.plugin.common.EventChannel
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
-import kotlin.math.sqrt
 
 /**
  * The phone's voice engine, with the same contract as the macOS one (MainFlutterWindow.swift):
@@ -45,12 +44,6 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     @Volatile private var generation = 0
     @Volatile private var playing = false
     @Volatile private var paused = false
-
-    /** Live normalized RMS levels (0..1) for the native assistant overlay orb (zero-allocation read). */
-    @Volatile var micLevel: Float = 0f
-        private set
-    @Volatile var outLevel: Float = 0f
-        private set
 
     /** When what was written to the track so far will have been heard (elapsedRealtime, ms). */
     @Volatile private var playEndsAt = 0L
@@ -125,10 +118,8 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         while (running) {
             val n = rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
             if (n <= 0) continue
-            micLevel = rmsNormalized(buf, n)
             emit(mapOf("t" to "mic", "d" to buf.copyOf(n)))
         }
-        micLevel = 0f
     }
 
     private fun waitWhilePaused() {
@@ -151,10 +142,8 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             if (samples == null) {
                 if (playing && !paused && queue.isEmpty() && SystemClock.elapsedRealtime() >= playEndsAt) {
                     playing = false
-                    outLevel = 0f
                     emit(mapOf("t" to "idle"))
                 } else if (!playing || paused) {
-                    outLevel = 0f
                 }
                 continue
             }
@@ -173,11 +162,9 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
                 if (gen != generation) break
                 val now = SystemClock.elapsedRealtime()
                 playEndsAt = max(playEndsAt, now) + written * 1000L / playRate
-                outLevel = rmsNormalized(slice, written)
                 emit(mapOf("t" to "out", "d" to slice, "sr" to playRate))
             }
         }
-        outLevel = 0f
     }
 
     fun play(samples: FloatArray) {
@@ -191,8 +178,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         synchronized(pauseLock) {
             if (paused || !playing) return
             paused = true
-            outLevel = 0f
-            pausedAt = SystemClock.elapsedRealtime()
+                pausedAt = SystemClock.elapsedRealtime()
             track?.pause()
         }
     }
@@ -228,7 +214,6 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         }
         playEndsAt = 0
         playing = false
-        outLevel = 0f
         emit(mapOf("t" to "idle"))
     }
 
@@ -245,8 +230,6 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         micThread = null
         playThread = null
         queue.clear()
-        micLevel = 0f
-        outLevel = 0f
         record?.let {
             try {
                 it.stop()
@@ -275,16 +258,5 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         const val MIC_CHUNK = 512 // 32 ms
         const val PLAY_SLICE = 2048
 
-        fun rmsNormalized(samples: FloatArray, count: Int): Float {
-            if (count <= 0) return 0f
-            var sum = 0.0
-            for (i in 0 until count) {
-                val s = samples[i].toDouble()
-                sum += s * s
-            }
-            val rms = sqrt(sum / count).toFloat()
-            // Voice RMS typically sits in 0.01..0.25; scale cleanly into 0..1.
-            return (rms * 4.5f).coerceIn(0f, 1f)
-        }
     }
 }

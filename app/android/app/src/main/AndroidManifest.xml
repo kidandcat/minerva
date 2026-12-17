@@ -48,6 +48,24 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="minerva" android:host="pair"/>
             </intent-filter>
+        </activity>
+        <!-- Transparent edge-to-edge Flutter overlay shown over the current app or lock screen
+             when Minerva is invoked as the Android digital assistant (see AssistActivity.kt). -->
+        <activity
+            android:name=".AssistActivity"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.kidandcat.minerva.assist"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/AssistTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/AssistTheme"/>
             <!-- Long press on home on phones that pick an assist activity (Android 8 and older
                  launchers); newer ones go through AssistService. -->
             <intent-filter>

@@ -669,7 +669,7 @@ class _ShaderPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    if (!compact) {
+    if (!compact && background.a > 0) {
       canvas.drawRect(Offset.zero & size, Paint()..color = background);
     }
     // Only the square around the orb runs the shader.
@@ -700,7 +700,7 @@ class _ShaderPainter extends CustomPainter {
     put(accent2.b);
     put(frame.spin);
     put(frame.activity);
-    put(compact ? 1 : 0);
+    put(compact ? 1 : (background.a < 1 ? -1 : 0));
     for (var n = 0; n < 9; n++) {
       put(frame.rotation[n]);
     }
@@ -756,7 +756,7 @@ class _BackgroundPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (compact) return;
+    if (compact || background.a == 0) return;
     canvas.drawRect(Offset.zero & size, Paint()..color = background);
   }
 

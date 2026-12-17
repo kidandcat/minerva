@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/presence/presence.dart';
 import 'package:minerva/remote/assist_overlay_bridge.dart';
+import 'package:minerva/remote/assist_overlay_screen.dart';
 import 'package:minerva/remote/audio_floor.dart';
 import 'package:minerva/remote/phone_hosts.dart';
 import 'package:minerva/remote/remote_assistant.dart';
@@ -65,6 +69,16 @@ class _FakeBackend implements AudioFloorBackend {
   }
 }
 
+Widget _wrapOverlay(Widget child, {Locale locale = const Locale('es')}) => MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      locale: locale,
+      home: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: child,
+      ),
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -86,6 +100,7 @@ void main() {
             'fromKeyguard': true,
             'screenWidth': 412.0,
             'screenHeight': 915.0,
+            'cornerRadii': [36.0, 36.0, 38.0, 38.0],
           };
         }
         return null;
@@ -95,16 +110,25 @@ void main() {
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    PresenceView.debugProgramLoader = null;
+    PresenceView.debugResetProgramCache();
   });
 
-  test('buildState reports unpaired when no hosts are configured', () {
-    final map = AssistOverlayBridge.buildState(const [], languageOverride: 'es');
-    expect(map['paired'], isFalse);
-    expect(map['ready'], isFalse);
-    expect(map['locale'], 'es');
+  test('parseCornerRadii parses logical dp lists and ignores empty/invalid input', () {
+    expect(AssistOverlayBridge.parseCornerRadii(null), BorderRadius.zero);
+    expect(AssistOverlayBridge.parseCornerRadii([0, 0, 0, 0]), BorderRadius.zero);
+    expect(
+      AssistOverlayBridge.parseCornerRadii([34.0, 34.0, 40.0, 40.0]),
+      const BorderRadius.only(
+        topLeft: Radius.circular(34),
+        topRight: Radius.circular(34),
+        bottomRight: Radius.circular(40),
+        bottomLeft: Radius.circular(40),
+      ),
+    );
   });
 
-  test('buildState reflects single and multi-host speaking/worker/wake state', () async {
+  test('selectPrimarySession picks speaking/thinking host ahead of idle peers', () async {
     final backend = _FakeBackend();
     final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
     final a1 = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'h1');
@@ -118,40 +142,28 @@ void main() {
 
     a1.handleMessage({'t': 'hello', 'rate': 24000});
     a2.handleMessage({'t': 'hello', 'rate': 24000});
-    a1.handleMessage({'t': 'state', 'mode': 'idle', 'activity': '', 'heard': 'hola', 'jobs': 1});
-    a2.handleMessage({'t': 'state', 'mode': 'thinking', 'activity': 'Buscando en la web…', 'heard': 'clima', 'jobs': 2});
+    a1.handleMessage({'t': 'state', 'mode': 'idle', 'activity': '', 'heard': 'hola'});
+    a2.handleMessage({'t': 'state', 'mode': 'thinking', 'activity': 'Buscando en la web…', 'heard': 'clima'});
 
     final sessions = [
       RemoteHostSession(config: const PhoneHostConfig(id: 'h1', name: 'Mac Casa', relay: 'r', key: 'k1'), assistant: a1),
       RemoteHostSession(config: const PhoneHostConfig(id: 'h2', name: 'Mac Oficina', relay: 'r', key: 'k2'), assistant: a2),
     ];
 
-    final state = AssistOverlayBridge.buildState(sessions, languageOverride: 'es');
-    expect(state['paired'], isTrue);
-    expect(state['ready'], isTrue);
-    // Thinking host takes priority over idle host.
-    expect(state['mode'], 'thinking');
-    expect(state['activity'], 'Buscando en la web…');
-    expect(state['activeHostName'], 'Mac Oficina');
-    expect(state['multiHostCount'], 2);
-    expect(state['workers'], 3);
-    // Both hosts are listening -> automatic multi-Minerva wake-word mode is active.
-    expect(state['wake'], isTrue);
+    expect(AssistOverlayBridge.selectPrimarySession(const []), isNull);
+    expect(AssistOverlayBridge.selectPrimarySession(sessions)?.config.id, 'h2');
   });
 
-  test('AssistOverlayBridge reads initial metadata, deduplicates state pushes, expands and hides', () async {
+  test('AssistOverlayBridge reads initial metadata & corner radii, expands, hides and dismisses', () async {
     final bridge = AssistOverlayBridge(channel: channel);
     final init = await bridge.readInitial();
     expect(init.assist, isTrue);
     expect(init.overlayActive, isTrue);
     expect(init.fromKeyguard, isTrue);
     expect(init.screenSize, const Size(412, 915));
+    expect(init.cornerRadii.topLeft, const Radius.circular(36));
+    expect(init.cornerRadii.bottomRight, const Radius.circular(38));
     expect(bridge.active, isTrue);
-
-    // First push sends state; identical second push is deduplicated.
-    bridge.pushState(const []);
-    bridge.pushState(const []);
-    expect(sent.where((c) => c.method == 'state').length, 1);
 
     // Expanding for display sends expand{forDisplay: true} and marks overlay inactive.
     await bridge.expandForDisplay();
@@ -159,13 +171,19 @@ void main() {
     final expandCall = sent.lastWhere((c) => c.method == 'expand');
     expect(expandCall.arguments, {'forDisplay': true});
 
-    // Subsequent hideForPhoneControl after re-activating sends hide{keepSessionAlive: true}.
-    final init2 = await bridge.readInitial();
-    expect(init2.overlayActive, isTrue);
+    // Hiding for phone_* sends hide{keepSessionAlive: true}.
+    await bridge.readInitial();
     await bridge.hideForPhoneControl();
     expect(bridge.active, isFalse);
     final hideCall = sent.lastWhere((c) => c.method == 'hide');
     expect(hideCall.arguments, {'keepSessionAlive': true});
+
+    // Explicit dismiss sends dismiss{keepSessionAlive: false}.
+    await bridge.readInitial();
+    await bridge.dismiss();
+    expect(bridge.active, isFalse);
+    final dismissCall = sent.lastWhere((c) => c.method == 'dismiss');
+    expect(dismissCall.arguments, {'keepSessionAlive': false});
   });
 
   test('RemoteAssistant expands overlay only on live display views, hides on phone_*, and unmutes on listenNow', () async {
@@ -227,5 +245,125 @@ void main() {
     expect(a.link.suspended, isTrue);
     expect(backend.running, isFalse);
     expect(backend.shutdownCalls, 1);
+  });
+
+  testWidgets('AssistOverlayScreen renders real transparent PresenceView and MinervaEdgeGlow with no card', (tester) async {
+    PresenceView.debugResetProgramCache();
+    PresenceView.debugProgramLoader = () async => throw Exception('no shader in tests');
+
+    final backend = _FakeBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final a = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'h1');
+    a.handleMessage({'t': 'hello', 'rate': 24000});
+    a.handleMessage({'t': 'state', 'mode': 'listening', 'heard': 'Pon una alarma'});
+    final sessions = [
+      RemoteHostSession(config: const PhoneHostConfig(id: 'h1', name: 'Mac', relay: 'r', key: 'k1'), assistant: a),
+    ];
+
+    var micToggled = 0;
+    var expanded = 0;
+    var dismissed = 0;
+
+    const corners = BorderRadius.all(Radius.circular(36));
+    await tester.pumpWidget(
+      _wrapOverlay(
+        AssistOverlayScreen(
+          sessions: sessions,
+          cornerRadii: corners,
+          onToggleMic: () => micToggled++,
+          onConfirmOwner: () {},
+          onExpand: () => expanded++,
+          onDismiss: () => dismissed++,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Transparent Scaffold, real full PresenceView on transparent backdrop, luminous perimeter glow, no Card.
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(scaffold.backgroundColor, Colors.transparent);
+    expect(find.byType(Card), findsNothing);
+
+    final presence = tester.widget<PresenceView>(find.byType(PresenceView));
+    expect(presence.signal, same(a.presence));
+    expect(presence.compact, isFalse);
+    expect(presence.background, Colors.transparent);
+
+    final glow = tester.widget<MinervaEdgeGlow>(find.byKey(AssistOverlayScreen.edgeGlowKey));
+    expect(glow.signal, same(a.presence));
+    expect(glow.cornerRadii, corners);
+
+    expect(find.text('«Pon una alarma»'), findsOneWidget);
+
+    // Tapping the real orb toggles mic mute.
+    await tester.tap(find.byKey(AssistOverlayScreen.orbKey));
+    await tester.pump();
+    expect(micToggled, 1);
+
+    // Tapping Expand calls onExpand.
+    await tester.tap(find.byKey(AssistOverlayScreen.expandButtonKey));
+    await tester.pump();
+    expect(expanded, 1);
+
+    // Tapping the transparent area above the orb dismisses cleanly after fade-out.
+    await tester.tapAt(const Offset(200, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump();
+    expect(dismissed, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    a.dispose();
+    floor.dispose();
+    await backend.close();
+  });
+
+  testWidgets('AssistOverlayScreen auto-dismisses after speaking completes and shows foreign voice chip', (tester) async {
+    PresenceView.debugResetProgramCache();
+    PresenceView.debugProgramLoader = () async => throw Exception('no shader in tests');
+
+    final backend = _FakeBackend();
+    final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+    final a = RemoteAssistant(relay: 'wss://example.com', key: 'k1', floor: floor, hostId: 'h1');
+    a.handleMessage({'t': 'hello', 'rate': 24000});
+    a.handleMessage({'t': 'state', 'mode': 'speaking', 'foreign': true});
+    final sessions = [
+      RemoteHostSession(config: const PhoneHostConfig(id: 'h1', name: 'Mac', relay: 'r', key: 'k1'), assistant: a),
+    ];
+
+    var confirmed = 0;
+    var dismissed = 0;
+
+    await tester.pumpWidget(
+      _wrapOverlay(
+        AssistOverlayScreen(
+          sessions: sessions,
+          cornerRadii: BorderRadius.zero,
+          onToggleMic: () {},
+          onConfirmOwner: () => confirmed++,
+          onExpand: () {},
+          onDismiss: () => dismissed++,
+          autoDismissDelay: const Duration(milliseconds: 400),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Foreign voice chip is shown and actionable.
+    await tester.tap(find.byKey(AssistOverlayScreen.confirmOwnerKey));
+    await tester.pump();
+    expect(confirmed, 1);
+
+    // Transition from speaking -> idle triggers auto-dismiss after delay + fade-out.
+    a.handleMessage({'t': 'state', 'mode': 'idle', 'foreign': false});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(dismissed, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    a.dispose();
+    floor.dispose();
+    await backend.close();
   });
 }

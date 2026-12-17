@@ -12,6 +12,7 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import '../usage/usage_rings.dart';
 import 'assist_overlay_bridge.dart';
+import 'assist_overlay_screen.dart';
 import 'audio_floor.dart';
 import 'pairing.dart';
 import 'phone_control.dart';
@@ -36,6 +37,7 @@ class RemoteApp extends StatelessWidget {
           return MaterialApp(
             title: assistantNameSetting.value,
             debugShowCheckedModeBanner: false,
+            color: Colors.transparent,
             theme: minervaTheme(background: Colors.black),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
@@ -66,11 +68,13 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
   final _sessions = <RemoteHostSession>[];
   final _displayListeners = <String, VoidCallback>{};
-  final _assistListeners = <String, VoidCallback>{};
   final _hadDisplay = <String, bool>{};
   final _sessionsVersion = ValueNotifier<int>(0);
 
   bool _loaded = false;
+  bool _overlayActive = false;
+  int _overlaySessionId = 0;
+  BorderRadius _cornerRadii = BorderRadius.zero;
 
   /// Adding another host via QR scanner while keeping existing sessions alive.
   bool _addingHost = false;
@@ -92,15 +96,13 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       if (call.method == 'link' && call.arguments is String) _pair(call.arguments as String);
     });
     _assistBridge.setHandler(
-      onShow: (_, screenSize) => _onAssistShow(screenSize),
+      onShow: (_, screenSize, cornerRadii) => _onAssistShow(screenSize, cornerRadii),
+      onCornersChanged: _onAssistCorners,
       onHide: (suspend) => _onAssistHide(suspend),
-      onToggleMic: _toggleMicFromOverlay,
-      onConfirmOwner: _confirmOwnerFromOverlay,
-      onAppResumed: (fromAssist, _) => _onAppResumed(fromAssist: fromAssist),
+      onAppResumed: (fromAssist, _) => _onMainAppResumed(fromAssist: fromAssist),
       onAppClosed: () => unawaited(_suspendAllSessions()),
       onLegacyAssist: () => _listenNow(unmute: true),
     );
-    languageSetting.addListener(_pushAssistState);
     unawaited(_load());
   }
 
@@ -120,6 +122,9 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   Future<void> _load() async {
     final initialAssist = await _assistBridge.readInitial();
     if (initialAssist.assist || initialAssist.overlayActive) _assistPending = true;
+    _overlayActive = initialAssist.overlayActive;
+    _cornerRadii = initialAssist.cornerRadii;
+    _applySystemChrome(overlay: _overlayActive);
     try {
       final hosts = await PhoneHostStore.load(await _pairingFile());
       for (final h in hosts) {
@@ -133,7 +138,6 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
       _assistPending = false;
       _listenNow(unmute: true);
     }
-    if (_assistBridge.active) _assistBridge.pushState(_sessions, force: true);
     if (mounted) {
       setState(() => _loaded = true);
       _sessionsVersion.value++;
@@ -306,11 +310,6 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
     _displayListeners[config.id] = onDisplayChange;
     a.display.addListener(onDisplayChange);
-    void onAssistStateChange() => _pushAssistState();
-    _assistListeners[config.id] = onAssistStateChange;
-    a.addListener(onAssistStateChange);
-    a.projects.addListener(onAssistStateChange);
-    a.presence.addListener(onAssistStateChange);
 
     if (replaceAt != null) {
       _sessions[replaceAt] = session;
@@ -323,12 +322,6 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     final old = _sessions[idx];
     final listener = _displayListeners.remove(old.config.id);
     if (listener != null) old.assistant.display.removeListener(listener);
-    final assistListener = _assistListeners.remove(old.config.id);
-    if (assistListener != null) {
-      old.assistant.removeListener(assistListener);
-      old.assistant.projects.removeListener(assistListener);
-      old.assistant.presence.removeListener(assistListener);
-    }
     old.assistant.dispose();
     _attachSession(updated, replaceAt: idx);
     _syncGlobalSettingOwnership();
@@ -358,12 +351,6 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     final removed = _sessions.removeAt(idx);
     final listener = _displayListeners.remove(id);
     if (listener != null) removed.assistant.display.removeListener(listener);
-    final assistListener = _assistListeners.remove(id);
-    if (assistListener != null) {
-      removed.assistant.removeListener(assistListener);
-      removed.assistant.projects.removeListener(assistListener);
-      removed.assistant.presence.removeListener(assistListener);
-    }
     _hadDisplay.remove(id);
     removed.assistant.dispose();
     if (_focusedDisplayHostId == id) _focusedDisplayHostId = null;
@@ -405,19 +392,62 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     );
   }
 
-  void _pushAssistState() => _assistBridge.pushState(_sessions);
+  void _applySystemChrome({required bool overlay}) {
+    if (overlay) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+      SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarDividerColor: Colors.transparent,
+        systemNavigationBarContrastEnforced: false,
+        systemStatusBarContrastEnforced: false,
+      ));
+    } else {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: SystemUiOverlay.values));
+      // True black bars around full-screen true black screens, so an OLED screen switches them off.
+      SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+        statusBarColor: Colors.black,
+        systemNavigationBarColor: Colors.black,
+        systemNavigationBarDividerColor: Colors.black,
+      ));
+    }
+  }
 
-  void _onAssistShow(Size screenSize) {
+  void _onAssistShow(Size screenSize, BorderRadius cornerRadii) {
     if (screenSize != Size.zero) {
       for (final s in _sessions) {
         s.assistant.setDisplaySize(screenSize);
       }
     }
+    _applySystemChrome(overlay: true);
+    if (mounted) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      setState(() {
+        _overlayActive = true;
+        _overlaySessionId++;
+        if (cornerRadii != BorderRadius.zero) _cornerRadii = cornerRadii;
+      });
+    } else {
+      _overlayActive = true;
+      if (cornerRadii != BorderRadius.zero) _cornerRadii = cornerRadii;
+    }
     _listenNow(unmute: true);
-    _assistBridge.pushState(_sessions, force: true);
+  }
+
+  void _onAssistCorners(BorderRadius cornerRadii) {
+    if (mounted && cornerRadii != _cornerRadii) {
+      setState(() => _cornerRadii = cornerRadii);
+    } else {
+      _cornerRadii = cornerRadii;
+    }
   }
 
   void _onAssistHide(bool suspend) {
+    if (mounted && _overlayActive) {
+      setState(() => _overlayActive = false);
+    } else {
+      _overlayActive = false;
+    }
     if (suspend) unawaited(_suspendAllSessions());
   }
 
@@ -432,7 +462,6 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
         if (anyListening ? !a.micMuted : a.micMuted) a.toggleMicMute();
       }
     }
-    _pushAssistState();
   }
 
   void _confirmOwnerFromOverlay() {
@@ -441,11 +470,21 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
     }
   }
 
-  void _onAppResumed({bool fromAssist = false}) {
+  void _resumeSessions({bool fromAssist = false}) {
     for (final s in _sessions) {
       s.assistant.resumed();
     }
     if (fromAssist) _listenNow(unmute: true);
+  }
+
+  void _onMainAppResumed({bool fromAssist = false}) {
+    _applySystemChrome(overlay: false);
+    if (mounted && _overlayActive) {
+      setState(() => _overlayActive = false);
+    } else {
+      _overlayActive = false;
+    }
+    _resumeSessions(fromAssist: fromAssist);
   }
 
   Future<void> _suspendAllSessions() async {
@@ -470,24 +509,17 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _onAppResumed();
+      _resumeSessions();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    languageSetting.removeListener(_pushAssistState);
     _assistBridge.clearHandler();
     for (final s in _sessions) {
       final listener = _displayListeners.remove(s.config.id);
       if (listener != null) s.assistant.display.removeListener(listener);
-      final assistListener = _assistListeners.remove(s.config.id);
-      if (assistListener != null) {
-        s.assistant.removeListener(assistListener);
-        s.assistant.projects.removeListener(assistListener);
-        s.assistant.presence.removeListener(assistListener);
-      }
       s.assistant.dispose();
     }
     _sessions.clear();
@@ -499,26 +531,45 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!_loaded) {
+      return const Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SizedBox.shrink(),
+      );
+    }
+    if (_overlayActive) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: AssistOverlayScreen(
+          key: ValueKey(_overlaySessionId),
+          sessions: _sessions,
+          cornerRadii: _cornerRadii,
+          onToggleMic: _toggleMicFromOverlay,
+          onConfirmOwner: _confirmOwnerFromOverlay,
+          onExpand: () => unawaited(_assistBridge.expand()),
+          onDismiss: () => unawaited(_assistBridge.dismiss()),
+        ),
+      );
+    }
     return Scaffold(
+      backgroundColor: Colors.black,
       body: SafeArea(
-        child: !_loaded
-            ? const SizedBox.shrink()
-            : _pairing != null
-                ? _PairingWait(pairing: _pairing!, onCancel: _endPairing)
-                : _sessions.isEmpty || _addingHost
-                    ? _PairScreen(
-                        onCode: _pair,
-                        onCancel: _sessions.isEmpty ? null : () => setState(() => _addingHost = false),
-                      )
-                    : _sessions.length == 1
-                        ? _buildSingleHost(_sessions.single)
-                        : RemoteMultiView(
-                            sessions: _sessions,
-                            focusedDisplayHostId: _focusedDisplayHostId,
-                            onFocusDisplay: (id) => setState(() => _focusedDisplayHostId = id),
-                            onOpenHosts: _openHostsManager,
-                            onSoloMic: _soloMic,
-                          ),
+        child: _pairing != null
+            ? _PairingWait(pairing: _pairing!, onCancel: _endPairing)
+            : _sessions.isEmpty || _addingHost
+                ? _PairScreen(
+                    onCode: _pair,
+                    onCancel: _sessions.isEmpty ? null : () => setState(() => _addingHost = false),
+                  )
+                : _sessions.length == 1
+                    ? _buildSingleHost(_sessions.single)
+                    : RemoteMultiView(
+                        sessions: _sessions,
+                        focusedDisplayHostId: _focusedDisplayHostId,
+                        onFocusDisplay: (id) => setState(() => _focusedDisplayHostId = id),
+                        onOpenHosts: _openHostsManager,
+                        onSoloMic: _soloMic,
+                      ),
       ),
     );
   }

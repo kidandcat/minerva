@@ -44,7 +44,7 @@
 //   21..23 uAccent2     second accent color, the "input" side of the palette
 //   24     uSpin        integrated rotation phase, wrapped at 2000*pi (faster while busy)
 //   25     uActivity    stream activity 0..1 (thinking intensity)
-//   26     uCompact     0 = full orb with its HUD, 1 = small orb
+//   26     uCompact     0 = full orb (opaque backdrop), -1 = full orb (transparent), 1 = small orb
 //   27..35 uRotX/Y/Z    rows of the shell's rotation matrix (view -> object)
 //   36..39 uHud         inverse 2x2 projection of the HUD plane
 //   40..71    uWorkM[8] per worker ring: inverse 2x2 projection of its plane
@@ -407,6 +407,6 @@ void main() {
   col *= 1.0 - smoothstep(0.92 * rMax, rMax, r);
   col += (hash12(frag * uPx) - 0.5) * (1.5 / 255.0) * step(1e-4, col.r + col.g + col.b);
   col = max(col, 0.0);
-  float alpha = uCompact > 0.5 ? min(1.0, 1.5 * max(col.r, max(col.g, col.b))) : 0.0;
+  float alpha = abs(uCompact) > 0.5 ? min(1.0, 1.5 * max(col.r, max(col.g, col.b))) : 0.0;
   fragColor = vec4(col, alpha);
 }

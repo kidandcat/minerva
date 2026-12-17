@@ -482,6 +482,20 @@ void main() {
     });
   });
 
+  group('transparent full orb', () {
+    test('skips solid backdrop fill when background is Colors.transparent', () {
+      final frame = PresenceFrame();
+      PaintingContextCallback paintTransparent() => (context, offset) => PresenceFallbackPainter(
+            frame: frame,
+            accent: kPresenceAccent,
+            compact: false,
+            background: const Color(0x00000000),
+          ).paint(context.canvas, const Size(240, 240));
+      expect(paintTransparent(), paintsExactlyCountTimes(#drawRect, 0));
+      frame.dispose();
+    });
+  });
+
   group('default loader', () {
     for (final compact in [false, true]) {
       testWidgets('compact=$compact pumps without throwing', (tester) async {
