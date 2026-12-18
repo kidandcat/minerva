@@ -53,7 +53,6 @@ class Workers extends ToolProvider with ChangeNotifier {
     List<ToolProvider> Function()? computerTools,
     this.beforeComputerTool,
     this.geminiApiKey,
-    this.elevenLabsApiKey,
     String Function()? assistantName,
     String Function()? defaultLanguage,
     String? phoneCallExecutable,
@@ -98,10 +97,6 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// [GeminiComputerSession] to bypass `agy acp` for Antigravity Gemini computer-use workers.
   /// When null or empty, computer-use workers fall back transparently to [newSession] (`agy`).
   final String? Function()? geminiApiKey;
-
-  /// Optional ElevenLabs API key (`elevenlabs.api_key` in the vault) used by `phone_call`
-  /// workers when running on ElevenLabs Conversational AI (default when configured).
-  final String? Function()? elevenLabsApiKey;
 
   /// Injectable HTTP POST transport for [GeminiComputerSession] in tests.
   @visibleForTesting
@@ -520,7 +515,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
   static const McpTool phoneCallTool = McpTool(
     'phone_call',
     'Place a real two-way voice phone call via the Bluetooth HFP bridge (runs as a background '
-        'worker on ElevenLabs or Gemini Live without blocking the main conversation). Give a clear '
+        'worker on Gemini Live without blocking the main conversation). Give a clear '
         'goal and short title. Returns its worker id; its summary and transcript arrive as a '
         '"[worker" message. Use stop_worker to hang up cleanly.',
     {
@@ -529,19 +524,14 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         'to': {'type': 'string', 'description': 'Phone number to dial (e.g. +34600112233).'},
         'goal': {'type': 'string', 'description': 'Clear instructions and goal for the voice agent on the call.'},
         'title': {'type': 'string', 'description': 'Short title in the user\'s language for the worker card.'},
-        'provider': {
-          'type': 'string',
-          'enum': PhoneCallWorker.validProviders,
-          'description': 'Optional voice provider: "elevenlabs" (default when configured) or "gemini".',
-        },
         'lang': {'type': 'string', 'description': 'Optional call language code (defaults to Minerva\'s language).'},
         'model': {
           'type': 'string',
-          'description': 'Optional provider model (ElevenLabs default: ${PhoneCallWorker.defaultElevenLabsModel}; Gemini default: ${PhoneCallWorker.defaultModel}).',
+          'description': 'Optional Gemini Live model (default: ${PhoneCallWorker.defaultModel}).',
         },
         'voice': {
           'type': 'string',
-          'description': 'Optional voice name or ID for the chosen provider.',
+          'description': 'Optional Gemini Live voice name (default: ${PhoneCallWorker.defaultVoice}).',
         },
         'max_seconds': {
           'type': 'integer',
@@ -902,16 +892,13 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         resolveLaunch: () {
           if (!phoneCallAvailable()) return null;
           if (startPhoneCallProcess == null && !File(phoneCallExecutable).existsSync()) return null;
-          final elevenKey = elevenLabsApiKey?.call()?.trim();
           final geminiKey = geminiApiKey?.call()?.trim();
-          final hasEleven = elevenKey != null && elevenKey.isNotEmpty;
-          final hasGemini = geminiKey != null && geminiKey.isNotEmpty;
-          if (!hasEleven && !hasGemini) return null;
-          final provider = hasEleven ? PhoneCallWorker.providerElevenLabs : PhoneCallWorker.providerGemini;
+          if (geminiKey == null || geminiKey.isEmpty) return null;
+          const provider = PhoneCallWorker.providerGemini;
           final fallbackLang = defaultLanguage().trim();
           final lang = fallbackLang.isNotEmpty ? fallbackLang : 'es';
-          final model = PhoneCallWorker.defaultModelFor(provider);
-          final voice = PhoneCallWorker.defaultVoiceFor(provider);
+          const model = PhoneCallWorker.defaultModel;
+          const voice = PhoneCallWorker.defaultVoice;
           final cliArgs = PhoneCallWorker.buildListenArguments(
             provider: provider,
             promptFile: incomingCallPromptPath,
@@ -921,8 +908,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
           );
           final env = <String, String>{
             ...Platform.environment,
-            if (hasEleven) 'ELEVENLABS_API_KEY': elevenKey,
-            if (hasGemini) 'GEMINI_API_KEY': geminiKey,
+            'GEMINI_API_KEY': geminiKey,
             'PYTHONUNBUFFERED': '1',
           };
           return (executable: phoneCallExecutable, arguments: cliArgs, environment: env, lang: lang);
@@ -1009,7 +995,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     if (id == null) {
       final caller = from.isEmpty ? (en ? 'unknown' : 'desconocido') : from;
       title = en ? 'Incoming call ($caller)' : 'Llamada entrante ($caller)';
-      final provider = '${payload['provider'] ?? PhoneCallWorker.providerElevenLabs}'.trim();
+      final provider = '${payload['provider'] ?? PhoneCallWorker.providerGemini}'.trim();
       final model = '${payload['model'] ?? PhoneCallWorker.defaultModelFor(provider)}'.trim();
       store.db.execute(
         'INSERT INTO workers (title, task, status, session_id, started, model, kind) '
@@ -1083,24 +1069,15 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         'Use stop_worker $incomingId to hang up first',
       );
     }
-    final elevenKey = elevenLabsApiKey?.call()?.trim();
     final geminiKey = geminiApiKey?.call()?.trim();
     final rawProvider = (args['provider'] as String? ?? '').trim();
-    final provider = PhoneCallWorker.resolveProvider(
-      requested: rawProvider,
-      hasElevenLabsKey: elevenKey != null && elevenKey.isNotEmpty,
-    );
+    final provider = PhoneCallWorker.resolveProvider(requested: rawProvider);
     if (provider == null) {
       return ToolResult.error(
-        'error: invalid provider "$rawProvider" (expected "elevenlabs" or "gemini")',
+        'error: invalid provider "$rawProvider" (expected "gemini")',
       );
     }
-    if (provider == PhoneCallWorker.providerElevenLabs && (elevenKey == null || elevenKey.isEmpty)) {
-      return const ToolResult.error(
-        'error: elevenlabs.api_key is missing in the vault; save it or pass provider="gemini"',
-      );
-    }
-    if (provider == PhoneCallWorker.providerGemini && (geminiKey == null || geminiKey.isEmpty)) {
+    if (geminiKey == null || geminiKey.isEmpty) {
       return const ToolResult.error(
         'error: gemini.api_key is missing in the vault; save it before making a phone call',
       );
@@ -1138,8 +1115,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     );
     final env = <String, String>{
       ...Platform.environment,
-      if (provider == PhoneCallWorker.providerElevenLabs) 'ELEVENLABS_API_KEY': elevenKey!,
-      if (provider == PhoneCallWorker.providerGemini) 'GEMINI_API_KEY': geminiKey!,
+      'GEMINI_API_KEY': geminiKey,
       'PYTHONUNBUFFERED': '1',
     };
 

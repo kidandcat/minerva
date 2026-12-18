@@ -12,14 +12,9 @@ typedef PhoneCallProcessStarter = Future<Process> Function(
 /// Configuration and pure helpers for Minerva's native `phone_call` background worker
 /// and incoming-call auto-answer listener.
 abstract final class PhoneCallWorker {
-  /// Supported real-time voice providers for `minerva-call`.
-  static const providerElevenLabs = 'elevenlabs';
+  /// Supported real-time voice provider for `minerva-call`.
   static const providerGemini = 'gemini';
-  static const validProviders = <String>[providerElevenLabs, providerGemini];
-
-  /// Vault entry storing the ElevenLabs API key (`elevenlabs.api_key`).
-  static const elevenLabsVaultName = 'elevenlabs';
-  static const elevenLabsVaultField = 'api_key';
+  static const validProviders = <String>[providerGemini];
 
   /// Store kv key persisting whether incoming-call auto-answer is enabled (default true when hardware exists).
   static const incomingEnabledKey = 'incoming_calls_enabled';
@@ -29,12 +24,6 @@ abstract final class PhoneCallWorker {
 
   /// Default Gemini Live prebuilt voice for phone calls.
   static const defaultVoice = 'Achernar';
-
-  /// Default ElevenLabs Conversational AI LLM model for phone calls.
-  static const defaultElevenLabsModel = 'gemini-2.5-flash';
-
-  /// Default ElevenLabs Conversational AI voice ID (`Estela - Conversacional peninsular`, es-ES).
-  static const defaultElevenLabsVoice = 'iuYybvSfclFoJ9ab2Im6';
 
   /// Default maximum call duration in seconds.
   static const defaultMaxSeconds = 300;
@@ -70,31 +59,23 @@ abstract final class PhoneCallWorker {
     return '$clean/minerva/incoming_call_prompt.md';
   }
 
-  /// Resolves the requested voice provider, defaulting to `elevenlabs` when `elevenlabs.api_key`
-  /// is configured in the vault and falling back to `gemini` otherwise. Returns null when invalid.
-  static String? resolveProvider({
-    String? requested,
-    required bool hasElevenLabsKey,
-  }) {
+  /// Resolves the requested voice provider, defaulting to `gemini` (the only supported provider).
+  /// Returns null when an unsupported provider is requested.
+  static String? resolveProvider({String? requested}) {
     final trimmed = (requested ?? '').trim().toLowerCase();
-    if (trimmed.isEmpty) {
-      return hasElevenLabsKey ? providerElevenLabs : providerGemini;
-    }
+    if (trimmed.isEmpty) return providerGemini;
     if (validProviders.contains(trimmed)) return trimmed;
     return null;
   }
 
   /// Default model for [provider].
-  static String defaultModelFor(String provider) =>
-      provider == providerElevenLabs ? defaultElevenLabsModel : defaultModel;
+  static String defaultModelFor([String provider = providerGemini]) => defaultModel;
 
   /// Default voice for [provider].
-  static String defaultVoiceFor(String provider) =>
-      provider == providerElevenLabs ? defaultElevenLabsVoice : defaultVoice;
+  static String defaultVoiceFor([String provider = providerGemini]) => defaultVoice;
 
-  /// Human-readable worker card model label for [provider] and [model].
-  static String modelLabel(String provider, String model) =>
-      provider == providerElevenLabs ? 'ElevenLabs · $model' : 'Gemini Live · $model';
+  /// Human-readable worker card model label for Gemini Live [model].
+  static String modelLabel(String provider, String model) => 'Gemini Live · $model';
 
   /// Default path to the `minerva-call` CLI wrapper on macOS.
   static String defaultExecutable({Map<String, String>? environment}) {
@@ -205,7 +186,7 @@ abstract final class PhoneCallWorker {
 
   /// Builds the CLI arguments for the background incoming-call auto-answer listener (`--listen`).
   static List<String> buildListenArguments({
-    required String provider,
+    String provider = providerGemini,
     required String promptFile,
     required String lang,
     required String model,
@@ -264,11 +245,7 @@ abstract final class PhoneCallProgress {
         l.contains('call_active') ||
         l.contains('Audio bidireccional activo') ||
         l.contains('Conectando a Gemini Live') ||
-        l.contains('Conectando a ElevenLabs') ||
-        l.contains('[live] Turno ') ||
-        l.contains('[elevenlabs] Sesión iniciada') ||
-        l.contains('[elevenlabs] Turno ') ||
-        l.contains('[elevenlabs] Interlocutor:')) {
+        l.contains('[live] Turno ')) {
       return inCall(lang);
     }
     if (l.contains('Descolgando llamada entrante')) {
@@ -747,7 +724,7 @@ class IncomingCallListener {
       case 'incoming_call':
         _inCall = true;
         final from = '${decoded['from'] ?? ''}'.trim();
-        final provider = '${decoded['provider'] ?? PhoneCallWorker.providerElevenLabs}'.trim();
+        final provider = '${decoded['provider'] ?? PhoneCallWorker.providerGemini}'.trim();
         final model = '${decoded['model'] ?? PhoneCallWorker.defaultModelFor(provider)}'.trim();
         onIncomingCall(
           from: from.isEmpty ? (_lang.startsWith('en') ? 'unknown' : 'desconocido') : from,

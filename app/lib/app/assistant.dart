@@ -824,7 +824,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (ComputerTools.needsScreen(name, args)) await _useMac(true);
         },
         geminiApiKey: () => vault.value(GeminiComputerSession.vaultName, GeminiComputerSession.vaultField),
-        elevenLabsApiKey: () => vault.value(PhoneCallWorker.elevenLabsVaultName, PhoneCallWorker.elevenLabsVaultField),
         assistantName: () => assistantName,
         defaultLanguage: () => speechLanguage,
         phoneCallAvailable: () => phoneCallAvailable,

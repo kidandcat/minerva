@@ -2,35 +2,24 @@
 """minerva-call — Real-time bidirectional phone call bridge for Minerva.
 
 Connects the LilyGO T-Display ESP32 Bluetooth HFP Hands-Free USB-UART bridge
-(`build/minerva-hfp daemon`) to either:
-  - Gemini Live API (`google-genai` WebSocket bidiGenerateContent)
-  - ElevenLabs Conversational AI / ElevenAgents (`wss://api.elevenlabs.io/v1/convai/conversation`)
+(`build/minerva-hfp daemon`) to the Gemini Live API (`google-genai` WebSocket
+bidiGenerateContent) so Minerva can place and handle real two-way voice phone
+calls with DTMF keypad tones, barge-in interruption handling, transcripts, and
+automatic hangup.
 
-so Minerva can place and handle real two-way voice phone calls with DTMF
-keypad tones, barge-in interruption handling, transcripts, and automatic hangup.
-
-Audio paths:
-  Gemini Live:
-    RX: Phone -> BT eSCO (16 kHz s16le mono) -> ESP32 -> minerva-hfp daemon (--rx FIFO)
-        -> 40 ms chunks -> Gemini Live API (audio/pcm;rate=16000)
-    TX: Gemini Live API (24 kHz s16le mono PCM)
-        -> 2:3 polyphase anti-aliased FIR resampler (24 kHz -> 16 kHz)
-        -> 7.5 ms monotonic frame pacer (240 B/frame) -> minerva-hfp daemon (--tx FIFO)
-        -> ESP32 -> BT eSCO -> Phone
-
-  ElevenLabs Conversational AI (ElevenAgents):
-    RX: Phone -> BT eSCO (16 kHz s16le mono) -> ESP32 -> minerva-hfp daemon (--rx FIFO)
-        -> 100 ms base64 chunks -> ElevenLabs WS (pcm_16000)
-    TX: ElevenLabs WS (pcm_16000 native, no resampling needed)
-        -> 7.5 ms monotonic frame pacer (240 B/frame) -> minerva-hfp daemon (--tx FIFO)
-        -> ESP32 -> BT eSCO -> Phone
+Audio path (Gemini Live):
+  RX: Phone -> BT eSCO (16 kHz s16le mono) -> ESP32 -> minerva-hfp daemon (--rx FIFO)
+      -> 40 ms chunks -> Gemini Live API (audio/pcm;rate=16000)
+  TX: Gemini Live API (24 kHz s16le mono PCM)
+      -> 2:3 polyphase anti-aliased FIR resampler (24 kHz -> 16 kHz)
+      -> 7.5 ms monotonic frame pacer (240 B/frame) -> minerva-hfp daemon (--tx FIFO)
+      -> ESP32 -> BT eSCO -> Phone
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import dataclasses
 import datetime as dt
 import errno
@@ -57,49 +46,18 @@ except ImportError:  # pragma: no cover - pure-Python fallback exists
 try:
     from google import genai
     from google.genai import types
-except ImportError:  # pragma: no cover - optional when using --provider elevenlabs
+except ImportError:  # pragma: no cover - optional for pure-unit tests without google-genai
     genai = None  # type: ignore[assignment]
     types = None  # type: ignore[assignment]
 
-try:
-    import httpx
-except ImportError:  # pragma: no cover - optional when using --provider gemini
-    httpx = None  # type: ignore[assignment]
-
-try:
-    import websockets
-except ImportError:  # pragma: no cover - optional when using --provider gemini
-    websockets = None  # type: ignore[assignment]
-
 # ---- Protocol & audio constants ---------------------------------------------
 
-PROVIDER_AUTO = "auto"
 PROVIDER_GEMINI = "gemini"
-PROVIDER_ELEVENLABS = "elevenlabs"
-VALID_PROVIDERS = (PROVIDER_GEMINI, PROVIDER_ELEVENLABS)
-CLI_PROVIDERS = (PROVIDER_AUTO, PROVIDER_GEMINI, PROVIDER_ELEVENLABS)
-DEFAULT_PROVIDER = os.environ.get("MINERVA_CALL_PROVIDER", PROVIDER_GEMINI)
+VALID_PROVIDERS = (PROVIDER_GEMINI,)
+DEFAULT_PROVIDER = PROVIDER_GEMINI
 
-DEFAULT_MODEL = "gemini-3.8-live"
+DEFAULT_MODEL = "gemini-live-1"
 DEFAULT_VOICE = "Achernar"
-
-ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
-ELEVENLABS_WS_BASE = "wss://api.elevenlabs.io/v1/convai/conversation"
-DEFAULT_ELEVENLABS_MODEL = "gemini-2.5-flash"
-DEFAULT_ELEVENLABS_TTS_MODEL = "eleven_flash_v2_5"
-# Public ElevenLabs Voice Library voice: "Estela - Conversacional peninsular" (es-ES, female)
-DEFAULT_ELEVENLABS_VOICE = "iuYybvSfclFoJ9ab2Im6"
-DEFAULT_ELEVENLABS_AGENT_NAME = "Minerva Phone"
-
-# Friendly aliases for public Peninsular Spanish female voices in ElevenLabs Voice Library
-ELEVENLABS_VOICE_ALIASES: dict[str, str] = {
-    "estela": "iuYybvSfclFoJ9ab2Im6",
-    "matilda": "dX2UjlDzOz7RY8kmMXZo",
-    "matilda paz": "dX2UjlDzOz7RY8kmMXZo",
-    "elena": "tXgbXPnsMpKXkuTgvE3h",
-    "ines": "oHMibLgDqXK3fjgFVtJ6",
-    "inés": "oHMibLgDqXK3fjgFVtJ6",
-}
 
 DEFAULT_LANG = "es"
 _BASE_DIR = Path(__file__).resolve().parent.parent
@@ -125,8 +83,6 @@ DEFAULT_INCOMING_PROMPT_FILE = os.environ.get(
     ),
 )
 DEFAULT_API_KEY_FILE = os.path.expanduser("~/.config/minerva-call/gemini_api_key")
-DEFAULT_ELEVENLABS_API_KEY_FILE = os.path.expanduser("~/.config/minerva-call/elevenlabs_api_key")
-DEFAULT_ELEVENLABS_AGENT_ID_FILE = os.path.expanduser("~/.config/minerva-call/elevenlabs_agent_id")
 
 # HFP PCM stream format on minerva-hfp daemon --rx / --tx FIFOs
 HFP_RATE_HZ = 16000
@@ -141,8 +97,6 @@ TX_PREFILL_FRAMES = 14  # 105 ms jitter cushion (ESP32 primes at 97.5 ms / 13 sl
 
 # 40 ms chunks to Gemini Live = 640 samples = 1280 bytes (25 WS msgs/sec)
 RX_CHUNK_BYTES = 1280
-# 100 ms chunks to ElevenLabs ConvAI = 1600 samples = 3200 bytes (10 WS msgs/sec)
-ELEVENLABS_RX_CHUNK_BYTES = 3200
 
 # HFP command packet IDs from core/protocol.kn (for ACK matching)
 PKT_CMD_DIAL = 0x02
@@ -158,31 +112,23 @@ VALID_DTMF_CHARS = set("0123456789*#ABCD")
 
 
 def normalize_provider(raw: str) -> str:
-    """Validate and normalize provider name ('gemini' or 'elevenlabs')."""
+    """Validate and normalize provider name (only 'gemini' is supported)."""
     p = (raw or "").strip().lower()
+    if not p:
+        return PROVIDER_GEMINI
     if p not in VALID_PROVIDERS:
-        raise ValueError(f"Proveedor no soportado: {raw!r}. Usa 'elevenlabs' o 'gemini'.")
+        raise ValueError(f"Proveedor no soportado: {raw!r}. Solo se soporta 'gemini'.")
     return p
 
 
-def default_model_for_provider(provider: str) -> str:
-    if provider == PROVIDER_ELEVENLABS:
-        return os.environ.get("ELEVENLABS_LLM_MODEL", "").strip() or DEFAULT_ELEVENLABS_MODEL
+def default_model_for_provider(provider: str = PROVIDER_GEMINI) -> str:
+    normalize_provider(provider)
     return os.environ.get("MINERVA_CALL_MODEL", "").strip() or DEFAULT_MODEL
 
 
-def default_voice_for_provider(provider: str) -> str:
-    if provider == PROVIDER_ELEVENLABS:
-        return os.environ.get("ELEVENLABS_VOICE_ID", "").strip() or DEFAULT_ELEVENLABS_VOICE
+def default_voice_for_provider(provider: str = PROVIDER_GEMINI) -> str:
+    normalize_provider(provider)
     return os.environ.get("MINERVA_CALL_VOICE", "").strip() or DEFAULT_VOICE
-
-
-def resolve_elevenlabs_voice_id(voice: str) -> str:
-    """Resolve an ElevenLabs voice ID or friendly Spanish voice alias."""
-    raw = (voice or "").strip()
-    if not raw:
-        return DEFAULT_ELEVENLABS_VOICE
-    return ELEVENLABS_VOICE_ALIASES.get(raw.lower(), raw)
 
 
 def detect_serial_port(explicit_port: str = "") -> str:
@@ -240,52 +186,14 @@ def resolve_api_key(explicit_key: Optional[str] = None) -> str:
             return val
     raise RuntimeError(
         "No se encontró GEMINI_API_KEY. Pásala en el entorno "
-        "(por ejemplo: GEMINI_API_KEY=... minerva-call --provider gemini --to ... --goal ...)."
+        "(por ejemplo: GEMINI_API_KEY=... minerva-call --to ... --goal ...)."
     )
 
 
-def resolve_elevenlabs_api_key(explicit_key: Optional[str] = None) -> str:
-    """Resolve ElevenLabs API key from explicit arg, environment, or 0600 config file."""
-    if explicit_key and explicit_key.strip():
-        return explicit_key.strip()
-    val = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if val:
-        return val
-    key_path = Path(DEFAULT_ELEVENLABS_API_KEY_FILE)
-    if key_path.is_file():
-        val = key_path.read_text(encoding="utf-8").strip()
-        if val:
-            return val
-    raise RuntimeError(
-        "No se encontró ELEVENLABS_API_KEY. Pásala en el entorno "
-        "(por ejemplo: ELEVENLABS_API_KEY=... minerva-call --provider elevenlabs --to ... --goal ...)."
-    )
-
-
-def resolve_provider_api_key(provider: str, explicit_key: Optional[str] = None) -> str:
-    """Resolve the API key required by the chosen voice provider."""
-    if provider == PROVIDER_ELEVENLABS:
-        return resolve_elevenlabs_api_key(explicit_key)
+def resolve_provider_api_key(provider: str = PROVIDER_GEMINI, explicit_key: Optional[str] = None) -> str:
+    """Resolve the Gemini API key required by the voice provider."""
+    normalize_provider(provider)
     return resolve_api_key(explicit_key)
-
-
-def has_elevenlabs_api_key(explicit_key: Optional[str] = None) -> bool:
-    """Return True if an ElevenLabs API key is configured via arg, env, or key file."""
-    try:
-        return bool(resolve_elevenlabs_api_key(explicit_key))
-    except RuntimeError:
-        return False
-
-
-def resolve_effective_provider(
-    requested: str = PROVIDER_AUTO,
-    explicit_key: Optional[str] = None,
-) -> str:
-    """Resolve `auto` to ElevenLabs when its API key is available, else Gemini."""
-    raw = (requested or "").strip().lower()
-    if not raw or raw == PROVIDER_AUTO:
-        return PROVIDER_ELEVENLABS if has_elevenlabs_api_key(explicit_key) else PROVIDER_GEMINI
-    return normalize_provider(raw)
 
 
 # ---- 24 kHz -> 16 kHz polyphase anti-aliased FIR resampler ------------------
@@ -545,7 +453,7 @@ class TranscriptLog:
         )
 
     def append_utterance(self, role: str, text: str) -> None:
-        """Record a complete utterance (used by ElevenLabs user_transcript / agent_response)."""
+        """Record a complete spoken utterance for `role`."""
         cleaned = text.strip()
         if not cleaned:
             return
@@ -588,7 +496,7 @@ class TranscriptLog:
         )
 
     def fallback_summary(self, outcome: str) -> str:
-        """Produce a short summary if the model did not call hangup/end_call(summary=...)."""
+        """Produce a short summary if the model did not call hangup(summary=...)."""
         spoken = [t for t in self.turns if t.role in ("remote", "minerva") and t.text.strip()]
         if not spoken:
             return f"Llamada finalizada ({outcome}) sin diálogo transcrito."
@@ -791,7 +699,7 @@ def load_incoming_prompt(
     lang: str = DEFAULT_LANG,
     caller_number: str = "",
     caller_name: str = "",
-    hangup_tool: str = "end_call",
+    hangup_tool: str = "hangup",
     explicit_first_message: str = "",
 ) -> tuple[str, str]:
     """Read incoming-call system prompt fresh from disk and build runtime instruction + greeting.
@@ -858,9 +766,9 @@ def load_incoming_prompt(
 
 
 def build_live_tools() -> list[Any]:
-    """Declare non-blocking phone control tools for Gemini Live 3.8 / 4 / Live 1."""
+    """Declare non-blocking phone control tools for Gemini Live."""
     if types is None:
-        raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar --provider gemini.")
+        raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar Gemini Live.")
     send_dtmf_decl = types.FunctionDeclaration(
         name="send_dtmf",
         description=(
@@ -901,321 +809,6 @@ def build_live_tools() -> list[Any]:
         },
     )
     return [types.Tool(function_declarations=[send_dtmf_decl, hangup_decl])]
-
-
-# ---- ElevenLabs Conversational AI (ElevenAgents) helpers --------------------
-
-
-def build_elevenlabs_agent_payload(
-    *,
-    name: str = DEFAULT_ELEVENLABS_AGENT_NAME,
-    voice_id: str = DEFAULT_ELEVENLABS_VOICE,
-    llm: str = DEFAULT_ELEVENLABS_MODEL,
-    tts_model: str = DEFAULT_ELEVENLABS_TTS_MODEL,
-    lang: str = DEFAULT_LANG,
-) -> dict[str, Any]:
-    """Build REST payload for POST /v1/convai/agents/create with PCM 16 kHz and overrides."""
-    lang_code = (lang or DEFAULT_LANG).lower().split("-")[0] or "es"
-    return {
-        "name": name,
-        "conversation_config": {
-            "asr": {
-                "quality": "high",
-                "user_input_audio_format": "pcm_16000",
-            },
-            "tts": {
-                "model_id": tts_model,
-                "voice_id": resolve_elevenlabs_voice_id(voice_id),
-                "agent_output_audio_format": "pcm_16000",
-                "optimize_streaming_latency": 3,
-            },
-            "turn": {
-                "turn_timeout": 10.0,
-            },
-            "conversation": {
-                "max_duration_seconds": 3600,
-            },
-            "agent": {
-                "first_message": "",
-                "language": lang_code,
-                "prompt": {
-                    "prompt": (
-                        "Eres Minerva, asistente de voz en español de España realizando una llamada "
-                        "telefónica real."
-                    ),
-                    "llm": llm or DEFAULT_ELEVENLABS_MODEL,
-                    "tools": [
-                        {
-                            "type": "client",
-                            "name": "send_dtmf",
-                            "description": (
-                                "Press telephone keypad DTMF tones (0-9, *, #, A-D) on the active call "
-                                "to navigate automated IVR menus or enter extensions."
-                            ),
-                            "expects_response": True,
-                            "parameters": {
-                                "type": "object",
-                                "properties": {
-                                    "digits": {
-                                        "type": "string",
-                                        "description": "DTMF digits to send in order, e.g. '1' or '204#'.",
-                                    }
-                                },
-                                "required": ["digits"],
-                            },
-                        },
-                        {
-                            "type": "client",
-                            "name": "end_call",
-                            "description": (
-                                "End the phone call once the goal is completed, cannot be completed, "
-                                "or the other party says goodbye. Say a brief polite goodbye before or "
-                                "as you call this tool."
-                            ),
-                            "expects_response": True,
-                            "parameters": {
-                                "type": "object",
-                                "properties": {
-                                    "summary": {
-                                        "type": "string",
-                                        "description": (
-                                            "Concise summary of the call outcome in the call language, "
-                                            "including concrete details such as dates, times, names, "
-                                            "confirmation numbers, prices, or next steps."
-                                        ),
-                                    }
-                                },
-                                "required": ["summary"],
-                            },
-                        },
-                    ],
-                },
-            },
-        },
-        "platform_settings": {
-            "overrides": {
-                "conversation_config_override": {
-                    "agent": {
-                        "prompt": {
-                            "prompt": True,
-                            "llm": True,
-                        },
-                        "first_message": True,
-                        "language": True,
-                    },
-                    "tts": {
-                        "voice_id": True,
-                    },
-                }
-            }
-        },
-    }
-
-
-def build_elevenlabs_init_message(
-    *,
-    prompt: str,
-    lang: str,
-    voice_id: str,
-    llm: Optional[str] = None,
-    first_message: str = "",
-) -> dict[str, Any]:
-    """Build WebSocket `conversation_initiation_client_data` with per-call overrides."""
-    lang_code = (lang or DEFAULT_LANG).lower().split("-")[0] or "es"
-    prompt_override: dict[str, Any] = {"prompt": prompt}
-    if llm and llm.strip():
-        prompt_override["llm"] = llm.strip()
-    return {
-        "type": "conversation_initiation_client_data",
-        "conversation_config_override": {
-            "agent": {
-                "prompt": prompt_override,
-                "first_message": first_message,
-                "language": lang_code,
-            },
-            "tts": {
-                "voice_id": resolve_elevenlabs_voice_id(voice_id),
-            },
-        },
-    }
-
-
-def _agent_needs_patch(agent_doc: dict[str, Any]) -> bool:
-    """Return True if an existing ElevenLabs agent lacks PCM 16 kHz or required overrides."""
-    conv = agent_doc.get("conversation_config") or {}
-    asr = conv.get("asr") or {}
-    tts = conv.get("tts") or {}
-    if asr.get("user_input_audio_format") != "pcm_16000":
-        return True
-    if tts.get("agent_output_audio_format") != "pcm_16000":
-        return True
-    overrides = ((agent_doc.get("platform_settings") or {}).get("overrides") or {}).get(
-        "conversation_config_override"
-    ) or {}
-    agent_ov = overrides.get("agent") or {}
-    prompt_ov = agent_ov.get("prompt") or {}
-    tts_ov = overrides.get("tts") or {}
-    if not (
-        prompt_ov.get("prompt")
-        and prompt_ov.get("llm")
-        and agent_ov.get("first_message")
-        and agent_ov.get("language")
-        and tts_ov.get("voice_id")
-    ):
-        return True
-    return False
-
-
-def _save_cached_agent_id(cache_path: str, agent_id: str) -> None:
-    try:
-        path = Path(os.path.expanduser(cache_path))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(agent_id.strip() + "\n", encoding="utf-8")
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    except OSError:
-        pass
-
-
-async def _ensure_agent_settings(
-    client: Any,
-    agent_id: str,
-    agent_doc: dict[str, Any],
-    *,
-    voice_id: str,
-    llm: str,
-) -> None:
-    if not _agent_needs_patch(agent_doc):
-        return
-    patch_body = {
-        "conversation_config": {
-            "asr": {"user_input_audio_format": "pcm_16000"},
-            "tts": {
-                "model_id": DEFAULT_ELEVENLABS_TTS_MODEL,
-                "voice_id": resolve_elevenlabs_voice_id(voice_id),
-                "agent_output_audio_format": "pcm_16000",
-                "optimize_streaming_latency": 3,
-            },
-            "agent": {
-                "prompt": {"llm": llm or DEFAULT_ELEVENLABS_MODEL},
-            },
-        },
-        "platform_settings": {
-            "overrides": {
-                "conversation_config_override": {
-                    "agent": {
-                        "prompt": {"prompt": True, "llm": True},
-                        "first_message": True,
-                        "language": True,
-                    },
-                    "tts": {"voice_id": True},
-                }
-            }
-        },
-    }
-    resp = await client.patch(f"{ELEVENLABS_API_BASE}/convai/agents/{agent_id}", json=patch_body)
-    resp.raise_for_status()
-
-
-async def ensure_elevenlabs_agent(
-    api_key: str,
-    *,
-    agent_id: str = "",
-    agent_name: str = DEFAULT_ELEVENLABS_AGENT_NAME,
-    voice_id: str = DEFAULT_ELEVENLABS_VOICE,
-    llm: str = DEFAULT_ELEVENLABS_MODEL,
-    lang: str = DEFAULT_LANG,
-    cache_path: str = DEFAULT_ELEVENLABS_AGENT_ID_FILE,
-    http_client: Any = None,
-) -> str:
-    """Resolve an existing ElevenLabs agent or create `Minerva Phone` on first use."""
-    explicit = (agent_id or "").strip() or os.environ.get("ELEVENLABS_AGENT_ID", "").strip()
-    if explicit:
-        return explicit
-
-    if http_client is None and httpx is None:
-        raise RuntimeError("El paquete httpx no está instalado; instálalo para usar --provider elevenlabs.")
-
-    headers = {"xi-api-key": api_key}
-    owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=20.0, headers=headers)
-    try:
-        # 1) Check local cache file first to avoid listing agents on every call
-        cached_id = ""
-        if cache_path:
-            cpath = Path(os.path.expanduser(cache_path))
-            if cpath.is_file():
-                cached_id = cpath.read_text(encoding="utf-8").strip()
-        if cached_id:
-            r = await client.get(f"{ELEVENLABS_API_BASE}/convai/agents/{cached_id}")
-            if r.status_code == 200:
-                await _ensure_agent_settings(
-                    client, cached_id, r.json(), voice_id=voice_id, llm=llm
-                )
-                return cached_id
-
-        # 2) Search existing account agents by name
-        r_list = await client.get(f"{ELEVENLABS_API_BASE}/convai/agents")
-        r_list.raise_for_status()
-        agents = (r_list.json() or {}).get("agents") or []
-        for item in agents:
-            if item.get("name") == agent_name and item.get("agent_id"):
-                found_id = str(item["agent_id"])
-                r_get = await client.get(f"{ELEVENLABS_API_BASE}/convai/agents/{found_id}")
-                if r_get.status_code == 200:
-                    await _ensure_agent_settings(
-                        client, found_id, r_get.json(), voice_id=voice_id, llm=llm
-                    )
-                if cache_path:
-                    _save_cached_agent_id(cache_path, found_id)
-                return found_id
-
-        # 3) Create the agent once with PCM 16 kHz, overrides, and client tools
-        payload = build_elevenlabs_agent_payload(
-            name=agent_name,
-            voice_id=voice_id,
-            llm=llm,
-            lang=lang,
-        )
-        r_create = await client.post(f"{ELEVENLABS_API_BASE}/convai/agents/create", json=payload)
-        r_create.raise_for_status()
-        new_id = str((r_create.json() or {}).get("agent_id") or "").strip()
-        if not new_id:
-            raise RuntimeError("ElevenLabs no devolvió agent_id al crear el agente.")
-        if cache_path:
-            _save_cached_agent_id(cache_path, new_id)
-        return new_id
-    finally:
-        if owns_client:
-            await client.aclose()
-
-
-async def get_elevenlabs_signed_url(
-    api_key: str,
-    agent_id: str,
-    *,
-    http_client: Any = None,
-) -> str:
-    """Obtain an authenticated signed WebSocket URL for the ElevenLabs agent."""
-    if http_client is None and httpx is None:
-        raise RuntimeError("El paquete httpx no está instalado; instálalo para usar --provider elevenlabs.")
-    owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=20.0, headers={"xi-api-key": api_key})
-    try:
-        r = await client.get(
-            f"{ELEVENLABS_API_BASE}/convai/conversation/get-signed-url",
-            params={"agent_id": agent_id},
-        )
-        r.raise_for_status()
-        signed = str((r.json() or {}).get("signed_url") or "").strip()
-        if not signed:
-            raise RuntimeError("ElevenLabs no devolvió signed_url para el agente.")
-        return signed
-    finally:
-        if owns_client:
-            await client.aclose()
 
 
 # ---- HFP Daemon Subprocess + FIFO Bridge ------------------------------------
@@ -1641,7 +1234,7 @@ class WavTap:
             self._wf = None
 
 
-# ---- Call Runner (Gemini Live / ElevenLabs ConvAI <-> HFP Bridge) -----------
+# ---- Call Runner (Gemini Live <-> HFP Bridge) -------------------------------
 
 
 @dataclasses.dataclass
@@ -1654,8 +1247,6 @@ class CallConfig:
     provider: str = PROVIDER_GEMINI
     model: str = ""
     voice: str = ""
-    agent_id: str = ""
-    agent_name: str = DEFAULT_ELEVENLABS_AGENT_NAME
     caller_name: str = DEFAULT_CALLER_NAME
     port: str = DEFAULT_PORT
     hfp_bin: str = DEFAULT_HFP_BIN
@@ -1676,12 +1267,10 @@ class CallConfig:
             self.model = default_model_for_provider(self.provider)
         if not self.voice:
             self.voice = default_voice_for_provider(self.provider)
-        if self.provider == PROVIDER_ELEVENLABS:
-            self.voice = resolve_elevenlabs_voice_id(self.voice)
 
 
 class MinervaCallRunner:
-    """Orchestrates a single outbound or incoming phone call bridged to Gemini Live or ElevenLabs."""
+    """Orchestrates a single outbound or incoming phone call bridged to Gemini Live."""
 
     def __init__(
         self,
@@ -1719,8 +1308,6 @@ class MinervaCallRunner:
         self._tx_pushed_bytes: int = 0
         self._tx_pushed_at_hangup: int = 0
         self._tx_last_push_t: float = 0.0
-        self._el_pcm_carry: bytes = b""
-        self._el_output_format: str = "pcm_16000"
         self._rx_wav: Optional[WavTap] = None
         self._tx_wav: Optional[WavTap] = None
 
@@ -1739,7 +1326,7 @@ class MinervaCallRunner:
 
     def _build_live_config(self) -> Any:
         if types is None:
-            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar --provider gemini.")
+            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar Gemini Live.")
         system_text = (
             self.cfg.system_prompt
             if self.cfg.system_prompt
@@ -1767,29 +1354,9 @@ class MinervaCallRunner:
             tools=build_live_tools(),
         )
 
-    def _build_elevenlabs_init_payload(self) -> dict[str, Any]:
-        system_text = (
-            self.cfg.system_prompt
-            if self.cfg.system_prompt
-            else build_system_instruction(
-                goal=self.cfg.goal,
-                lang=self.cfg.lang,
-                caller_name=self.cfg.caller_name,
-                to_number=self.cfg.to_number,
-                hangup_tool="end_call",
-            )
-        )
-        return build_elevenlabs_init_message(
-            prompt=system_text,
-            lang=self.cfg.lang,
-            voice_id=self.cfg.voice,
-            llm=self.cfg.model,
-            first_message=self.cfg.first_message,
-        )
-
     async def run_preflight_check(self) -> dict[str, Any]:
-        """Verify HFP bridge hardware + voice provider connectivity WITHOUT dialing."""
-        api_key = resolve_provider_api_key(self.cfg.provider, self.cfg.api_key)
+        """Verify HFP bridge hardware + Gemini Live connectivity WITHOUT dialing."""
+        api_key = resolve_api_key(self.cfg.api_key)
         paused_listener_pid = await _pause_external_listener(self.cfg.control_dir, log_fn=self._log)
         try:
             await self.hfp.start()
@@ -1813,41 +1380,8 @@ class MinervaCallRunner:
             "hfp_ping_ms": round(ping_ms, 2),
         }
 
-        if self.cfg.provider == PROVIDER_ELEVENLABS:
-            if websockets is None:
-                raise RuntimeError(
-                    "El paquete websockets no está instalado; instálalo para usar --provider elevenlabs."
-                )
-            t0 = time.monotonic()
-            agent_id = await ensure_elevenlabs_agent(
-                api_key,
-                agent_id=self.cfg.agent_id,
-                agent_name=self.cfg.agent_name,
-                voice_id=self.cfg.voice,
-                llm=self.cfg.model,
-                lang=self.cfg.lang,
-            )
-            signed_url = await get_elevenlabs_signed_url(api_key, agent_id)
-            async with websockets.connect(signed_url) as ws:
-                await ws.send(json.dumps(self._build_elevenlabs_init_payload()))
-                raw = await asyncio.wait_for(ws.recv(), timeout=10.0)
-                evt = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
-                meta = evt.get("conversation_initiation_metadata_event") or {}
-            connect_ms = (time.monotonic() - t0) * 1000.0
-            base_res.update(
-                {
-                    "elevenlabs_agent_id": agent_id,
-                    "elevenlabs_model": self.cfg.model,
-                    "elevenlabs_voice": self.cfg.voice,
-                    "elevenlabs_connect_ms": round(connect_ms, 1),
-                    "audio_in_format": meta.get("user_input_audio_format"),
-                    "audio_out_format": meta.get("agent_output_audio_format"),
-                }
-            )
-            return base_res
-
         if genai is None:
-            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar --provider gemini.")
+            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar Gemini Live.")
         client = genai.Client(api_key=api_key)
         live_cfg = self._build_live_config()
         t0 = time.monotonic()
@@ -1875,7 +1409,7 @@ class MinervaCallRunner:
 
     async def _run_gemini_call_session(self, api_key: str) -> None:
         if genai is None:
-            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar --provider gemini.")
+            raise RuntimeError("El paquete google-genai no está instalado; instálalo para usar Gemini Live.")
         client = genai.Client(api_key=api_key)
         live_cfg = self._build_live_config()
         self._log(f"Conectando a Gemini Live ({self.cfg.model}, voz={self.cfg.voice})...")
@@ -1897,38 +1431,8 @@ class MinervaCallRunner:
             )
             await self._run_active_session_loops(session)
 
-    async def _run_elevenlabs_call_session(self, api_key: str, agent_id: str) -> None:
-        if websockets is None:
-            raise RuntimeError(
-                "El paquete websockets no está instalado; instálalo para usar --provider elevenlabs."
-            )
-        self._log(
-            f"Conectando a ElevenLabs ConvAI (agente={agent_id}, llm={self.cfg.model}, voz={self.cfg.voice})..."
-        )
-        t_live = time.monotonic()
-        signed_url = await get_elevenlabs_signed_url(api_key, agent_id)
-
-        async with websockets.connect(signed_url, max_size=4 * 1024 * 1024) as ws:
-            await ws.send(json.dumps(self._build_elevenlabs_init_payload()))
-            live_ms = (time.monotonic() - t_live) * 1000.0
-            self._log(f"ElevenLabs ConvAI conectado en {live_ms:.0f} ms.")
-            await self._ensure_sco_audio_open()
-
-            self.resampler.reset()
-            self.tx_buf.clear()
-            self.hfp.drain_rx_queue()
-            self._el_pcm_carry = b""
-            self._el_output_format = "pcm_16000"
-            self._tx_pushed_bytes = 0
-            self.hfp.rx_forward_enabled = True
-            self._log(
-                f"Audio bidireccional activo (SCO={self.hfp.audio_state} "
-                f"{self.hfp.rate_hz} Hz, límite={self.cfg.max_seconds}s)"
-            )
-            await self._run_elevenlabs_session_loops(ws)
-
     async def run_call(self) -> dict[str, Any]:
-        api_key = resolve_provider_api_key(self.cfg.provider, self.cfg.api_key)
+        api_key = resolve_api_key(self.cfg.api_key)
         clean_number = sanitize_phone_number(self.cfg.to_number)
         self.cfg.to_number = clean_number
         self.transcript.to_number = clean_number
@@ -1968,18 +1472,6 @@ class MinervaCallRunner:
 
             self._log(f"HFP listo: {bt} (peer {st.get('peer_mac')}, señal={st.get('signal')})")
 
-            # 1.5) For ElevenLabs, ensure the agent exists BEFORE dialing so auth/config errors fail fast
-            el_agent_id = ""
-            if self.cfg.provider == PROVIDER_ELEVENLABS:
-                el_agent_id = await ensure_elevenlabs_agent(
-                    api_key,
-                    agent_id=self.cfg.agent_id,
-                    agent_name=self.cfg.agent_name,
-                    voice_id=self.cfg.voice,
-                    llm=self.cfg.model,
-                    lang=self.cfg.lang,
-                )
-
             # 2) Dial first, wait for answer + SCO audio, THEN open the live voice session
             #    (avoids keeping an idle WebSocket open while the phone rings).
             self._log(f"Marcando {clean_number}...")
@@ -1999,12 +1491,9 @@ class MinervaCallRunner:
             self._call_answered_at = time.monotonic()
             self.transcript.add_event("system", "Llamada contestada")
 
-            # 4) Connect voice provider and bridge bidirectional audio
+            # 4) Connect Gemini Live and bridge bidirectional audio
             try:
-                if self.cfg.provider == PROVIDER_ELEVENLABS:
-                    await self._run_elevenlabs_call_session(api_key, el_agent_id)
-                else:
-                    await self._run_gemini_call_session(api_key)
+                await self._run_gemini_call_session(api_key)
             finally:
                 self.hfp.rx_forward_enabled = False
                 if dialed and self.hfp.call_state != "idle":
@@ -2030,7 +1519,6 @@ class MinervaCallRunner:
         self,
         *,
         api_key: str,
-        elevenlabs_agent_id: str = "",
     ) -> dict[str, Any]:
         """Bridge an already-answered incoming call using the shared HfpDaemonBridge."""
         t_start = time.monotonic()
@@ -2046,18 +1534,7 @@ class MinervaCallRunner:
             self._tx_wav = WavTap(tdir / f"{stamp}_in_tx_16k.wav")
 
         try:
-            if self.cfg.provider == PROVIDER_ELEVENLABS:
-                agent_id = elevenlabs_agent_id or await ensure_elevenlabs_agent(
-                    api_key,
-                    agent_id=self.cfg.agent_id,
-                    agent_name=self.cfg.agent_name,
-                    voice_id=self.cfg.voice,
-                    llm=self.cfg.model,
-                    lang=self.cfg.lang,
-                )
-                await self._run_elevenlabs_call_session(api_key, agent_id)
-            else:
-                await self._run_gemini_call_session(api_key)
+            await self._run_gemini_call_session(api_key)
         except Exception as exc:
             if self._outcome == "completed":
                 self._outcome = "error"
@@ -2308,215 +1785,6 @@ class MinervaCallRunner:
             self._log(f"[live] Excepción en receive(): {type(exc).__name__}: {exc} ({ws_info}{extra})")
             raise
 
-    # ---- ElevenLabs Conversational AI active session loops ------------------
-
-    async def _rx_to_elevenlabs_loop(self, ws: Any) -> None:
-        """Batch 16 kHz PCM from phone/ESP32 into 100 ms base64 chunks for ElevenLabs WS."""
-        acc = bytearray()
-        while not self._stop_evt.is_set():
-            try:
-                chunk = await asyncio.wait_for(self.hfp.rx_queue.get(), timeout=0.1)
-            except asyncio.TimeoutError:
-                continue
-            if self._rx_wav:
-                self._rx_wav.write(chunk)
-            acc.extend(chunk)
-            while len(acc) >= ELEVENLABS_RX_CHUNK_BYTES:
-                frame = bytes(acc[:ELEVENLABS_RX_CHUNK_BYTES])
-                del acc[:ELEVENLABS_RX_CHUNK_BYTES]
-                payload = json.dumps(
-                    {"user_audio_chunk": base64.b64encode(frame).decode("ascii")}
-                )
-                await ws.send(payload)
-
-    async def _run_elevenlabs_session_loops(self, ws: Any) -> None:
-        """Run ElevenLabs ConvAI call loops while keeping pickup nudge out of FIRST_COMPLETED."""
-        core_tasks = [
-            asyncio.create_task(self._rx_to_elevenlabs_loop(ws), name="rx-to-elevenlabs"),
-            asyncio.create_task(self._elevenlabs_to_tx_loop(ws), name="elevenlabs-to-tx"),
-            asyncio.create_task(self._tx_pacer_loop(), name="tx-pacer"),
-            asyncio.create_task(self._lifecycle_monitor(), name="lifecycle-monitor"),
-        ]
-        nudge_task = asyncio.create_task(
-            self._silent_pickup_nudge_elevenlabs(ws), name="pickup-nudge"
-        )
-        await self._supervise_call_tasks(core_tasks, nudge_task)
-
-    def _decode_elevenlabs_pcm16(self, raw_audio: bytes) -> bytes:
-        """Convert ElevenLabs PCM output chunk to aligned 16 kHz s16le mono PCM."""
-        if not raw_audio:
-            return b""
-        if self._el_output_format == "pcm_24000":
-            return self.resampler.process(raw_audio)
-        data = self._el_pcm_carry + raw_audio
-        usable = len(data) - (len(data) % 2)
-        self._el_pcm_carry = data[usable:]
-        return data[:usable]
-
-    async def _elevenlabs_to_tx_loop(self, ws: Any) -> None:
-        """Receive ElevenLabs audio, transcripts, interruptions, pings, and client tool calls."""
-        turn_idx = 0
-        try:
-            async for raw in ws:
-                if self._stop_evt.is_set():
-                    return
-                if isinstance(raw, bytes):
-                    raw_text = raw.decode("utf-8", errors="replace")
-                else:
-                    raw_text = str(raw)
-                if not raw_text.strip():
-                    continue
-                try:
-                    evt = json.loads(raw_text)
-                except json.JSONDecodeError:
-                    self._log(f"[elevenlabs] Mensaje no JSON ignorado ({len(raw_text)} B)")
-                    continue
-
-                evt_type = str(evt.get("type", ""))
-
-                if evt_type == "conversation_initiation_metadata":
-                    meta = evt.get("conversation_initiation_metadata_event") or {}
-                    conv_id = meta.get("conversation_id", "")
-                    out_fmt = str(meta.get("agent_output_audio_format") or "pcm_16000")
-                    in_fmt = str(meta.get("user_input_audio_format") or "pcm_16000")
-                    self._el_output_format = out_fmt
-                    self._log(
-                        f"[elevenlabs] Sesión iniciada (conv={conv_id}, in={in_fmt}, out={out_fmt})"
-                    )
-
-                elif evt_type == "ping":
-                    ping_ev = evt.get("ping_event") or {}
-                    event_id = ping_ev.get("event_id")
-                    if event_id is not None:
-                        await ws.send(json.dumps({"type": "pong", "event_id": event_id}))
-
-                elif evt_type == "interruption":
-                    self._log("[elevenlabs] Barge-in detectado: limpiando cola TX")
-                    self.tx_buf.clear()
-                    self.resampler.reset()
-                    self._el_pcm_carry = b""
-
-                elif evt_type == "audio":
-                    audio_ev = evt.get("audio_event") or {}
-                    b64 = audio_ev.get("audio_base_64") or ""
-                    if b64:
-                        self._first_activity_evt.set()
-                        try:
-                            pcm_raw = base64.b64decode(b64)
-                        except Exception as exc:
-                            self._log(f"[elevenlabs] Error decodificando audio base64: {exc}")
-                            continue
-                        pcm16 = self._decode_elevenlabs_pcm16(pcm_raw)
-                        self._push_tx_pcm16(pcm16)
-
-                elif evt_type == "user_transcript":
-                    u_ev = evt.get("user_transcription_event") or {}
-                    text = str(u_ev.get("user_transcript") or "").strip()
-                    if text:
-                        self._first_activity_evt.set()
-                        self.transcript.append_utterance("remote", text)
-                        self._log(f"[elevenlabs] Interlocutor: {text}")
-
-                elif evt_type == "agent_response":
-                    a_ev = evt.get("agent_response_event") or {}
-                    text = str(a_ev.get("agent_response") or "").strip()
-                    if text:
-                        self._first_activity_evt.set()
-                        turn_idx += 1
-                        self.transcript.append_utterance("minerva", text)
-                        self._log(f"[elevenlabs] Turno {turn_idx} — Minerva: {text}")
-
-                elif evt_type == "agent_response_correction":
-                    c_ev = evt.get("agent_response_correction_event") or {}
-                    corrected = str(c_ev.get("corrected_agent_response") or "").strip()
-                    if corrected:
-                        self.transcript.correct_last_speech("minerva", corrected)
-
-                elif evt_type == "client_tool_call":
-                    call = evt.get("client_tool_call") or {}
-                    tool_name = str(call.get("tool_name") or "").strip()
-                    tool_call_id = str(call.get("tool_call_id") or "").strip()
-                    params = call.get("parameters") or {}
-                    if not isinstance(params, dict):
-                        params = {}
-                    expects_response = call.get("expects_response", True)
-
-                    if tool_name == "send_dtmf":
-                        raw_digits = str(params.get("digits", ""))
-                        sent = await self.hfp.send_dtmf(raw_digits)
-                        self._log(f"[tool] send_dtmf({raw_digits!r}) -> enviado={sent!r}")
-                        if sent:
-                            self.transcript.add_event("dtmf", sent)
-                        if expects_response and tool_call_id:
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "client_tool_result",
-                                        "tool_call_id": tool_call_id,
-                                        "result": json.dumps(
-                                            {"ok": bool(sent), "sent_digits": sent},
-                                            ensure_ascii=False,
-                                        ),
-                                        "is_error": False,
-                                    }
-                                )
-                            )
-                    elif tool_name in ("end_call", "hangup"):
-                        summary = str(
-                            params.get("summary") or params.get("reason") or ""
-                        ).strip()
-                        self._log(f"[tool] {tool_name}(summary={summary!r})")
-                        if summary:
-                            self._hangup_summary = summary
-                        self._outcome = "completed"
-                        self._tx_pushed_at_hangup = self._tx_pushed_bytes
-                        self._hangup_requested_evt.set()
-                        if expects_response and tool_call_id:
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "client_tool_result",
-                                        "tool_call_id": tool_call_id,
-                                        "result": json.dumps(
-                                            {"ok": True, "hanging_up": True},
-                                            ensure_ascii=False,
-                                        ),
-                                        "is_error": False,
-                                    }
-                                )
-                            )
-                    else:
-                        self._log(f"[tool] herramienta desconocida: {tool_name}")
-                        if expects_response and tool_call_id:
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "client_tool_result",
-                                        "tool_call_id": tool_call_id,
-                                        "result": f"unknown tool {tool_name}",
-                                        "is_error": True,
-                                    }
-                                )
-                            )
-
-            ws_info = self._describe_ws_close(ws)
-            self._log(f"[elevenlabs] WebSocket cerrado ({ws_info}).")
-            if not self._hangup_requested_evt.is_set() and not self._stop_evt.is_set():
-                self._outcome = "elevenlabs_closed"
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            ws_closed_cls = getattr(getattr(websockets, "exceptions", None), "ConnectionClosed", None)
-            if ws_closed_cls and isinstance(exc, ws_closed_cls):
-                if self._hangup_requested_evt.is_set() or self._stop_evt.is_set():
-                    return
-                self._log(f"[elevenlabs] WebSocket desconectado: {exc}")
-                self._outcome = "elevenlabs_closed"
-                return
-            ws_info = self._describe_ws_close(ws)
-            self._log(f"[elevenlabs] Excepción en WS: {type(exc).__name__}: {exc} ({ws_info})")
-            raise
-
     # ---- Shared TX pacer, pickup nudge, lifecycle monitor -------------------
 
     async def _tx_pacer_loop(self) -> None:
@@ -2607,21 +1875,6 @@ class MinervaCallRunner:
             await session.send_realtime_input(text=self._pickup_nudge_text())
         except Exception as exc:
             self._log(f"[live] Error enviando nudge inicial: {type(exc).__name__}: {exc}")
-
-    async def _silent_pickup_nudge_elevenlabs(self, ws: Any) -> None:
-        """If the callee answers silently on ElevenLabs, send a user_message nudge after 2.0 s."""
-        try:
-            await asyncio.wait_for(self._first_activity_evt.wait(), timeout=2.0)
-            return
-        except asyncio.TimeoutError:
-            pass
-        if self._stop_evt.is_set() or self._hangup_requested_evt.is_set():
-            return
-        self._log("Silencio inicial tras contestar; indicando a Minerva que salude...")
-        try:
-            await ws.send(json.dumps({"type": "user_message", "text": self._pickup_nudge_text()}))
-        except Exception as exc:
-            self._log(f"[elevenlabs] Error enviando nudge inicial: {type(exc).__name__}: {exc}")
 
     async def _lifecycle_monitor(self) -> None:
         """Watch for remote hangup, model hangup (draining goodbye audio), BT drop, or timeout."""
@@ -2775,14 +2028,12 @@ def _resume_external_listener(pid: Optional[int], *, log_fn: Any = None) -> None
 @dataclasses.dataclass
 class ListenConfig:
     prompt_file: str = DEFAULT_INCOMING_PROMPT_FILE
-    provider: str = PROVIDER_AUTO
+    provider: str = PROVIDER_GEMINI
     lang: str = DEFAULT_LANG
     max_seconds: int = 300
     answer_delay: float = 0.4
     model: str = ""
     voice: str = ""
-    agent_id: str = ""
-    agent_name: str = DEFAULT_ELEVENLABS_AGENT_NAME
     caller_name: str = DEFAULT_CALLER_NAME
     first_message: str = ""
     port: str = DEFAULT_PORT
@@ -2823,7 +2074,6 @@ class IncomingCallListenerDaemon:
         self._in_call: bool = False
         self._paused: bool = False
         self.calls_handled: int = 0
-        self._cached_el_agent_id: str = cfg.agent_id
         self._stdin_task: Optional[asyncio.Task[None]] = None
 
     def _log(self, msg: str) -> None:
@@ -2857,13 +2107,8 @@ class IncomingCallListenerDaemon:
             )
 
     def _resolve_call_provider_and_key(self) -> tuple[str, str]:
-        requested = (self.cfg.provider or PROVIDER_AUTO).strip().lower()
-        if requested in ("", PROVIDER_AUTO):
-            if has_elevenlabs_api_key(self.cfg.api_key):
-                return PROVIDER_ELEVENLABS, resolve_elevenlabs_api_key(self.cfg.api_key)
-            return PROVIDER_GEMINI, resolve_api_key(self.cfg.api_key)
-        provider = normalize_provider(requested)
-        return provider, resolve_provider_api_key(provider, self.cfg.api_key)
+        provider = normalize_provider(self.cfg.provider)
+        return provider, resolve_api_key(self.cfg.api_key)
 
     def request_pause(self) -> None:
         self._resume_evt.clear()
@@ -3027,20 +2272,17 @@ class IncomingCallListenerDaemon:
             bridge.reset_call_events()
             return
 
-        hangup_tool = "end_call" if provider == PROVIDER_ELEVENLABS else "hangup"
         system_prompt, first_message = load_incoming_prompt(
             self.cfg.prompt_file,
             lang=self.cfg.lang,
             caller_number=caller_number,
             caller_name=self.cfg.caller_name,
-            hangup_tool=hangup_tool,
+            hangup_tool="hangup",
             explicit_first_message=self.cfg.first_message,
         )
 
         model = self.cfg.model or default_model_for_provider(provider)
         voice = self.cfg.voice or default_voice_for_provider(provider)
-        if provider == PROVIDER_ELEVENLABS:
-            voice = resolve_elevenlabs_voice_id(voice)
 
         self._in_call = True
         try:
@@ -3093,8 +2335,6 @@ class IncomingCallListenerDaemon:
                 provider=provider,
                 model=model,
                 voice=voice,
-                agent_id=self._cached_el_agent_id or self.cfg.agent_id,
-                agent_name=self.cfg.agent_name,
                 caller_name=self.cfg.caller_name,
                 port=self.cfg.port,
                 hfp_bin=self.cfg.hfp_bin,
@@ -3117,7 +2357,6 @@ class IncomingCallListenerDaemon:
             try:
                 result = await runner.run_answered_incoming_call(
                     api_key=api_key,
-                    elevenlabs_agent_id=self._cached_el_agent_id,
                 )
             finally:
                 self._active_runner = None
@@ -3151,21 +2390,6 @@ class IncomingCallListenerDaemon:
         if watch_stdin:
             self._stdin_task = asyncio.create_task(self._watch_stdin_commands(), name="listen-stdin")
 
-        # Warm ElevenLabs agent ID once at startup (best-effort) so pickup latency stays low
-        try:
-            eff_provider, eff_key = self._resolve_call_provider_and_key()
-            if eff_provider == PROVIDER_ELEVENLABS and not self._cached_el_agent_id and httpx is not None:
-                self._cached_el_agent_id = await ensure_elevenlabs_agent(
-                    eff_key,
-                    agent_id=self.cfg.agent_id,
-                    agent_name=self.cfg.agent_name,
-                    voice_id=self.cfg.voice or DEFAULT_ELEVENLABS_VOICE,
-                    llm=self.cfg.model or DEFAULT_ELEVENLABS_MODEL,
-                    lang=self.cfg.lang,
-                )
-        except Exception as exc:
-            self._log(f"Aviso en precalentamiento de proveedor: {exc}")
-
         try:
             while not self._stop_evt.is_set():
                 if self.cfg.max_calls > 0 and self.calls_handled >= self.cfg.max_calls:
@@ -3195,7 +2419,7 @@ class IncomingCallListenerDaemon:
                             pass
                         continue
 
-                    eff_provider = resolve_effective_provider(self.cfg.provider, self.cfg.api_key)
+                    eff_provider = normalize_provider(self.cfg.provider)
                     self._emit(
                         {
                             "event": "listening",
@@ -3265,17 +2489,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="minerva-call",
         description=(
             "Puente de llamadas telefónicas bidireccionales de Minerva: "
-            "LilyGO ESP32 HFP (minerva-hfp daemon) <-> Gemini Live / ElevenLabs Conversational AI."
+            "LilyGO ESP32 HFP (minerva-hfp daemon) <-> Gemini Live API."
         ),
     )
     p.add_argument(
         "--provider",
-        choices=list(CLI_PROVIDERS),
-        default="",
-        help=(
-            f"Proveedor de voz en tiempo real: auto, elevenlabs o gemini "
-            f"(default saliente: {DEFAULT_PROVIDER}; en --listen: auto -> elevenlabs si hay clave, si no gemini)"
-        ),
+        choices=list(VALID_PROVIDERS),
+        default=DEFAULT_PROVIDER,
+        help=f"Proveedor de voz en tiempo real (único soportado: {DEFAULT_PROVIDER})",
     )
     p.add_argument("--to", help="Número de teléfono a marcar (ej. +34600112233)")
     p.add_argument("--goal", help="Objetivo de la llamada para Minerva")
@@ -3295,23 +2516,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--model",
         default="",
-        help=(
-            f"Modelo del proveedor (Gemini Live default: {DEFAULT_MODEL}; "
-            f"ElevenLabs LLM default: {DEFAULT_ELEVENLABS_MODEL})"
-        ),
+        help=f"Modelo de Gemini Live (default: {DEFAULT_MODEL})",
     )
     p.add_argument(
         "--voice",
         default="",
-        help=(
-            f"Voz del proveedor (Gemini default: {DEFAULT_VOICE}; "
-            f"ElevenLabs default: Estela / {DEFAULT_ELEVENLABS_VOICE})"
-        ),
-    )
-    p.add_argument(
-        "--agent-id",
-        default=os.environ.get("ELEVENLABS_AGENT_ID", ""),
-        help="ID de agente de ElevenLabs existente (opcional; si se omite se reutiliza/crea 'Minerva Phone')",
+        help=f"Voz de Gemini Live (default: {DEFAULT_VOICE})",
     )
     p.add_argument(
         "--caller-name",
@@ -3383,13 +2593,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.listen:
         listen_cfg = ListenConfig(
             prompt_file=args.prompt_file,
-            provider=args.provider or PROVIDER_AUTO,
+            provider=args.provider or DEFAULT_PROVIDER,
             lang=args.lang,
             max_seconds=max(10, args.max_seconds),
             answer_delay=max(0.0, args.answer_delay),
             model=args.model,
             voice=args.voice,
-            agent_id=args.agent_id,
             caller_name=args.caller_name,
             first_message=args.first_message,
             port=args.port,
@@ -3416,21 +2625,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.check and (not args.to or not args.goal):
         parser.error("Se requieren --to y --goal (o usa --check / --listen).")
 
-    effective_provider = (
-        resolve_effective_provider(args.provider)
-        if args.provider == PROVIDER_AUTO
-        else (args.provider or DEFAULT_PROVIDER)
-    )
     cfg = CallConfig(
         to_number=args.to or "",
         goal=args.goal or "Comprobación de conectividad",
         lang=args.lang,
         max_seconds=max(10, args.max_seconds),
         ring_timeout=max(5, args.ring_timeout),
-        provider=effective_provider,
+        provider=args.provider or DEFAULT_PROVIDER,
         model=args.model,
         voice=args.voice,
-        agent_id=args.agent_id,
         caller_name=args.caller_name,
         port=args.port,
         hfp_bin=args.hfp_bin,
@@ -3454,18 +2657,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"Proveedor:    {res['provider']}")
                 print(f"BT HFP:       {res['bt']} (peer {res['peer_mac']}, call={res['call']})")
                 print(f"UART ping:    {res['hfp_ping_ms']} ms")
-                if res["provider"] == PROVIDER_ELEVENLABS:
-                    print(
-                        f"ElevenLabs:   agente={res['elevenlabs_agent_id']} "
-                        f"llm={res['elevenlabs_model']} voz={res['elevenlabs_voice']} "
-                        f"({res['audio_in_format']}/{res['audio_out_format']}, "
-                        f"conectado en {res['elevenlabs_connect_ms']} ms)"
-                    )
-                else:
-                    print(
-                        f"Gemini Live:  {res['gemini_model']} "
-                        f"(conectado en {res['gemini_live_connect_ms']} ms)"
-                    )
+                print(
+                    f"Gemini Live:  {res['gemini_model']} "
+                    f"(conectado en {res['gemini_live_connect_ms']} ms)"
+                )
             return 0 if res["ok"] else 1
 
         res = asyncio.run(runner.run_call())

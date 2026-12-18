@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import math
 import os
@@ -42,51 +41,49 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(mc.sanitize_dtmf_digits("1 2 a b # * z"), "12AB#*")
         self.assertEqual(mc.sanitize_dtmf_digits("xyz"), "")
 
-    def test_provider_and_elevenlabs_defaults(self) -> None:
-        self.assertEqual(mc.normalize_provider("ElevenLabs"), "elevenlabs")
+    def test_provider_and_gemini_defaults(self) -> None:
+        self.assertEqual(mc.normalize_provider(""), "gemini")
         self.assertEqual(mc.normalize_provider("GEMINI"), "gemini")
-        with self.assertRaises(ValueError):
-            mc.normalize_provider("openai")
+        for unsupported in ("elevenlabs", "auto", "openai"):
+            with self.assertRaises(ValueError):
+                mc.normalize_provider(unsupported)
 
-        self.assertEqual(mc.resolve_elevenlabs_voice_id(""), mc.DEFAULT_ELEVENLABS_VOICE)
-        self.assertEqual(mc.resolve_elevenlabs_voice_id("Estela"), "iuYybvSfclFoJ9ab2Im6")
-        self.assertEqual(mc.resolve_elevenlabs_voice_id("matilda paz"), "dX2UjlDzOz7RY8kmMXZo")
-        self.assertEqual(mc.resolve_elevenlabs_voice_id("customVoiceId123"), "customVoiceId123")
+        self.assertEqual(mc.DEFAULT_PROVIDER, "gemini")
+        self.assertEqual(mc.DEFAULT_MODEL, "gemini-live-1")
+        self.assertEqual(mc.DEFAULT_VOICE, "Achernar")
 
         cfg_gem = mc.CallConfig(to_number="600112233", goal="Test")
         self.assertEqual(cfg_gem.provider, "gemini")
-        self.assertEqual(cfg_gem.model, mc.DEFAULT_MODEL)
-        self.assertEqual(cfg_gem.voice, mc.DEFAULT_VOICE)
+        self.assertEqual(cfg_gem.model, "gemini-live-1")
+        self.assertEqual(cfg_gem.voice, "Achernar")
 
-        cfg_el = mc.CallConfig(to_number="600112233", goal="Test", provider="elevenlabs", voice="estela")
-        self.assertEqual(cfg_el.provider, "elevenlabs")
-        self.assertEqual(cfg_el.model, mc.DEFAULT_ELEVENLABS_MODEL)
-        self.assertEqual(cfg_el.voice, "iuYybvSfclFoJ9ab2Im6")
+        listen_cfg = mc.ListenConfig()
+        self.assertEqual(listen_cfg.provider, "gemini")
 
-        prompt_el_es = mc.build_system_instruction(
-            goal="Pedir cita", lang="es", caller_name="", to_number="+34600112233", hangup_tool="end_call"
+        prompt_es = mc.build_system_instruction(
+            goal="Pedir cita", lang="es", caller_name="", to_number="+34600112233"
         )
-        self.assertIn("end_call(summary)", prompt_el_es)
-        self.assertIn("send_dtmf(digits)", prompt_el_es)
-        self.assertIn("PENINSULAR CASTELLANO", prompt_el_es)
+        self.assertIn("hangup(summary)", prompt_es)
+        self.assertIn("send_dtmf(digits)", prompt_es)
+        self.assertIn("PENINSULAR CASTELLANO", prompt_es)
 
-        prompt_el_en = mc.build_system_instruction(
-            goal="Book a table", lang="en", caller_name="Alex", to_number="+34600112233", hangup_tool="end_call"
+        prompt_en = mc.build_system_instruction(
+            goal="Book a table", lang="en", caller_name="Alex", to_number="+34600112233"
         )
-        self.assertIn("end_call(summary)", prompt_el_en)
-        self.assertIn("Alex", prompt_el_en)
+        self.assertIn("hangup(summary)", prompt_en)
+        self.assertIn("Alex", prompt_en)
 
-    def test_resolve_elevenlabs_api_key(self) -> None:
-        self.assertEqual(mc.resolve_elevenlabs_api_key("el-explicit"), "el-explicit")
-        prev = os.environ.get("ELEVENLABS_API_KEY")
+    def test_resolve_gemini_api_key(self) -> None:
+        self.assertEqual(mc.resolve_api_key("gem-explicit"), "gem-explicit")
+        prev = os.environ.get("GEMINI_API_KEY")
         try:
-            os.environ["ELEVENLABS_API_KEY"] = "el-from-env"
-            self.assertEqual(mc.resolve_provider_api_key("elevenlabs"), "el-from-env")
+            os.environ["GEMINI_API_KEY"] = "gem-from-env"
+            self.assertEqual(mc.resolve_provider_api_key("gemini"), "gem-from-env")
         finally:
             if prev is None:
-                os.environ.pop("ELEVENLABS_API_KEY", None)
+                os.environ.pop("GEMINI_API_KEY", None)
             else:
-                os.environ["ELEVENLABS_API_KEY"] = prev
+                os.environ["GEMINI_API_KEY"] = prev
 
 
 class TestResampler24kTo16k(unittest.TestCase):
@@ -203,7 +200,7 @@ class TestTranscriptLog(unittest.TestCase):
         log = mc.TranscriptLog(
             to_number="+34600112233",
             goal="Reservar mesa para dos a las 21:00",
-            model="gemini-3.8-live",
+            model="gemini-live-1",
             lang="es",
             caller_name="Alex",
         )
@@ -241,10 +238,10 @@ class TestTranscriptLog(unittest.TestCase):
         log = mc.TranscriptLog(
             to_number="+34600112233",
             goal="Confirmar horario",
-            model="gemini-2.5-flash",
+            model="gemini-live-1",
             lang="es",
             caller_name="",
-            provider="elevenlabs",
+            provider="gemini",
         )
         log.append_utterance("remote", "Hola.")
         log.append_utterance("remote", "¿En qué puedo ayudarle?")
@@ -593,340 +590,6 @@ class TestRunnerLiveLoop(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("text" in r for r in fake_session.realtime_inputs))
 
 
-class _FakeHttpResponse:
-    def __init__(self, status_code: int, body: dict[str, Any]) -> None:
-        self.status_code = status_code
-        self._body = body
-
-    def json(self) -> dict[str, Any]:
-        return self._body
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            raise RuntimeError(f"HTTP {self.status_code}")
-
-
-class _FakeElevenLabsHttpClient:
-    """In-memory mock httpx.AsyncClient for testing ElevenLabs agent lifecycle."""
-
-    def __init__(self, existing_agents: list[dict[str, Any]] | None = None) -> None:
-        self.agents: dict[str, dict[str, Any]] = {}
-        for a in existing_agents or []:
-            self.agents[a["agent_id"]] = a
-        self.calls: list[tuple[str, str]] = []
-        self.patched: list[tuple[str, dict[str, Any]]] = []
-        self.created_payloads: list[dict[str, Any]] = []
-
-    async def get(self, url: str, params: dict[str, Any] | None = None) -> _FakeHttpResponse:
-        self.calls.append(("GET", url))
-        if url.endswith("/convai/agents"):
-            return _FakeHttpResponse(
-                200,
-                {"agents": [{"agent_id": aid, "name": a.get("name")} for aid, a in self.agents.items()]},
-            )
-        if "/convai/conversation/get-signed-url" in url:
-            aid = (params or {}).get("agent_id", "")
-            return _FakeHttpResponse(200, {"signed_url": f"wss://api.elevenlabs.io/v1/convai/conversation?agent_id={aid}&sig=fake"})
-        aid = url.rsplit("/", 1)[-1]
-        if aid in self.agents:
-            return _FakeHttpResponse(200, self.agents[aid])
-        return _FakeHttpResponse(404, {"detail": "not found"})
-
-    async def post(self, url: str, json: dict[str, Any]) -> _FakeHttpResponse:
-        self.calls.append(("POST", url))
-        self.created_payloads.append(json)
-        aid = f"agent_created_{len(self.agents) + 1}"
-        doc = dict(json)
-        doc["agent_id"] = aid
-        self.agents[aid] = doc
-        return _FakeHttpResponse(200, {"agent_id": aid})
-
-    async def patch(self, url: str, json: dict[str, Any]) -> _FakeHttpResponse:
-        self.calls.append(("PATCH", url))
-        self.patched.append((url, json))
-        aid = url.rsplit("/", 1)[-1]
-        if aid in self.agents:
-            self.agents[aid].update(json)
-            return _FakeHttpResponse(200, self.agents[aid])
-        return _FakeHttpResponse(404, {"detail": "not found"})
-
-    async def aclose(self) -> None:
-        return None
-
-
-class _FakeElevenLabsWs:
-    """In-memory mock ElevenLabs Conversational AI WebSocket."""
-
-    def __init__(self, incoming: list[dict[str, Any]], *, keep_open_after: bool = False) -> None:
-        self._incoming = [json.dumps(m) for m in incoming]
-        self._keep_open_after = keep_open_after
-        self.sent: list[dict[str, Any]] = []
-        self.close_code = 1000
-        self.close_reason = "normal"
-        self.state = "OPEN"
-
-    async def send(self, data: str) -> None:
-        self.sent.append(json.loads(data))
-
-    def __aiter__(self):
-        return self._gen()
-
-    async def _gen(self):
-        for raw in self._incoming:
-            await asyncio.sleep(0.01)
-            yield raw
-        if self._keep_open_after:
-            await asyncio.sleep(10.0)
-
-
-class TestElevenLabsIntegration(unittest.IsolatedAsyncioTestCase):
-    def test_agent_and_init_payloads(self) -> None:
-        agent_payload = mc.build_elevenlabs_agent_payload()
-        conv = agent_payload["conversation_config"]
-        self.assertEqual(conv["asr"]["user_input_audio_format"], "pcm_16000")
-        self.assertEqual(conv["tts"]["agent_output_audio_format"], "pcm_16000")
-        self.assertEqual(conv["tts"]["model_id"], mc.DEFAULT_ELEVENLABS_TTS_MODEL)
-        self.assertEqual(conv["tts"]["voice_id"], mc.DEFAULT_ELEVENLABS_VOICE)
-        self.assertEqual(conv["agent"]["language"], "es")
-        tools = {t["name"]: t for t in conv["agent"]["prompt"]["tools"]}
-        self.assertIn("end_call", tools)
-        self.assertIn("send_dtmf", tools)
-        self.assertEqual(tools["end_call"]["type"], "client")
-        self.assertTrue(tools["end_call"]["expects_response"])
-        ov = agent_payload["platform_settings"]["overrides"]["conversation_config_override"]
-        self.assertTrue(ov["agent"]["prompt"]["prompt"])
-        self.assertTrue(ov["agent"]["prompt"]["llm"])
-        self.assertTrue(ov["agent"]["language"])
-        self.assertTrue(ov["tts"]["voice_id"])
-
-        init_msg = mc.build_elevenlabs_init_message(
-            prompt="Objetivo: reservar",
-            lang="es-ES",
-            voice_id="Estela",
-            llm="gemini-2.5-flash",
-        )
-        self.assertEqual(init_msg["type"], "conversation_initiation_client_data")
-        override = init_msg["conversation_config_override"]
-        self.assertEqual(override["agent"]["language"], "es")
-        self.assertEqual(override["agent"]["prompt"]["prompt"], "Objetivo: reservar")
-        self.assertEqual(override["agent"]["prompt"]["llm"], "gemini-2.5-flash")
-        self.assertEqual(override["tts"]["voice_id"], "iuYybvSfclFoJ9ab2Im6")
-
-    async def test_ensure_agent_create_reuse_and_patch(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            cache_file = str(Path(td) / "el_agent_id")
-
-            # 1) Empty account -> creates agent and writes cache
-            http = _FakeElevenLabsHttpClient()
-            aid1 = await mc.ensure_elevenlabs_agent("fake-key", cache_path=cache_file, http_client=http)
-            self.assertEqual(aid1, "agent_created_1")
-            self.assertEqual(len(http.created_payloads), 1)
-            self.assertEqual(Path(cache_file).read_text(encoding="utf-8").strip(), aid1)
-
-            # 2) Subsequent call hits cache directly without creating a second agent
-            aid2 = await mc.ensure_elevenlabs_agent("fake-key", cache_path=cache_file, http_client=http)
-            self.assertEqual(aid2, aid1)
-            self.assertEqual(len(http.created_payloads), 1)
-
-            # 3) Existing agent missing pcm_16000 / overrides gets patched automatically
-            stale_agent = {
-                "agent_id": "agent_existing",
-                "name": mc.DEFAULT_ELEVENLABS_AGENT_NAME,
-                "conversation_config": {
-                    "asr": {"user_input_audio_format": "ulaw_8000"},
-                    "tts": {"agent_output_audio_format": "ulaw_8000"},
-                },
-                "platform_settings": {},
-            }
-            http2 = _FakeElevenLabsHttpClient([stale_agent])
-            cache2 = str(Path(td) / "el_agent_id_2")
-            aid3 = await mc.ensure_elevenlabs_agent("fake-key", cache_path=cache2, http_client=http2)
-            self.assertEqual(aid3, "agent_existing")
-            self.assertEqual(len(http2.patched), 1)
-            self.assertEqual(len(http2.created_payloads), 0)
-
-            signed = await mc.get_elevenlabs_signed_url("fake-key", aid3, http_client=http2)
-            self.assertIn("agent_id=agent_existing", signed)
-
-    async def test_elevenlabs_audio_interruption_ping_and_tools(self) -> None:
-        pcm16_1 = gen_sine_pcm(600.0, 16000, 1600)  # 3200 B (100 ms)
-        pcm16_2 = gen_sine_pcm(440.0, 16000, 720)   # 1440 B (45 ms, exact multiple of 240 B)
-
-        events = [
-            {
-                "type": "conversation_initiation_metadata",
-                "conversation_initiation_metadata_event": {
-                    "conversation_id": "conv_test_1",
-                    "user_input_audio_format": "pcm_16000",
-                    "agent_output_audio_format": "pcm_16000",
-                },
-            },
-            {
-                "type": "ping",
-                "ping_event": {"event_id": 99, "ping_ms": 20},
-            },
-            {
-                "type": "user_transcript",
-                "user_transcription_event": {"user_transcript": "Pulse uno para citas."},
-            },
-            {
-                "type": "agent_response",
-                "agent_response_event": {"agent_response": "Perfecto, pulso el uno ahora mismo."},
-            },
-            {
-                "type": "audio",
-                "audio_event": {"event_id": 1, "audio_base_64": base64.b64encode(pcm16_1).decode("ascii")},
-            },
-            {
-                "type": "interruption",
-                "interruption_event": {"event_id": 2},
-            },
-            {
-                "type": "agent_response_correction",
-                "agent_response_correction_event": {
-                    "original_agent_response": "Perfecto, pulso el uno ahora mismo.",
-                    "corrected_agent_response": "Perfecto, pulso...",
-                },
-            },
-            {
-                "type": "client_tool_call",
-                "client_tool_call": {
-                    "tool_name": "send_dtmf",
-                    "tool_call_id": "tc_dtmf_1",
-                    "parameters": {"digits": "1"},
-                    "expects_response": True,
-                },
-            },
-            {
-                "type": "agent_response",
-                "agent_response_event": {"agent_response": "Muchas gracias, hasta luego."},
-            },
-            {
-                "type": "audio",
-                "audio_event": {"event_id": 3, "audio_base_64": base64.b64encode(pcm16_2).decode("ascii")},
-            },
-            {
-                "type": "client_tool_call",
-                "client_tool_call": {
-                    "tool_name": "end_call",
-                    "tool_call_id": "tc_end_1",
-                    "parameters": {"summary": "Cita confirmada para el viernes a las 10:00."},
-                    "expects_response": True,
-                },
-            },
-        ]
-
-        cfg = mc.CallConfig(to_number="+34600112233", goal="Pedir cita", provider="elevenlabs")
-        runner = mc.MinervaCallRunner(cfg)
-
-        dtmf_calls: list[str] = []
-
-        async def fake_send_dtmf(digits: str, spacing_s: float = 0.25) -> str:
-            dtmf_calls.append(digits)
-            return mc.sanitize_dtmf_digits(digits)
-
-        runner.hfp.send_dtmf = fake_send_dtmf  # type: ignore[method-assign]
-
-        fake_ws = _FakeElevenLabsWs(events)
-        await runner._elevenlabs_to_tx_loop(fake_ws)
-
-        # Interruption cleared pcm16_1 (3200 B); only pcm16_2 (1440 B) remains
-        self.assertEqual(len(runner.tx_buf), len(pcm16_2))
-        self.assertEqual(dtmf_calls, ["1"])
-        self.assertTrue(runner._hangup_requested_evt.is_set())
-        self.assertEqual(runner._hangup_summary, "Cita confirmada para el viernes a las 10:00.")
-        self.assertEqual(runner.transcript.dtmf_sent, ["1"])
-
-        # Pong + 2 client_tool_results were sent back to ElevenLabs
-        pongs = [m for m in fake_ws.sent if m.get("type") == "pong"]
-        self.assertEqual(pongs, [{"type": "pong", "event_id": 99}])
-        tool_results = [m for m in fake_ws.sent if m.get("type") == "client_tool_result"]
-        self.assertEqual(len(tool_results), 2)
-        self.assertEqual(tool_results[0]["tool_call_id"], "tc_dtmf_1")
-        self.assertFalse(tool_results[0]["is_error"])
-        self.assertEqual(tool_results[1]["tool_call_id"], "tc_end_1")
-        self.assertFalse(tool_results[1]["is_error"])
-
-        # Transcript includes corrected interruption turn + final goodbye
-        minerva_turns = [t.text for t in runner.transcript.turns if t.role == "minerva"]
-        self.assertEqual(minerva_turns[0], "Perfecto, pulso...")
-        self.assertEqual(minerva_turns[-1], "Muchas gracias, hasta luego.")
-
-    async def test_elevenlabs_full_session_loops_and_transcript(self) -> None:
-        pcm16_goodbye = gen_sine_pcm(520.0, 16000, 1200)  # 2400 B (10 frames)
-        events = [
-            {
-                "type": "conversation_initiation_metadata",
-                "conversation_initiation_metadata_event": {
-                    "conversation_id": "conv_loop_1",
-                    "user_input_audio_format": "pcm_16000",
-                    "agent_output_audio_format": "pcm_16000",
-                },
-            },
-            {
-                "type": "user_transcript",
-                "user_transcription_event": {"user_transcript": "Dígame."},
-            },
-            {
-                "type": "agent_response",
-                "agent_response_event": {"agent_response": "Hola, confirmaba la reserva. ¡Gracias!"},
-            },
-            {
-                "type": "audio",
-                "audio_event": {"event_id": 1, "audio_base_64": base64.b64encode(pcm16_goodbye).decode("ascii")},
-            },
-            {
-                "type": "client_tool_call",
-                "client_tool_call": {
-                    "tool_name": "end_call",
-                    "tool_call_id": "tc_end_loop",
-                    "parameters": {"summary": "Reserva confirmada."},
-                    "expects_response": True,
-                },
-            },
-        ]
-
-        with tempfile.TemporaryDirectory() as td:
-            cfg = mc.CallConfig(
-                to_number="+34600112233",
-                goal="Confirmar reserva",
-                provider="elevenlabs",
-                transcript_dir=td,
-                max_seconds=15,
-            )
-            runner = mc.MinervaCallRunner(cfg)
-            runner.hfp.audio_state = "msbc_16k"
-            runner.hfp.rate_hz = 16000
-
-            # Enqueue 100 ms of RX 16 kHz PCM from the phone to verify base64 streaming to ElevenLabs
-            rx_pcm = gen_sine_pcm(300.0, 16000, 1600)  # 3200 B
-            runner.hfp.rx_queue.put_nowait(rx_pcm)
-
-            written_frames: list[bytes] = []
-            runner.hfp.write_tx_frame = lambda f: (written_frames.append(f) or True)  # type: ignore[method-assign]
-
-            fake_ws = _FakeElevenLabsWs(events, keep_open_after=True)
-            await asyncio.wait_for(runner._run_elevenlabs_session_loops(fake_ws), timeout=6.0)
-
-            self.assertEqual(runner._outcome, "completed")
-            self.assertEqual(runner._hangup_summary, "Reserva confirmada.")
-            self.assertEqual(len(written_frames), 10)
-            audio_sent = [m for m in fake_ws.sent if "user_audio_chunk" in m]
-            self.assertEqual(len(audio_sent), 1)
-            self.assertEqual(base64.b64decode(audio_sent[0]["user_audio_chunk"]), rx_pcm)
-
-            res = runner._finalize_result(0.0)
-            self.assertTrue(res["ok"])
-            self.assertEqual(res["provider"], "elevenlabs")
-            self.assertEqual(res["summary"], "Reserva confirmada.")
-            md_text = Path(res["transcript_md"]).read_text(encoding="utf-8")
-            self.assertIn("**Proveedor:** `elevenlabs`", md_text)
-            self.assertIn("## Resumen", md_text)
-            self.assertIn("## Transcripción", md_text)
-            self.assertIn("Reserva confirmada.", md_text)
-            self.assertIn("Dígame.", md_text)
-
-
 class TestTxPacerPrefill(unittest.IsolatedAsyncioTestCase):
     async def test_prefill_burst_and_steady_pacing(self) -> None:
         self.assertGreaterEqual(mc.TX_PREFILL_FRAMES, 12)
@@ -965,12 +628,12 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
                 encoding="utf-8",
             )
             prompt1, greet1 = mc.load_incoming_prompt(
-                str(pfile), lang="es", caller_number="+34600112233", hangup_tool="end_call"
+                str(pfile), lang="es", caller_number="+34600112233"
             )
             self.assertEqual(greet1, "Hola, soy Minerva, ¿en qué puedo ayudarte?")
             self.assertIn("Producto Alpha", prompt1)
             self.assertIn("+34600112233", prompt1)
-            self.assertIn("end_call(summary)", prompt1)
+            self.assertIn("hangup(summary)", prompt1)
             self.assertNotIn("<!--", prompt1)
 
             # Edit on disk -> immediately reflected on next load
@@ -980,7 +643,7 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
                 encoding="utf-8",
             )
             prompt2, greet2 = mc.load_incoming_prompt(
-                str(pfile), lang="es", caller_number="desconocido", hangup_tool="hangup"
+                str(pfile), lang="es", caller_number="desconocido"
             )
             self.assertEqual(greet2, "Buenas tardes, soy Minerva.")
             self.assertIn("Producto Beta", prompt2)
@@ -989,29 +652,10 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
 
             # Missing file falls back cleanly
             prompt_fb, greet_fb = mc.load_incoming_prompt(
-                str(Path(td) / "missing.md"), lang="en", caller_number="", hangup_tool="end_call"
+                str(Path(td) / "missing.md"), lang="en", caller_number=""
             )
             self.assertIn("Hello, this is Minerva", greet_fb)
-            self.assertIn("end_call(summary)", prompt_fb)
-
-    def test_resolve_effective_provider_auto(self) -> None:
-        prev_el = os.environ.get("ELEVENLABS_API_KEY")
-        try:
-            os.environ["ELEVENLABS_API_KEY"] = "el-key-test"
-            self.assertEqual(mc.resolve_effective_provider("auto"), mc.PROVIDER_ELEVENLABS)
-            os.environ.pop("ELEVENLABS_API_KEY", None)
-            # Without explicit key or env (and pointing key file check via explicit empty), auto uses gemini when missing
-            old_path = mc.DEFAULT_ELEVENLABS_API_KEY_FILE
-            try:
-                mc.DEFAULT_ELEVENLABS_API_KEY_FILE = "/nonexistent/elevenlabs_key"
-                self.assertEqual(mc.resolve_effective_provider("auto"), mc.PROVIDER_GEMINI)
-            finally:
-                mc.DEFAULT_ELEVENLABS_API_KEY_FILE = old_path
-        finally:
-            if prev_el is None:
-                os.environ.pop("ELEVENLABS_API_KEY", None)
-            else:
-                os.environ["ELEVENLABS_API_KEY"] = prev_el
+            self.assertIn("hangup(summary)", prompt_fb)
 
     async def test_listen_answers_incoming_call_reloads_prompt_and_hangs_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1044,7 +688,7 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
                     call_ended_signal.set()
 
             class _FakeIncomingRunner(mc.MinervaCallRunner):
-                async def _run_elevenlabs_call_session(self, api_key: str, agent_id: str) -> None:
+                async def _run_gemini_call_session(self, api_key: str) -> None:
                     seen_prompts.append(self.cfg.system_prompt or "")
                     seen_greetings.append(self.cfg.first_message)
                     self.transcript.append_utterance("remote", "Hola, llamo por Acme Studio.")
@@ -1055,7 +699,6 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
 
             cfg = mc.ListenConfig(
                 prompt_file=str(prompt_file),
-                provider="elevenlabs",
                 lang="es",
                 max_seconds=30,
                 answer_delay=0.3,
@@ -1065,8 +708,7 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
                 control_dir=str(control_dir),
                 as_json=True,
                 max_calls=2,
-                api_key="fake-el-key",
-                agent_id="agent_mock_1",
+                api_key="fake-gemini-key",
             )
             daemon = mc.IncomingCallListenerDaemon(
                 cfg,
@@ -1086,6 +728,8 @@ class TestIncomingCallListener(unittest.IsolatedAsyncioTestCase):
                 ev1 = call_ended_evts[0]
                 self.assertTrue(ev1["ok"])
                 self.assertEqual(ev1["direction"], "incoming")
+                self.assertEqual(ev1["provider"], "gemini")
+                self.assertEqual(ev1["model"], "gemini-live-1")
                 self.assertEqual(ev1["from"], "+34600112233")
                 self.assertIn("Recado recibido de +34600112233", ev1["summary"])
                 self.assertTrue(Path(ev1["transcript_md"]).is_file())

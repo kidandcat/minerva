@@ -87,7 +87,6 @@ void main() {
   late List<String> notices;
   late List<_LaunchRecord> launches;
   String? apiKey;
-  String? elevenLabsKey;
   String language = 'es';
   bool hardwareAvailable = true;
 
@@ -97,7 +96,6 @@ void main() {
     notices = [];
     launches = [];
     apiKey = 'test-gemini-key';
-    elevenLabsKey = null;
     language = 'es';
     hardwareAvailable = true;
     workers = Workers(
@@ -106,7 +104,6 @@ void main() {
       projects: Projects('${tmp.path}/projects'),
       notify: notices.add,
       geminiApiKey: () => apiKey,
-      elevenLabsApiKey: () => elevenLabsKey,
       defaultLanguage: () => language,
       phoneCallExecutable: '/fake/bin/minerva-call',
       phoneCallAvailable: () => hardwareAvailable,
@@ -158,9 +155,12 @@ void main() {
 
     final tool = workers.tools.firstWhere((t) => t.name == 'phone_call');
     final props = tool.inputSchema['properties'] as Map<String, dynamic>;
+    expect(tool.description, contains('Gemini Live'));
+    expect(tool.description.toLowerCase(), isNot(contains('elevenlabs')));
     expect(tool.inputSchema['required'], ['to', 'goal', 'title']);
-    expect(props.keys, containsAll(['to', 'goal', 'title', 'provider', 'lang', 'model', 'voice', 'max_seconds']));
-    expect((props['provider'] as Map)['enum'], ['elevenlabs', 'gemini']);
+    expect(props.keys, containsAll(['to', 'goal', 'title', 'lang', 'model', 'voice', 'max_seconds']));
+    expect(props.containsKey('provider'), isFalse);
+    expect((props['model'] as Map)['description'], contains('gemini-live-1'));
     expect(ToolCatalog.core, isNot(contains('phone_call')));
     expect(ToolCatalog.deferredNames, contains('phone_call'));
 
@@ -247,86 +247,18 @@ void main() {
     expect(Untrusted.webhookTools, isNot(contains('phone_call')));
   });
 
-  test('defaults to elevenlabs when elevenlabs.api_key is in vault and passes ELEVENLABS_API_KEY', () async {
-    elevenLabsKey = 'test-elevenlabs-key';
+  test('rejects unsupported providers and accepts explicit provider="gemini"', () async {
+    for (final unsupported in ['elevenlabs', 'unknown_provider']) {
+      final badProvider = await workers.call('phone_call', {
+        'to': '600112233',
+        'goal': 'Hola',
+        'title': 'Test',
+        'provider': unsupported,
+      });
+      expect(badProvider.isError, isTrue);
+      expect(badProvider.text, contains('invalid provider'));
+    }
 
-    final r = await workers.call('phone_call', {
-      'to': '+34 600-11-22-33',
-      'goal': 'Confirmar horario de apertura',
-      'title': 'Llamar a la clínica',
-    });
-
-    expect(r.isError, isFalse, reason: r.text);
-    expect(r.text, contains('ElevenLabs · ${PhoneCallWorker.defaultElevenLabsModel}'));
-    expect(launches, hasLength(1));
-    final launch = launches.single;
-    expect(launch.environment?['ELEVENLABS_API_KEY'], 'test-elevenlabs-key');
-    expect(launch.environment?['PYTHONUNBUFFERED'], '1');
-    expect(
-      launch.arguments,
-      [
-        '--provider',
-        'elevenlabs',
-        '--to',
-        '+34600112233',
-        '--goal',
-        'Confirmar horario de apertura',
-        '--lang',
-        'es',
-        '--model',
-        PhoneCallWorker.defaultElevenLabsModel,
-        '--voice',
-        PhoneCallWorker.defaultElevenLabsVoice,
-        '--max-seconds',
-        '300',
-        '--json',
-      ],
-    );
-
-    // ElevenLabs progress lines update live worker progress.
-    launch.process.emitStderrLine('[11:30:01] Conectando a ElevenLabs ConvAI (agente=agent_1)...');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(workers.adHocBoard().single.progress, 'En llamada…');
-
-    launch.process.emitStderrLine('[11:30:05] [tool] send_dtmf(\'2\') -> enviado=\'2\'');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(workers.adHocBoard().single.progress, 'En llamada (DTMF)…');
-
-    launch.process.emitStdout(jsonEncode({
-      'ok': true,
-      'provider': 'elevenlabs',
-      'to': '+34600112233',
-      'goal': 'Confirmar horario de apertura',
-      'model': PhoneCallWorker.defaultElevenLabsModel,
-      'outcome': 'completed',
-      'duration_s': 11.5,
-      'summary': 'Abren de 9:00 a 20:00.',
-      'dtmf_sent': '2',
-      'transcript_md': '',
-      'transcript_json': '',
-    }));
-    await launch.process.exit(0);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
-
-    expect(workers.runningCount, 0);
-    expect(notices, hasLength(1));
-    expect(notices.single, contains('Abren de 9:00 a 20:00.'));
-    expect(notices.single, contains('DTMF: 2'));
-  });
-
-  test('allows explicit provider="gemini" even when elevenlabs.api_key exists and validates provider errors', () async {
-    elevenLabsKey = 'test-elevenlabs-key';
-
-    final badProvider = await workers.call('phone_call', {
-      'to': '600112233',
-      'goal': 'Hola',
-      'title': 'Test',
-      'provider': 'unknown_provider',
-    });
-    expect(badProvider.isError, isTrue);
-    expect(badProvider.text, contains('invalid provider'));
-
-    // Explicit Gemini override works while ElevenLabs key is also present.
     final gemRes = await workers.call('phone_call', {
       'to': '600112233',
       'goal': 'Prueba Gemini',
@@ -334,24 +266,17 @@ void main() {
       'provider': 'gemini',
     });
     expect(gemRes.isError, isFalse, reason: gemRes.text);
-    expect(launches.single.arguments, containsAllInOrder(['--provider', 'gemini', '--model', 'gemini-live-1', '--voice', 'Achernar']));
+    expect(gemRes.text, contains('Gemini Live · gemini-live-1'));
+    expect(
+      launches.single.arguments,
+      containsAllInOrder(['--provider', 'gemini', '--model', 'gemini-live-1', '--voice', 'Achernar']),
+    );
     expect(launches.single.environment?['GEMINI_API_KEY'], 'test-gemini-key');
     await launches.single.process.exit(0);
     await Future<void>.delayed(const Duration(milliseconds: 30));
-
-    // Explicit ElevenLabs without elevenlabs.api_key returns a clear vault error.
-    elevenLabsKey = null;
-    final missingEl = await workers.call('phone_call', {
-      'to': '600112233',
-      'goal': 'Prueba ElevenLabs',
-      'title': 'Sin clave',
-      'provider': 'elevenlabs',
-    });
-    expect(missingEl.isError, isTrue);
-    expect(missingEl.text, contains('elevenlabs.api_key'));
   });
 
-  test('falls back to gemini with vault GEMINI_API_KEY, Achernar voice, gemini-live-1 and live progress', () async {
+  test('defaults to gemini with vault GEMINI_API_KEY, Achernar voice, gemini-live-1 and live progress', () async {
     final r = await workers.call('phone_call', {
       'to': '+34 600-11-22-33',
       'goal': 'Confirmar cita del dentista mañana a las 10',
@@ -545,9 +470,8 @@ void main() {
     expect(resume.text, contains('cannot be resumed'));
   });
 
-  test('incoming call listener auto-answers, reports summary + transcript, and yields serial port to outbound calls',
+  test('incoming call listener auto-answers on Gemini Live, reports summary + transcript, and yields serial port',
       () async {
-    elevenLabsKey = 'test-el-key';
     await workers.setIncomingCallsEnabled(true);
 
     expect(workers.incomingCallsEnabled, isTrue);
@@ -558,14 +482,20 @@ void main() {
       containsAllInOrder([
         '--listen',
         '--provider',
-        'elevenlabs',
+        'gemini',
         '--prompt-file',
         '${tmp.path}/projects/minerva/incoming_call_prompt.md',
+        '--lang',
+        'es',
+        '--model',
+        'gemini-live-1',
+        '--voice',
+        'Achernar',
         '--json',
       ]),
     );
-    expect(listenLaunch.environment?['ELEVENLABS_API_KEY'], 'test-el-key');
     expect(listenLaunch.environment?['GEMINI_API_KEY'], 'test-gemini-key');
+    expect(listenLaunch.environment?.containsKey('ELEVENLABS_API_KEY'), isFalse);
 
     // Simulate incoming call: incoming_call -> call_active -> call_ended with transcript JSON.
     final jsonFile = File('${tmp.path}/incoming_1.json')
@@ -580,8 +510,8 @@ void main() {
     listenLaunch.process.emitStdout('${jsonEncode({
       'event': 'incoming_call',
       'from': '+34600112233',
-      'provider': 'elevenlabs',
-      'model': PhoneCallWorker.defaultElevenLabsModel,
+      'provider': 'gemini',
+      'model': PhoneCallWorker.defaultModel,
     })}\n');
     await Future<void>.delayed(const Duration(milliseconds: 25));
 
@@ -606,8 +536,8 @@ void main() {
       'ok': true,
       'direction': 'incoming',
       'from': '+34600112233',
-      'provider': 'elevenlabs',
-      'model': PhoneCallWorker.defaultElevenLabsModel,
+      'provider': 'gemini',
+      'model': PhoneCallWorker.defaultModel,
       'outcome': 'completed',
       'duration_s': 24.0,
       'summary': 'Lead de Acme Studio para automatización de facturas.',
