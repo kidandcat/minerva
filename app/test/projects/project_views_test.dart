@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/main_view.dart';
 import 'package:minerva/app/projects_panel.dart';
+import 'package:minerva/brain/system_prompt.dart';
 import 'package:minerva/display/display.dart';
+import 'package:minerva/display/tool_specs.dart';
 import 'package:minerva/display/display_runner.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/projects/project_views.dart';
@@ -295,6 +297,18 @@ void main() {
       host.handleMessage({'t': 'project_view_dismiss', 'id': 10});
       expect(opened, [10]);
       expect(dismissed, [10]);
+    });
+
+    test('system prompts and show/project_view tool descriptions require trailing buttons node', () {
+      expect(systemPrompt, contains('`project_view` action `add`, or `show` with `project` set'));
+      expect(systemPrompt, contains('ALWAYS end with a `buttons` node'));
+
+      final showSpec = displayToolSpecs.firstWhere((t) => t.name == 'show');
+      expect(showSpec.description, contains('MUST end with `buttons`'));
+
+      expect(ProjectViews.projectViewTool.description, contains('ALWAYS end `add` views with a `buttons` node'));
+      expect(projects.promptSection(), contains('`buttons` node'));
+      expect(projects.workerSection('${tmp.path}/projects/alpha'), contains('`buttons` node'));
     });
   });
 

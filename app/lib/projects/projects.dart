@@ -111,7 +111,8 @@ class Projects {
           'To create one, write $dir/<name>/README.md and set a fitting icon with project_status. When the user '
           'turns to a project, read its README.md; read and update its files with the file tools; start_worker '
           'with project runs a worker inside it; project_status updates the status, stats and icon shown on its card; '
-          'project_view (or show with project) leaves interactive show views/reports waiting on a project card; '
+          'project_view (or show with project) leaves interactive show views/reports waiting on a project card '
+          '(always end them with a `buttons` node of concrete next-step actions); '
           'todo manages generic on-screen to-dos.',
       for (final p in projects) _promptLine(p, statuses[p.name.toLowerCase()] ?? statuses[p.name]),
     ].join('\n');
@@ -134,7 +135,8 @@ class Projects {
       if (path.startsWith('$dir/'))
         'Keep the project\'s docs there up to date with what you learn, decide or change. '
         'When you finish a report, metrics summary, or decision waiting for the user, you can leave an interactive '
-        'show view on the project card with project_view.',
+        'show view on the project card with project_view—always end its body with a `buttons` node offering '
+        'concrete actions the user can tap to decide or launch the next step.',
     ].join('\n');
   }
 }

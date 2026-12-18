@@ -151,6 +151,7 @@ void main() {
     final s = await startWorker();
     expect(await s.tools(), containsAll(['ask_user', 'report_progress', 'computer_use']));
     expect(s.systemPrompt, contains('call ask_user and wait for the answer'));
+    expect(s.systemPrompt, contains('project_view (action add), always end its body with a `buttons` node'));
     final schema = Workers.askTool.inputSchema;
     expect((schema['properties'] as Map).keys, ['question', 'options']);
     expect(schema['required'], ['question']);

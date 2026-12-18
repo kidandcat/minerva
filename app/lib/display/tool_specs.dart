@@ -34,7 +34,7 @@ const String _nodeTypesDoc =
     'checklist{items:[{text,done?}]} | callout{text,title?,tone?:info|ok|warn|error|quote,by?} | '
     'code{text,lang?} | image{url,caption?} | video{url,loop?} | divider | '
     'row|column|grid{children,cols?} | html{html,data?} | graph{nodes,edges,steps?}. '
-    'Live views never scroll (excess shrinks/is cut); project views scroll.';
+    'Live: no scroll; `project`: scrolls.';
 
 final Map<String, dynamic> _nodeSchema = {
   'type': 'object',
@@ -75,8 +75,8 @@ final List<DisplayToolSpec> displayToolSpecs = [
   DisplayToolSpec(
     name: 'show',
     description:
-        'Show a view (or save on project card if `project` set). body:[{type,id?,...}]. '
-        '$_nodeTypesDoc Ordinals 1..N; taps->"[display] ...".',
+        'Show a view (`project` saves on card: MUST end with `buttons` of next actions). '
+        'body:[{type,id?,...}]. $_nodeTypesDoc Ordinals 1..N; taps->"[display] ...".',
     inputSchema: {
       'type': 'object',
       'properties': {

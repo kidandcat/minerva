@@ -19,8 +19,9 @@ class ProjectViews extends ToolProvider with ChangeNotifier {
     'project_view',
     'Leave pending scrollable interactive `show` views/reports on a project card. '
         'Actions: add(project,title,subtitle?,summary?,body?|content?), list(project?,include_dismissed?), dismiss(id), delete(id). '
-        'body: `show` nodes (stats,table,cards,steps,callout,text,kv,chart,chips,buttons,row,column,grid); '
-        'buttons items: str or {label,worker?:{title?,task,project?},message?,dismiss?}.',
+        'body: `show` nodes (stats,table,cards,steps,callout,text,kv,chart,chips,buttons,row,column,grid). '
+        'ALWAYS end `add` views with a `buttons` node of concrete next-step actions '
+        '(items: str or {label,worker?:{title?,task,project?},message?,dismiss?}).',
     {
       'type': 'object',
       'properties': {
