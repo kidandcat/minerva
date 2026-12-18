@@ -82,6 +82,12 @@ class PhoneHost extends ChangeNotifier {
   /// [project] is null, or scoped exclusively to [project]).
   void Function(String? project)? onProactiveTrigger;
 
+  /// The user tapped a pending project view row on the phone to open it as a `show` view.
+  void Function(int id)? onProjectViewOpen;
+
+  /// The user dismissed a pending project view on the phone.
+  void Function(int id)? onProjectViewDismiss;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -185,6 +191,12 @@ class PhoneHost extends ChangeNotifier {
           final project = raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
           onProactiveTrigger?.call(project);
         }
+      case 'project_view_open':
+        final id = (m['id'] as num?)?.toInt();
+        if (active && id != null) onProjectViewOpen?.call(id);
+      case 'project_view_dismiss':
+        final id = (m['id'] as num?)?.toInt();
+        if (active && id != null) onProjectViewDismiss?.call(id);
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }

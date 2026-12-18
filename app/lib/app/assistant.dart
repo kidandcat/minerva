@@ -30,6 +30,7 @@ import '../mcp/mcp_tools.dart';
 import '../mcp/tool_catalog.dart';
 import '../mcp/tool_images.dart';
 import '../presence/presence.dart';
+import '../projects/project_views.dart';
 import '../projects/projects.dart';
 import '../remote/pairing.dart';
 import '../remote/phone_host.dart';
@@ -355,7 +356,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
-  /// Whether proactive Telegram task suggestions are enabled (persisted; default on).
+  /// Whether automatic in-app proactive task suggestions are enabled (persisted; default on).
   @override
   bool get telegramProactive => !ready || store.get(TelegramProactive.enabledKey) != 'false';
 
@@ -398,7 +399,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// The written channel: the user's chat with a Telegram bot (token in the vault).
   Telegram? telegram;
 
-  /// Proactive task suggestions with centered UI cards and optional Telegram launch buttons.
+  /// In-app proactive task suggestions shown on macOS and mobile (never sent to Telegram).
   TelegramProactive? proactive;
 
   final _pendingProposals = ValueNotifier<List<ProactiveProposal>>(const []);
@@ -451,6 +452,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Workers workers;
   late final Routines routines;
   late final Todos todos;
+  late final ProjectViews projectViews;
 
   /// Credentials the brain uses by placeholder without seeing them (design §3.9).
   late final Vault vault;
@@ -588,10 +590,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _clearDisplay();
   }
 
+  ProjectViewItem? _activeProjectView;
+
+  @override
+  int? get activeProjectViewId => _activeProjectView?.id;
+
   /// The view on the display goes away, and from the log the phone and the Mac rebuild it from.
   void _clearDisplay() {
+    final hadPv = _activeProjectView != null;
+    _activeProjectView = null;
     display.callTool('clear', const {});
     _displayLog.record('clear', const {});
+    if (hadPv) _pushState();
     notifyListeners();
   }
 
@@ -782,6 +792,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           fill: vault.substitute, oauth: McpOAuth(VaultOAuthStore(vault)), onSignIn: notify);
       await externalMcp.load();
       projects = Projects('${store.dir}/projects');
+      projectViews = ProjectViews(store: store, projects: projects)..addListener(_pushProjectsSoon);
       final phoneCallAvailable = _phoneCallAvailable = PhoneCallWorker.isAvailable();
       workers = Workers(
         store: store,
@@ -792,6 +803,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           SkillTools(_skillsDir, readOnly: true),
           VaultTools(vault, worker: true, protect: _protectedFiles),
           McpTools(externalMcp, readOnly: true),
+          projectViews,
         ],
         projects: projects,
         scrub: vault.scrubResult,
@@ -860,10 +872,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           dir: '${store.dir}/telegram',
           offset: int.tryParse(store.get('telegram_offset') ?? '') ?? 0,
           onOffset: (o) => store.set('telegram_offset', '$o'),
-          lastSentProactive: store.get(TelegramProactive.lastProactiveKey) == '1',
-          onLastSentProactive: (p) => store.set(TelegramProactive.lastProactiveKey, p ? '1' : null),
           onMessage: _onTelegram,
-          onCallbackQuery: _onTelegramCallback,
           // Same recognizer as the mic (started before polling begins).
           transcribe: (path) async => _listener.transcribe(await AudioFile.decode(path)),
         )..addListener(notifyListeners);
@@ -879,6 +888,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         workers,
         routines,
         todos,
+        projectViews,
         if (webhooks != null) WebhookTools(webhooks!),
         if (telegram != null) TelegramTools(telegram!, protect: _protectedFiles),
         CameraTools(
@@ -967,7 +977,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         store: store,
         projects: projects,
         todos: todos,
-        telegram: telegram,
         usage: usage,
         runningWorkersCount: () => workers.runningCount,
         isAssistantBusy: () => busy || _userSpeaking,
@@ -1657,6 +1666,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onProactiveLaunch = ((id) => unawaited(launchProactiveProposal(id)))
       ..onProactiveDismiss = dismissProactiveProposal
       ..onProactiveTrigger = ((project) => unawaited(triggerProactiveNow(project: project)))
+      ..onProjectViewOpen = ((id) => unawaited(openProjectView(id, pushToPhone: false)))
+      ..onProjectViewDismiss = dismissProjectView
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1771,6 +1782,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'can_cancel': canCancelListening,
       'proactive_generating': _generatingProactive.value,
       'proactive_generating_project': _generatingProactiveProject.value,
+      'active_project_view': _activeProjectView?.id,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });
@@ -2248,12 +2260,52 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   void _onDisplayEvent(String event) {
     proactive?.recordUserActivity();
+    final pv = _activeProjectView;
+    if (pv != null) {
+      final action = ProjectViews.matchButtonAction(pv, event);
+      if (action != null) {
+        if (action.launchesWorker) {
+          final targetProject = action.workerProject ?? pv.project;
+          final cwd = targetProject.isNotEmpty ? projects.resolve(targetProject) : null;
+          if (action.dismiss != false) {
+            projectViews.dismiss(pv.id);
+          }
+          unawaited(workers.start(
+            action.workerTitle ?? action.label,
+            action.workerTask!,
+            cwd: cwd,
+            origin: 'Project view #${pv.id}: ${pv.title}',
+          ));
+          unawaited(_toIdle());
+          return;
+        }
+        if (action.dismissOnly) {
+          dismissProjectView(pv.id);
+          return;
+        }
+        if (action.sendsMessage) {
+          if (action.dismiss == true) {
+            projectViews.dismiss(pv.id);
+          }
+          if (busy) {
+            _stopTurn();
+            _carry = '';
+          }
+          _turnSpeechEnd = null;
+          _ask('[display] [project: ${pv.project}] ${action.message!}');
+          return;
+        }
+      }
+    }
     if (busy) {
       _stopTurn();
       _carry = '';
     }
     _turnSpeechEnd = null;
-    _ask(event);
+    final forwarded = pv != null && event.startsWith('[display] ')
+        ? '[display] [project: ${pv.project}] ${event.substring('[display] '.length)}'
+        : event;
+    _ask(forwarded);
   }
 
   /// A credential typed in a vault form (here or on the phone): its values go to the vault, and
@@ -2620,11 +2672,42 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _drainNotices();
   }
 
-  /// An inline button click from the user on Telegram (e.g. launching a proactive proposal).
-  Future<void> _onTelegramCallback(TelegramCallbackQuery query) async {
-    _lastOnTelegram = true;
+  @override
+  Future<void> openProjectView(int id, {bool pushToPhone = true}) async {
+    if (!ready || _disposed) return;
     proactive?.recordUserActivity();
-    await proactive?.handleCallbackQuery(query);
+    final item = projectViews.byId(id);
+    if (item == null) return;
+    _activeProjectView = item;
+    if (!onPhone) await _useMac(false);
+    if (pushToPhone && onPhone) {
+      await _onPhoneTool('show', item.view);
+    } else {
+      await DisplayRunner.run(display, 'show', item.view);
+      _displayLog.record('show', item.view);
+    }
+    _pushState();
+    notifyListeners();
+  }
+
+  @override
+  void dismissProjectView(int id) {
+    if (!ready || _disposed) return;
+    proactive?.recordUserActivity();
+    projectViews.dismiss(id);
+    if (_activeProjectView?.id == id) {
+      goHome();
+    }
+  }
+
+  @override
+  void dismissActiveProjectView() {
+    final id = _activeProjectView?.id;
+    if (id == null) {
+      goHome();
+      return;
+    }
+    dismissProjectView(id);
   }
 
   @override
@@ -2736,13 +2819,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           return null;
         }
         if (res.error != null) {
-          debugPrint('telegram proactive: brain error (${choice.provider.name}): ${res.error}');
+          debugPrint('proactive: brain error (${choice.provider.name}): ${res.error}');
           return null;
         }
         final out = res.result.trim().isNotEmpty ? res.result.trim() : text.toString().trim();
         return out.isEmpty ? null : out;
       } catch (e) {
-        debugPrint('telegram proactive: generator error (${choice.provider.name}): $e');
+        debugPrint('proactive: generator error (${choice.provider.name}): $e');
         return null;
       } finally {
         await sub?.cancel();
@@ -2967,7 +3050,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       await _useMac(orb);
       return ToolResult(orb ? 'ok: the window is the orb.' : 'ok: the window is back.');
     }
-    if (_showingTools.contains(name)) await _useMac(false);
+    if (name == 'show' && args['project'] is String && (args['project'] as String).trim().isNotEmpty) {
+      display.cancelPartial();
+      if (onPhone) phone?.cancelPartial();
+      final saved = projectViews.addFromShowArgs(args);
+      if (saved.error != null) return ToolResult.error(saved.error!);
+      return ToolResult('ok: saved pending view #${saved.id} on project ${saved.project}');
+    }
+    if (_showingTools.contains(name)) {
+      if (_activeProjectView != null) {
+        _activeProjectView = null;
+        _pushState();
+      }
+      await _useMac(false);
+    }
     if (onPhone) {
       final r = await _onPhoneTool(name, args);
       if (r != null) return r;
@@ -2983,9 +3079,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// The work went to a worker: Minerva goes back to its idle screen. The view on screen is
   /// cleared, here and on the phone, and the full view comes back, as with minerva_window full.
   Future<void> _toIdle() async {
+    final hadPv = _activeProjectView != null;
+    _activeProjectView = null;
     if (onPhone) await _onPhoneTool('clear', const {});
     display.callTool('clear', const {});
     _displayLog.record('clear', const {});
+    if (hadPv) _pushState();
     if (onPhone || !window.open) return notifyListeners();
     await _useMac(false);
     if (window.overlay) await window.setOverlay(false);
@@ -3269,6 +3368,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (ready) {
       usage.dispose();
       todos.dispose();
+      projectViews.dispose();
       routines.dispose();
       workers.dispose();
       _brainSub?.cancel();

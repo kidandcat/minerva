@@ -321,6 +321,7 @@ class StatusBar extends StatelessWidget {
   static const height = 52.0;
 
   static const homeKey = ValueKey('home-button');
+  static const dismissProjectViewKey = ValueKey('dismiss-project-view-button');
   static const micMutedKey = ValueKey('mic-muted-note');
 
   final AssistantUi assistant;
@@ -354,21 +355,46 @@ class StatusBar extends StatelessWidget {
         padding: EdgeInsets.symmetric(horizontal: narrow ? 4 : 16),
         child: Row(
           children: [
-            ?leading,
+            if (leading != null && !(narrow && onHome != null)) leading!,
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 250),
               child: onHome == null
                   ? const SizedBox.shrink()
                   : Padding(
-                      padding: EdgeInsets.only(left: leading == null ? 0 : 8),
-                      child: IconButton(
-                        key: StatusBar.homeKey,
-                        tooltip: l.goHome,
-                        onPressed: onHome,
-                        iconSize: 20,
-                        color: Colors.white38,
-                        hoverColor: const Color(0x1FFFFFFF),
-                        icon: const Icon(Icons.home_outlined),
+                      padding: EdgeInsets.only(left: leading == null || narrow ? 0 : 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: StatusBar.homeKey,
+                            tooltip: l.goHome,
+                            onPressed: onHome,
+                            iconSize: 20,
+                            padding: narrow ? EdgeInsets.zero : null,
+                            constraints: narrow ? const BoxConstraints.tightFor(width: 36, height: 36) : null,
+                            style: narrow
+                                ? const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
+                                : null,
+                            color: Colors.white38,
+                            hoverColor: const Color(0x1FFFFFFF),
+                            icon: const Icon(Icons.home_outlined),
+                          ),
+                          if (a.activeProjectViewId != null)
+                            IconButton(
+                              key: StatusBar.dismissProjectViewKey,
+                              tooltip: l.projectViewDismissAndCloseTooltip,
+                              onPressed: a.dismissActiveProjectView,
+                              iconSize: 19,
+                              padding: narrow ? EdgeInsets.zero : null,
+                              constraints: narrow ? const BoxConstraints.tightFor(width: 36, height: 36) : null,
+                              style: narrow
+                                  ? const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
+                                  : null,
+                              color: kAccent,
+                              hoverColor: const Color(0x1FFFFFFF),
+                              icon: const Icon(Icons.delete_outline_rounded),
+                            ),
+                        ],
                       ),
                     ),
             ),

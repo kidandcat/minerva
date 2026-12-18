@@ -26,10 +26,14 @@ class ProactiveTriggerButton extends StatelessWidget {
         builder: (context, generating, _) {
           final l = AppLocalizations.of(context);
           final enabled = assistant.ready && !generating;
+          final narrow = MediaQuery.sizeOf(context).width < 600;
           return ExcludeFocus(
             child: IconButton(
               key: buttonKey,
               tooltip: generating ? l.proactiveTriggerGenerating : l.proactiveTriggerTooltip,
+              padding: narrow ? EdgeInsets.zero : null,
+              constraints: narrow ? const BoxConstraints.tightFor(width: 38, height: 38) : null,
+              style: narrow ? const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap) : null,
               onPressed: enabled ? () => unawaited(assistant.triggerProactiveNow()) : null,
               icon: generating
                   ? const SizedBox.square(

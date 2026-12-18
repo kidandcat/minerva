@@ -970,11 +970,11 @@ class AppLocalizationsEs extends AppLocalizations {
       'Toca para usar esta Minerva en el asistente de Android';
 
   @override
-  String get proactiveTelegramTitle => 'Proactividad en Telegram';
+  String get proactiveTelegramTitle => 'Sugerencias proactivas';
 
   @override
   String get proactiveTelegramHelp =>
-      'Sugerir hasta 4 tareas por Telegram tras 1 h sin actividad si los límites semanales están en verde';
+      'Sugerir hasta 4 tareas en Minerva tras 1 h sin actividad si los límites semanales están en verde';
 
   @override
   String get proactiveTriggerTooltip => 'Sugerir tareas ahora';
@@ -1026,4 +1026,16 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get proactiveCardGenericProject => 'General';
+
+  @override
+  String get proactiveSectionTitle => 'Sugerencias proactivas';
+
+  @override
+  String get projectViewOpenTooltip => 'Abrir vista';
+
+  @override
+  String get projectViewDismissTooltip => 'Descartar';
+
+  @override
+  String get projectViewDismissAndCloseTooltip => 'Descartar y cerrar vista';
 }

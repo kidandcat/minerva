@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../app/main_view.dart';
+import '../app/proactive_proposals_panel.dart';
 import '../app/pin_pad.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
@@ -778,8 +779,12 @@ class _FocusedHostDisplay extends StatelessWidget {
                   )
                 : null,
             actions: [
+              if (a.ready) ProactiveTriggerButton(assistant: a),
               IconButton(
                 tooltip: l.projectsPage,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+                style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                 icon: Badge(
                   isLabelVisible: a.ready && running > 0,
                   backgroundColor: kPresenceWorkerAccent,

@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app/main_view.dart';
+import '../app/proactive_proposals_panel.dart';
 import '../app/settings.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
@@ -684,15 +685,22 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
                 )
               : null,
           actions: [
+            if (a.ready) ProactiveTriggerButton(assistant: a),
             _ProjectsButton(assistant: a),
             IconButton(
               tooltip: AppLocalizations.of(context).settings,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
               icon: const Icon(Icons.tune, color: Colors.white54),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => RemoteSettingsPage(assistant: a)),
               ),
             ),
             PopupMenuButton<String>(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+              style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
               icon: const Icon(Icons.more_vert, color: Colors.white54),
               onSelected: (v) {
                 if (v == 'hosts') _openHostsManager();
@@ -731,6 +739,9 @@ class _ProjectsButton extends StatelessWidget {
     final running = a.projects.known ? a.projects.runningCount : a.backgroundJobs;
     return IconButton(
       tooltip: AppLocalizations.of(context).projectsPage,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+      style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
       icon: Badge(
         isLabelVisible: a.ready && running > 0,
         backgroundColor: kPresenceWorkerAccent,

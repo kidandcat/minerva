@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../store/store.dart';
@@ -98,6 +100,48 @@ class SentProjects extends ChangeNotifier {
           stats: p.stats,
           icon: p.icon,
           todos: [for (final t in p.todos) if (t.id != id) t],
+          pendingViews: p.pendingViews,
+          modified: p.modified,
+          worker: p.worker,
+          runningWorkers: p.runningWorkers,
+        ));
+      } else {
+        nextProjects.add(p);
+      }
+    }
+    if (changed) {
+      projects = nextProjects;
+      notifyListeners();
+    }
+  }
+
+  /// Looks up pending project view [id] in the latest synced board.
+  ProjectViewItem? findProjectView(int id) {
+    for (final p in projects) {
+      for (final v in p.pendingViews) {
+        if (v.id == id) return v;
+      }
+    }
+    return null;
+  }
+
+  /// Optimistically removes pending project view [id] when the user dismisses it on the phone,
+  /// before the desktop pushes back the authoritative board.
+  void dismissProjectViewLocal(int id) {
+    var changed = false;
+    final nextProjects = <ProjectInfo>[];
+    for (final p in projects) {
+      if (p.pendingViews.any((v) => v.id == id)) {
+        changed = true;
+        nextProjects.add(ProjectInfo(
+          name: p.name,
+          summary: p.summary,
+          status: p.status,
+          statusUpdated: p.statusUpdated,
+          stats: p.stats,
+          icon: p.icon,
+          todos: p.todos,
+          pendingViews: [for (final v in p.pendingViews) if (v.id != id) v],
           modified: p.modified,
           worker: p.worker,
           runningWorkers: p.runningWorkers,
@@ -148,6 +192,8 @@ class SentProjects extends ChangeNotifier {
   static const maxTodoChars = 1000;
   static const maxProposalWhyChars = 1000;
   static const maxProposalPromptChars = 4000;
+  static const maxProjectViewsPerProject = 10;
+  static const maxProjectViewJsonChars = 24000;
 
   static String? _cut(String? s, int most) {
     if (s == null) return null;
@@ -199,6 +245,10 @@ class SentProjects extends ChangeNotifier {
         if (p.stats != null && p.stats!.trim().isNotEmpty) 'stats': _cut(p.stats, maxStatsChars),
         if (p.icon != null && p.icon!.isNotEmpty) 'icon': p.icon,
         if (p.todos.isNotEmpty) 'todos': [for (final t in p.todos) todoToJson(t)],
+        if (p.pendingViews.isNotEmpty)
+          'views': [
+            for (final v in p.pendingViews.take(maxProjectViewsPerProject)) ?projectViewToJson(v),
+          ],
         'modified': p.modified.millisecondsSinceEpoch,
         // Its latest worker when none runs (the running ones are in `running`).
         if (p.worker != null && p.runningWorkers.isEmpty) 'worker': workerToJson(p.worker!),
@@ -218,6 +268,10 @@ class SentProjects extends ChangeNotifier {
         for (final t in j['todos'] is List ? j['todos'] as List : const [])
           ?todoFromJson(t, project: name),
       ];
+      final views = [
+        for (final v in j['views'] is List ? j['views'] as List : const [])
+          ?projectViewFromJson(v, project: name),
+      ];
       return ProjectInfo(
         name: name,
         summary: j['summary'] is String ? j['summary'] as String : '',
@@ -226,6 +280,7 @@ class SentProjects extends ChangeNotifier {
         stats: rawStats != null && rawStats.isNotEmpty ? rawStats : null,
         icon: rawIcon != null && rawIcon.isNotEmpty ? rawIcon : null,
         todos: todos,
+        pendingViews: views,
         modified: DateTime.fromMillisecondsSinceEpoch(modified.toInt()),
         worker: running.isNotEmpty ? running.first : workerFromJson(j['worker']),
         runningWorkers: running,
@@ -274,6 +329,50 @@ class SentProjects extends ChangeNotifier {
         prompt: j['prompt'] is String ? j['prompt'] as String : '',
         status: 'pending',
         createdAt: created is num ? DateTime.fromMillisecondsSinceEpoch(created.toInt()) : DateTime.fromMillisecondsSinceEpoch(0),
+      );
+    }
+    return null;
+  }
+
+  static Map<String, Object?>? projectViewToJson(ProjectViewItem v) {
+    final encoded = jsonEncode(v.view);
+    if (encoded.length > maxProjectViewJsonChars) {
+      // Fallback to a compact text summary if a view somehow exceeds the wire budget.
+      return {
+        'id': v.id,
+        'title': _cut(v.title, maxTitleChars),
+        if (v.summary.trim().isNotEmpty) 'summary': _cut(v.summary, maxSummaryChars),
+        'view': {
+          'title': _cut(v.title, maxTitleChars),
+          'body': [
+            {'type': 'text', 'text': _cut(v.label, maxResultChars)},
+          ],
+        },
+        'created_at': v.createdAt.millisecondsSinceEpoch,
+      };
+    }
+    return {
+      'id': v.id,
+      'title': _cut(v.title, maxTitleChars),
+      if (v.summary.trim().isNotEmpty) 'summary': _cut(v.summary, maxSummaryChars),
+      'view': v.view,
+      'created_at': v.createdAt.millisecondsSinceEpoch,
+    };
+  }
+
+  static ProjectViewItem? projectViewFromJson(Object? j, {required String project}) {
+    if (j case {'id': final num id, 'title': final String title, 'view': final Map view}) {
+      final created = j['created_at'];
+      return ProjectViewItem(
+        id: id.toInt(),
+        project: project,
+        title: title,
+        summary: j['summary'] is String ? j['summary'] as String : '',
+        view: Map<String, dynamic>.from(view),
+        status: 'pending',
+        createdAt: created is num
+            ? DateTime.fromMillisecondsSinceEpoch(created.toInt())
+            : DateTime.fromMillisecondsSinceEpoch(0),
       );
     }
     return null;

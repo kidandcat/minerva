@@ -76,7 +76,7 @@ abstract interface class AssistantSettings implements Listenable {
   int get voice;
   void setVoice(int voice);
 
-  /// Whether Minerva proactively sends task suggestions with launch buttons on Telegram when idle
+  /// Whether Minerva automatically generates proactive task suggestions inside the app when idle
   /// and weekly usage limits are green (default `true`).
   bool get telegramProactive;
   void setTelegramProactive(bool enabled);

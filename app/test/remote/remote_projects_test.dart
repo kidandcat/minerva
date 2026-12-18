@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/project_status_text.dart';
+import 'package:minerva/app/proactive_proposals_panel.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/settings.dart';
 import 'package:minerva/app/workers_panel.dart';
@@ -10,6 +11,7 @@ import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/remote/remote_projects.dart';
 import 'package:minerva/remote/sent_projects.dart';
+import 'package:minerva/store/store.dart';
 import 'package:minerva/workers/workers.dart';
 
 final _t0 = DateTime(2026, 12, 3, 10);
@@ -751,6 +753,173 @@ void main() {
     a.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': false, 'proactive_generating_project': null});
     await tester.pump();
     expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('RemoteProjectsPage shows proactive proposals section, expands on tap, launches/dismisses, and AppBar lightbulb triggers',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final sent = <Map<String, Object?>>[];
+    final a = RemoteAssistant(relay: 'ws://127.0.0.1:1', key: 'k' * 32)..onSendForTest = sent.add;
+    addTearDown(a.dispose);
+
+    a.handleMessage({'t': 'hello', 'rate': 24000});
+    a.handleMessage(jsonDecode(jsonEncode({
+      't': 'projects',
+      ...SentProjects.message(
+        [ProjectInfo(name: 'alpha', summary: 'App', status: 'Estable', modified: _t0)],
+        const [],
+        proposals: [
+          ProactiveProposal(
+            id: 51,
+            title: 'Auditar rendimiento móvil',
+            project: 'alpha',
+            why: 'Detectamos una regresión en arranque en frío.',
+            prompt: 'Perfila el arranque en frío de alpha y propone mejoras.',
+            status: 'pending',
+            createdAt: _t0,
+          ),
+          ProactiveProposal(
+            id: 52,
+            title: 'Actualizar changelog',
+            project: '',
+            why: 'Faltan notas de la última versión.',
+            prompt: 'Redacta el changelog de la semana.',
+            status: 'pending',
+            createdAt: _t0,
+          ),
+        ],
+      ),
+    })) as Map<String, dynamic>);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(RemoteProjectsPage.proactiveSectionKey), findsOneWidget);
+    expect(find.byKey(ProactiveProposalCard.cardKey(51)), findsOneWidget);
+    expect(find.byKey(ProactiveProposalCard.cardKey(52)), findsOneWidget);
+
+    // Tap proposal #51 to expand and see its full task prompt.
+    expect(find.byKey(ProactiveProposalCard.promptKey(51)), findsNothing);
+    await tester.tap(find.byKey(ProactiveProposalCard.whyKey(51)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ProactiveProposalCard.promptKey(51)), findsOneWidget);
+    expect(find.textContaining('Perfila el arranque en frío'), findsOneWidget);
+
+    // Tap Launch on #51 -> optimistically removed & sends proactive_launch.
+    await tester.tap(find.byKey(ProactiveProposalCard.launchKey(51)));
+    await tester.pumpAndSettle();
+    expect(sent.last, {'t': 'proactive_launch', 'id': 51});
+    expect(find.byKey(ProactiveProposalCard.cardKey(51)), findsNothing);
+
+    // Tap Dismiss on #52 -> optimistically removed & sends proactive_dismiss; section disappears.
+    await tester.tap(find.byKey(ProactiveProposalCard.dismissKey(52)));
+    await tester.pumpAndSettle();
+    expect(sent.last, {'t': 'proactive_dismiss', 'id': 52});
+    expect(find.byKey(RemoteProjectsPage.proactiveSectionKey), findsNothing);
+
+    // Tap AppBar lightbulb -> sends global proactive_trigger.
+    await tester.tap(find.byKey(ProactiveTriggerButton.buttonKey));
+    await tester.pump();
+    expect(sent.last, {'t': 'proactive_trigger'});
+    a.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': false});
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('RemoteProjectsPage opens pending project view as show view and dismisses with × without expanding card',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final sent = <Map<String, Object?>>[];
+    final a = RemoteAssistant(relay: 'ws://127.0.0.1:1', key: 'k' * 32)..onSendForTest = sent.add;
+    addTearDown(a.dispose);
+
+    a.handleMessage({'t': 'hello', 'rate': 24000});
+    a.handleMessage(jsonDecode(jsonEncode({
+      't': 'projects',
+      ...SentProjects.message(
+        [
+          ProjectInfo(
+            name: 'alpha',
+            summary: 'App',
+            stats: ':live: 2.0',
+            status: 'Estado distinto suficientemente largo como para expandir la tarjeta si se pulsa el cuerpo.',
+            modified: _t0,
+            pendingViews: [
+              ProjectViewItem(
+                id: 81,
+                project: 'alpha',
+                title: 'Informe semanal',
+                summary: 'Métricas Q4 listas',
+                view: {
+                  'title': 'Informe semanal',
+                  'body': [
+                    {'type': 'callout', 'tone': 'ok', 'text': 'Todo en verde.'},
+                    {'type': 'buttons', 'items': ['Desplegar', 'Esperar']},
+                  ],
+                },
+                createdAt: _t0,
+              ),
+              ProjectViewItem(
+                id: 82,
+                project: 'alpha',
+                title: 'Revisión de costes',
+                view: {
+                  'title': 'Revisión de costes',
+                  'body': [
+                    {'type': 'text', 'text': 'Ahorro del 18%.'},
+                  ],
+                },
+                createdAt: _t0,
+              ),
+            ],
+          ),
+        ],
+        const [],
+      ),
+    })) as Map<String, dynamic>);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Métricas Q4 listas'), findsOneWidget);
+    expect(find.text('Revisión de costes'), findsOneWidget);
+
+    // Tap × on #82 -> dismisses optimistically, sends project_view_dismiss, does NOT expand card or open display.
+    await tester.tap(find.byKey(ProjectCard.viewDismissKey(82)));
+    await tester.pumpAndSettle();
+    expect(sent, [{'t': 'project_view_dismiss', 'id': 82}]);
+    expect(find.text('Revisión de costes'), findsNothing);
+    expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+    expect(a.display.isEmpty, isTrue);
+
+    // Tap row #81 -> opens real show view on a.display immediately, sets activeProjectViewId, sends project_view_open.
+    await tester.tap(find.text('Métricas Q4 listas'));
+    await tester.pumpAndSettle();
+    expect(sent.last, {'t': 'project_view_open', 'id': 81});
+    expect(a.display.isEmpty, isFalse);
+    expect(a.display.current?.title, 'Informe semanal');
+    expect(a.activeProjectViewId, 81);
+    expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());
   });

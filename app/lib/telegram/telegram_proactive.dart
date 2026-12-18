@@ -10,14 +10,12 @@ import '../store/store.dart';
 import '../todos/todos.dart';
 import '../usage/usage.dart';
 import '../workers/workers.dart';
-import 'telegram.dart';
 
 /// Why a proactive suggestion cycle was skipped at 0 tokens.
 enum ProactiveBlockReason {
   disabled,
-  telegramUnreachable,
   quietHours,
-  lastMessageProactive,
+  pendingProposals,
   workerRunning,
   assistantBusy,
   recentWorker,
@@ -47,7 +45,7 @@ class ProactiveSuggestion {
   final String prompt;
 }
 
-/// Result of a single [TelegramProactive.checkAndSuggest] run.
+/// Result of a single [TelegramProactive.checkAndSuggest] or [TelegramProactive.triggerNow] run.
 class ProactiveCheckResult {
   const ProactiveCheckResult({
     this.blockedBy,
@@ -64,21 +62,24 @@ class ProactiveCheckResult {
   bool get didSend => sent.isNotEmpty;
 }
 
-/// Proactive Telegram suggestions with one-tap worker launch buttons.
+/// In-app proactive task suggestions shown exclusively inside Minerva (macOS and mobile).
 ///
 /// Periodically runs a cheap 0-token check and only invokes the LLM when ALL conditions hold:
 /// 1. Feature toggle enabled (persisted under [enabledKey], default `true`).
-/// 2. Telegram is reachable and outside local quiet hours (`00:00–08:00` by default).
-/// 3. Strict anti-spam: the last Telegram message sent by Minerva is NOT already proactive.
+/// 2. Outside local quiet hours (`00:00–08:00` by default).
+/// 3. Local anti-spam guard: no pending (`status == 'pending'`) proposals are already waiting in
+///    Minerva for the user to launch or dismiss.
 /// 4. No worker is running, assistant is idle, and at least [idleThreshold] (1 h) has elapsed since
 ///    both the last finished worker and the last user message/activity.
 /// 5. Weekly usage limits are green (reusing [areWeeklyLimitsGreen] from `usage.dart`).
+///
+/// Suggestions are NEVER sent to Telegram; they are persisted locally in [store] and rendered
+/// exclusively inside Minerva's macOS and mobile interfaces.
 class TelegramProactive {
   TelegramProactive({
     required this.store,
     required this.projects,
     required this.todos,
-    required this.telegram,
     required this.usage,
     required this.runningWorkersCount,
     required this.isAssistantBusy,
@@ -100,13 +101,6 @@ class TelegramProactive {
   /// Store `kv` key for the Settings toggle (`'false'` when disabled; null / anything else is on).
   static const enabledKey = 'telegram_proactive';
 
-  /// Store `kv` key for persisting whether the latest Telegram activity was proactive.
-  static const lastProactiveKey = 'telegram_last_proactive';
-
-  /// Callback data prefixes for inline launch buttons (Telegram caps `callback_data` at 64 bytes).
-  static const launchPrefix = 'proactive:launch:';
-  static const donePrefix = 'proactive:done:';
-
   static const _maxProjectsInPrompt = 12;
   static const _maxStatusChars = 1000;
   static const _maxReadmeChars = 1000;
@@ -116,7 +110,6 @@ class TelegramProactive {
   final Store store;
   final Projects projects;
   final Todos todos;
-  final Telegram? telegram;
   final UsageSource usage;
   final int Function() runningWorkersCount;
   final bool Function() isAssistantBusy;
@@ -165,7 +158,7 @@ class TelegramProactive {
     _timer = Timer.periodic(checkInterval, (_) => unawaited(checkAndSuggest()));
   }
 
-  /// Records live user interaction (voice, display, Telegram message or button tap) immediately so
+  /// Records live user interaction (voice, display, card action, or chat message) immediately so
   /// queued turns still count toward the idle window.
   void recordUserActivity([DateTime? at]) {
     final t = at ?? _clock();
@@ -191,15 +184,13 @@ class TelegramProactive {
     return dbLast.isAfter(memLast) ? dbLast : memLast;
   }
 
-  /// Cheap 0-token gate check. Returns `null` when eligible to generate and send suggestions, or
-  /// the first [ProactiveBlockReason] blocking execution.
+  /// Cheap 0-token gate check. Returns `null` when eligible to generate suggestions for Minerva,
+  /// or the first [ProactiveBlockReason] blocking execution.
   ProactiveBlockReason? checkEligibility({DateTime? at, bool ignoreCooldown = false}) {
     final now = at ?? _clock();
     if (!isEnabled()) return ProactiveBlockReason.disabled;
-    final tg = telegram;
-    if (tg == null || !tg.reachable) return ProactiveBlockReason.telegramUnreachable;
     if (isQuietHours(now)) return ProactiveBlockReason.quietHours;
-    if (tg.lastSentProactive) return ProactiveBlockReason.lastMessageProactive;
+    if (store.hasPendingProactiveProposals()) return ProactiveBlockReason.pendingProposals;
     if (runningWorkersCount() > 0) return ProactiveBlockReason.workerRunning;
     if (isAssistantBusy()) return ProactiveBlockReason.assistantBusy;
 
@@ -229,15 +220,15 @@ class TelegramProactive {
   Future<ProactiveCheckResult> checkAndSuggest() => _run(manual: false);
 
   /// Manually triggers proactive task suggestion generation on demand, ignoring automatic
-  /// eligibility gates (idle threshold, quiet hours, `lastSentProactive`, weekly limits, running
-  /// workers, assistant busy, settings toggle, and Telegram reachability).
+  /// eligibility gates (idle threshold, quiet hours, pending proposals guard, weekly limits,
+  /// running workers, assistant busy, and settings toggle).
   ///
   /// When [project] is provided (non-empty), inspects ONLY that project (`README.md`, `STATUS.md`,
-  /// status, stats, and project to-dos) and strictly generates up to [maxSuggestions] proposals
-  /// exclusively for that project.
+  /// status, stats, pending views, and project to-dos) and strictly generates up to [maxSuggestions]
+  /// proposals exclusively for that project.
   ///
-  /// Persists the new proposals so Minerva displays centered cards immediately, and also sends
-  /// them to Telegram when reachable. Concurrent calls while already generating are ignored.
+  /// Persists the new proposals so Minerva displays cards immediately on macOS and mobile.
+  /// Never sends anything to Telegram. Concurrent calls while already generating are ignored.
   Future<ProactiveCheckResult> triggerNow({String? project}) {
     if (_disposed) {
       return Future.value(const ProactiveCheckResult(blockedBy: ProactiveBlockReason.disabled));
@@ -316,9 +307,6 @@ class TelegramProactive {
 
       final sent = <ProactiveProposal>[];
       final nowMs = _clock().millisecondsSinceEpoch;
-      final launchLabel = strings.proactiveButtonLaunch;
-      final tg = telegram;
-      final canSendTelegram = tg != null && tg.reachable;
       for (final s in suggestions) {
         final id = store.addProactiveProposal(
           title: s.title,
@@ -327,23 +315,13 @@ class TelegramProactive {
           prompt: s.prompt,
           createdAt: nowMs,
         );
-        if (canSendTelegram) {
-          final msgId = await tg.sendInteractive(
-            formatProposalMessage(s),
-            replyMarkup: launchMarkup(id, label: launchLabel),
-            proactive: true,
-          );
-          if (msgId != null) {
-            store.setProactiveProposalMessageId(id, msgId);
-          }
-        }
         final stored = store.proactiveProposalById(id);
         if (stored != null) sent.add(stored);
       }
       _cooldownUntil = null;
       return ProactiveCheckResult(sent: sent);
     } catch (e) {
-      debugPrint('telegram proactive: generation failed: $e');
+      debugPrint('proactive: generation failed: $e');
       if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
       return const ProactiveCheckResult(failed: true);
     } finally {
@@ -354,8 +332,7 @@ class TelegramProactive {
     }
   }
 
-  /// Atomically claims and launches proposal [id] from Minerva's UI (macOS or phone), updating
-  /// its Telegram inline button to `✅ Lanzada` if the proposal was also sent to Telegram.
+  /// Atomically claims and launches proposal [id] from Minerva's UI (macOS or phone).
   /// Returns the launched worker id, or null if the proposal was unavailable or failed to start.
   Future<int?> launchProposal(int id, {String? origin}) async {
     recordUserActivity();
@@ -384,15 +361,9 @@ class TelegramProactive {
         workerId: wid,
         launchedAt: _clock().millisecondsSinceEpoch,
       );
-      if (proposal.telegramMessageId != null && telegram != null) {
-        await telegram!.editMessageReplyMarkup(
-          proposal.telegramMessageId!,
-          replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
-        );
-      }
       return wid;
     } catch (e) {
-      debugPrint('telegram proactive: failed to launch worker for proposal ${proposal.id}: $e');
+      debugPrint('proactive: failed to launch worker for proposal ${proposal.id}: $e');
       store.revertProactiveProposalPending(proposal.id);
       return null;
     }
@@ -404,89 +375,12 @@ class TelegramProactive {
     return store.dismissProactiveProposal(id);
   }
 
-  /// Handles Telegram inline keyboard clicks for proactive launch buttons. Returns true if the
-  /// callback query belonged to this feature.
-  Future<bool> handleCallbackQuery(TelegramCallbackQuery query) async {
-    final tg = telegram;
-    if (tg == null) return false;
-    final data = query.data.trim();
-    if (data.startsWith(donePrefix)) {
-      await tg.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
-      return true;
-    }
-    if (!data.startsWith(launchPrefix)) return false;
-
-    recordUserActivity();
-    final id = int.tryParse(data.substring(launchPrefix.length));
-    final proposal = id == null ? null : store.proactiveProposalById(id);
-    if (proposal == null) {
-      await tg.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
-      return true;
-    }
-
-    final messageId = query.messageId ?? proposal.telegramMessageId;
-    if (!store.claimProactiveProposal(proposal.id)) {
-      final current = store.proactiveProposalById(proposal.id);
-      if (current != null && current.isDismissed) {
-        await tg.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
-        if (messageId != null) {
-          await tg.editMessageReplyMarkup(messageId);
-        }
-        return true;
-      }
-      await tg.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
-      if (messageId != null) {
-        await tg.editMessageReplyMarkup(
-          messageId,
-          replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
-        );
-      }
-      return true;
-    }
-
-    String? cwd;
-    if (proposal.project.isNotEmpty) {
-      cwd = projects.resolve(proposal.project);
-      if (cwd == null) {
-        store.revertProactiveProposalPending(proposal.id);
-        await tg.answerCallbackQuery(query.id, text: strings.proactiveProjectMissing, showAlert: true);
-        return true;
-      }
-    }
-
-    try {
-      final wid = await startWorker(
-        proposal.title,
-        proposal.prompt,
-        cwd: cwd,
-        origin: 'Telegram proactive proposal #${proposal.id}',
-      );
-      store.markProactiveProposalLaunched(
-        proposal.id,
-        workerId: wid,
-        launchedAt: _clock().millisecondsSinceEpoch,
-      );
-      await tg.answerCallbackQuery(query.id, text: strings.proactiveLaunchedToast(wid));
-      if (messageId != null) {
-        await tg.editMessageReplyMarkup(
-          messageId,
-          replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
-        );
-      }
-    } catch (e) {
-      debugPrint('telegram proactive: failed to launch worker for proposal ${proposal.id}: $e');
-      store.revertProactiveProposalPending(proposal.id);
-      await tg.answerCallbackQuery(query.id, text: strings.proactiveLaunchFailed, showAlert: true);
-    }
-    return true;
-  }
-
   /// Builds a compact context prompt from active projects (`STATUS.md`, `README.md`, status, stats,
-  /// open project to-dos), generic open to-dos, and recent proactive proposals.
+  /// pending views/reports, open project to-dos), generic open to-dos, and recent proposals.
   ///
-  /// When [project] is provided (non-empty), includes ONLY that project's metadata, docs, open
-  /// to-dos, and recent proposals (omitting all other projects and generic to-dos). Returns null
-  /// when the requested project cannot be resolved or there is no context to inspect.
+  /// When [project] is provided (non-empty), includes ONLY that project's metadata, docs, pending
+  /// views, open to-dos, and recent proposals (omitting all other projects and generic to-dos).
+  /// Returns null when the requested project cannot be resolved or there is no context to inspect.
   String? buildContext({String? project}) {
     final requested = project?.trim();
     if (requested != null && requested.isNotEmpty) {
@@ -497,14 +391,14 @@ class TelegramProactive {
     final genericTodos = todos.openGeneric();
     if (board.isEmpty && genericTodos.isEmpty) return null;
 
-    // Pick top active projects, plus any project that still has open to-dos.
+    // Pick top active projects, plus any project that still has open to-dos or pending views.
     final selected = <ProjectInfo>[];
     final seen = <String>{};
     for (final p in board) {
       if (selected.length < _maxProjectsInPrompt) {
         selected.add(p);
         seen.add(p.name.toLowerCase());
-      } else if (p.openTodoCount > 0 && seen.add(p.name.toLowerCase())) {
+      } else if ((p.openTodoCount > 0 || p.pendingViews.isNotEmpty) && seen.add(p.name.toLowerCase())) {
         selected.add(p);
       }
     }
@@ -529,6 +423,7 @@ class TelegramProactive {
           name: p.name,
           info: p,
           projectTodos: p.todos,
+          pendingViews: p.pendingViews,
           maxStatusChars: _maxStatusChars,
           maxReadmeChars: _maxReadmeChars,
         );
@@ -553,6 +448,9 @@ class TelegramProactive {
     final lower = canonical.toLowerCase();
     final info = projectsBoard(limit: 200).where((p) => p.name.toLowerCase() == lower).firstOrNull;
     final projectTodos = info != null && info.todos.isNotEmpty ? info.todos : todos.openForProject(canonical);
+    final pendingViews = info != null && info.pendingViews.isNotEmpty
+        ? info.pendingViews
+        : store.listProjectViews(project: canonical, includeDismissed: false);
 
     final b = StringBuffer();
     b.writeln('Current local time: ${_clock().toIso8601String()}');
@@ -563,6 +461,7 @@ class TelegramProactive {
       name: canonical,
       info: info,
       projectTodos: projectTodos,
+      pendingViews: pendingViews,
       maxStatusChars: _maxFocusedStatusChars,
       maxReadmeChars: _maxFocusedReadmeChars,
     );
@@ -587,6 +486,7 @@ class TelegramProactive {
     required String name,
     required ProjectInfo? info,
     required List<TodoItem> projectTodos,
+    required List<ProjectViewItem> pendingViews,
     required int maxStatusChars,
     required int maxReadmeChars,
   }) {
@@ -600,6 +500,12 @@ class TelegramProactive {
         b.writeln(
           'Last worker: "${w.title}" (${w.status})${latest == null || latest.isEmpty ? '' : ' — $latest'}',
         );
+      }
+    }
+    if (pendingViews.isNotEmpty) {
+      b.writeln('Pending views/reports awaiting user review:');
+      for (final v in pendingViews) {
+        b.writeln('- ${v.label}');
       }
     }
     if (projectTodos.isNotEmpty) {
@@ -642,7 +548,7 @@ class TelegramProactive {
   static String _systemPrompt(String language, int maxSuggestions, {String? project}) {
     if (project != null && project.isNotEmpty) {
       return '''
-You are Minerva's proactive task planner. Review ONLY the project "$project" (its STATUS.md, README.md, recent status, stats, and open to-dos) and recommend up to $maxSuggestions concrete, high-value tasks exclusively for "$project" that can be executed autonomously by a background worker right now.
+You are Minerva's proactive task planner. Review ONLY the project "$project" (its STATUS.md, README.md, recent status, stats, pending views/reports, and open to-dos) and recommend up to $maxSuggestions concrete, high-value tasks exclusively for "$project" that can be executed autonomously by a background worker right now.
 
 Rules:
 - Reply ONLY with a valid JSON array (no markdown fences, no commentary outside JSON).
@@ -650,17 +556,17 @@ Rules:
 - Every single task MUST belong strictly to "$project" with "project": "$project". Do NOT suggest generic tasks or tasks for any other project.
 - Prefer actionable tasks with clear payoff: pending to-dos, documented next steps in STATUS.md/README.md, unfinished follow-ups, tests/fixes/audits, or high-impact improvements for "$project".
 - Do NOT suggest destructive or irreversible external actions (sending emails/messages, payments, publishing without review) unless framed strictly as preparing a draft/audit.
-- Do NOT repeat tasks already launched or identical to recent proposals.
+- Do NOT repeat tasks already launched or identical to recent proposals for "$project".
 - Write "title", "why" and "prompt" in $language.
 - Schema of each object:
   - "title": short concise title (max 60 chars).
-  - "project": MUST be exactly "$project".
-  - "why": 1–2 concise lines explaining why this is worth doing next for "$project".
+  - "project": "$project".
+  - "why": 1–2 concise lines explaining why this is worth doing next.
   - "prompt": complete, self-contained instructions ready to launch a background worker in "$project" (goal, context, constraints, and what done looks like).
 ''';
     }
     return '''
-You are Minerva's proactive task planner. Review the user's active projects (STATUS.md, README.md, recent status) and open to-dos, and recommend up to $maxSuggestions concrete, high-value tasks that can be executed autonomously by a background worker right now.
+You are Minerva's proactive task planner. Review the user's active projects (their STATUS.md, README.md, recent status, stats, pending views/reports, and open to-dos) plus generic open to-dos, and recommend up to $maxSuggestions concrete, high-value tasks that can be executed autonomously by a background worker right now.
 
 Rules:
 - Reply ONLY with a valid JSON array (no markdown fences, no commentary outside JSON).
@@ -676,34 +582,6 @@ Rules:
   - "prompt": complete, self-contained instructions ready to launch a background worker (goal, context, constraints, and what done looks like).
 ''';
   }
-
-  /// Formats a single proactive suggestion as concise Telegram Markdown.
-  static String formatProposalMessage(ProactiveSuggestion s) {
-    final b = StringBuffer()..writeln('💡 **${s.title}**');
-    if (s.project.isNotEmpty) b.writeln('📁 `${s.project}`');
-    b
-      ..writeln()
-      ..write(s.why);
-    return b.toString().trim();
-  }
-
-  /// Inline keyboard markup with the launch button (`🚀 Lanzar` / `🚀 Launch`).
-  static Map<String, dynamic> launchMarkup(int proposalId, {required String label}) => {
-        'inline_keyboard': [
-          [
-            {'text': label, 'callback_data': '$launchPrefix$proposalId'},
-          ],
-        ],
-      };
-
-  /// Inline keyboard markup after launch (`✅ Lanzada` / `✅ Launched`).
-  static Map<String, dynamic> launchedMarkup(int proposalId, {required String label}) => {
-        'inline_keyboard': [
-          [
-            {'text': label, 'callback_data': '$donePrefix$proposalId'},
-          ],
-        ],
-      };
 
   /// Parses up to [max] valid suggestions from [raw] LLM output, tolerating code fences or
   /// surrounding text and normalizing project names against [knownProjects].

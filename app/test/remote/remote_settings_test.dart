@@ -516,7 +516,8 @@ void main() {
     final toggle = find.byKey(RemoteSettingsPage.telegramProactiveSwitchKey);
     await tester.scrollUntilVisible(toggle, 200);
     await tester.pumpAndSettle();
-    expect(find.text('Proactividad en Telegram'), findsOneWidget);
+    expect(find.text('Sugerencias proactivas'), findsOneWidget);
+    expect(find.textContaining('Telegram'), findsNothing);
     expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
 
     await tester.tap(toggle);

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
+import '../projects/project_views.dart';
 import '../store/store.dart';
 import '../todos/todos.dart';
 import '../workers/workers.dart';
@@ -36,6 +37,9 @@ class ProjectsPanel extends StatefulWidget {
     super.key,
     required this.workers,
     this.todos,
+    this.projectViews,
+    this.onOpenProjectView,
+    this.onDismissProjectView,
     this.onTriggerProactive,
     this.generatingProactive,
     this.generatingProactiveProject,
@@ -43,6 +47,13 @@ class ProjectsPanel extends StatefulWidget {
 
   final Workers workers;
   final Todos? todos;
+  final ProjectViews? projectViews;
+
+  /// Called when the user clicks a pending view/report entry on a project card.
+  final ValueChanged<ProjectViewItem>? onOpenProjectView;
+
+  /// Called when the user dismisses (`×`) a pending view/report entry on a project card.
+  final ValueChanged<ProjectViewItem>? onDismissProjectView;
 
   /// Optional callback to generate proactive task suggestions exclusively for a single project.
   final ValueChanged<String>? onTriggerProactive;
@@ -73,6 +84,7 @@ class ProjectsPanel extends StatefulWidget {
                 stats: p.stats,
                 icon: p.icon,
                 todos: p.todos,
+                pendingViews: p.pendingViews,
                 modified: p.modified,
                 worker: w,
                 runningWorkers: [w],
@@ -277,6 +289,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     _load();
     widget.workers.addListener(_changed);
     widget.todos?.addListener(_changed);
+    widget.projectViews?.addListener(_changed);
     widget.generatingProactive?.addListener(_onProactiveChanged);
     widget.generatingProactiveProject?.addListener(_onProactiveChanged);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -304,6 +317,11 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
       widget.todos?.addListener(_changed);
       reload = true;
     }
+    if (old.projectViews != widget.projectViews) {
+      old.projectViews?.removeListener(_changed);
+      widget.projectViews?.addListener(_changed);
+      reload = true;
+    }
     if (old.generatingProactive != widget.generatingProactive) {
       old.generatingProactive?.removeListener(_onProactiveChanged);
       widget.generatingProactive?.addListener(_onProactiveChanged);
@@ -319,6 +337,7 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   void dispose() {
     widget.workers.removeListener(_changed);
     widget.todos?.removeListener(_changed);
+    widget.projectViews?.removeListener(_changed);
     widget.generatingProactive?.removeListener(_onProactiveChanged);
     widget.generatingProactiveProject?.removeListener(_onProactiveChanged);
     _tick?.cancel();
@@ -347,6 +366,16 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     if (todos != null) {
       todos.setDone(todo.id, done: !todo.done);
     } else if (widget.workers.store.setTodoDone(todo.id, done: !todo.done)) {
+      _changed();
+    }
+  }
+
+  void _dismissProjectView(ProjectViewItem view) {
+    if (widget.onDismissProjectView != null) {
+      widget.onDismissProjectView!(view);
+    } else if (widget.projectViews != null) {
+      widget.projectViews!.dismiss(view.id);
+    } else if (widget.workers.store.dismissProjectView(view.id)) {
       _changed();
     }
   }
@@ -416,7 +445,8 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   statusMaxLines: statusMaxLines,
                   now: now,
                   expansion: _expansion,
-                  onToggleTodo: _toggleTodo,
+                  onOpenView: widget.onOpenProjectView,
+                  onDismissView: _dismissProjectView,
                   onTriggerProactive:
                       widget.onTriggerProactive == null ? null : () => widget.onTriggerProactive!(p.name),
                   proactiveGenerating: (widget.generatingProactive?.value ?? false) &&
@@ -537,21 +567,28 @@ class ProjectCard extends StatefulWidget {
     required this.now,
     this.statusMaxLines,
     this.expansion,
-    this.onToggleTodo,
+    this.onOpenView,
+    this.onDismissView,
     this.onTriggerProactive,
     this.proactiveGenerating = false,
     this.proactiveBusy = false,
   });
 
-  /// Widget keys for the compact stats, full status and to-dos blocks inside an expanded card.
+  /// Widget keys for the compact stats, full status and pending views blocks inside a card.
   static const expandedStatsKey = ValueKey('project-expanded-stats');
   static const expandedStatusKey = ValueKey('project-expanded-status');
-  static const expandedTodosKey = ValueKey('project-expanded-todos');
   static const activeTitleKey = ValueKey('project-active-title');
   static const activeNoteKey = ValueKey('project-active-note');
+  static const pendingViewsKey = ValueKey('project-pending-views');
 
-  /// Key for the numeric to-do badge pill on a project card's header.
-  static ValueKey<String> todoBadgeKey(String projectName) => ValueKey('project-todo-badge-$projectName');
+  /// Key applied to a clickable pending view/report row at the bottom of a project card.
+  static ValueKey<String> viewRowKey(int id) => ValueKey('project-view-row-$id');
+
+  /// Key applied to the discrete `×` dismiss button on a pending view/report row.
+  static ValueKey<String> viewDismissKey(int id) => ValueKey('project-view-dismiss-$id');
+
+  /// Maximum pending view rows shown directly on a collapsed card before `+N more`.
+  static const maxCollapsedViews = 3;
 
   /// Key for the discrete per-project proactive lightbulb button on a project card's header.
   static ValueKey<String> proactiveButtonKey(String projectName) =>
@@ -571,8 +608,11 @@ class ProjectCard extends StatefulWidget {
   /// Optional shared accordion coordinator; when null, the card manages its own expansion state.
   final ProjectCardExpansion? expansion;
 
-  /// Called when the user toggles a to-do checkbox inside this expanded card.
-  final ValueChanged<TodoItem>? onToggleTodo;
+  /// Called when the user taps a pending view/report row to open it as a `show` view.
+  final ValueChanged<ProjectViewItem>? onOpenView;
+
+  /// Called when the user taps the discrete `×` button to dismiss a pending view/report row.
+  final ValueChanged<ProjectViewItem>? onDismissView;
 
   /// Optional callback to generate proactive task suggestions exclusively for this project.
   /// When non-null, a discrete lightbulb button is shown at the top-right of the header.
@@ -629,6 +669,18 @@ class ProjectCard extends StatefulWidget {
     final statusBlock = small * lines;
     final box = 2 + 2 * density.padding;
     final row1 = math.max(name, math.max(_icon, small));
+    final pendingCount = p.pendingViews.where((v) => v.isPending).length;
+    double viewsBlock({required bool hasAbove, required double topGap}) {
+      if (pendingCount == 0) return 0;
+      final visible = math.min(pendingCount, maxCollapsedViews);
+      final hasMore = pendingCount > maxCollapsedViews;
+      final rowH = ProjectViewRow.rowHeight(scaler);
+      return (hasAbove ? 11.0 : topGap) +
+          visible * rowH +
+          (visible > 1 ? (visible - 1) * ProjectViewRow.rowGap : 0.0) +
+          (hasMore ? ProjectViewRow.rowGap + small : 0.0);
+    }
+
     final active = _activeWorker(p);
     if (active != null) {
       final hasMeta = _hasActiveMeta(active);
@@ -641,11 +693,15 @@ class ProjectCard extends StatefulWidget {
                 notes +
                 (hasMeta ? 5 + math.max(_detailIcon, small) : 0),
             ProjectDensity.snug || ProjectDensity.line => row1 + 2 + small + 2 + small,
-          };
+          } +
+          viewsBlock(hasAbove: true, topGap: 4.0);
     }
     final hasBody = p.hasStats || p.status.isNotEmpty;
     final bodyGap = density == ProjectDensity.full ? 4.0 : 2.0;
-    return box + row1 + (hasBody ? bodyGap + statusBlock : 0);
+    return box +
+        row1 +
+        (hasBody ? bodyGap + statusBlock : 0) +
+        viewsBlock(hasAbove: hasBody, topGap: bodyGap);
   }
 
   /// "ahora mismo", "hace 5 min", "hace 2 h", "ayer", "hace 3 días".
@@ -772,8 +828,8 @@ class _ProjectCardState extends State<ProjectCard> {
       color: (active != null ? kPresenceWorkerAccent : kAccent).withValues(alpha: 0.85),
     );
 
-    final openTodos = [for (final t in p.todos) if (!t.done) t];
-    final todoTextStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.9));
+    final pendingViews = [for (final v in p.pendingViews) if (v.isPending) v];
+    final viewTextStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.9));
 
     final hasProactiveButton = widget.onTriggerProactive != null;
 
@@ -788,20 +844,7 @@ class _ProjectCardState extends State<ProjectCard> {
               children: [
                 projectIcon,
                 const SizedBox(width: 8),
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(child: titleWidget),
-                      if (openTodos.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        TodoCountBadge(
-                          key: ProjectCard.todoBadgeKey(p.name),
-                          count: openTodos.length,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                Expanded(child: titleWidget),
                 const SizedBox(width: 6),
                 if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
                 ConstrainedBox(
@@ -828,27 +871,41 @@ class _ProjectCardState extends State<ProjectCard> {
           },
         );
 
-    Widget buildTodosSection({required bool showDivider}) => Column(
-          key: ProjectCard.expandedTodosKey,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (showDivider)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 5),
-                child: Divider(height: 1, thickness: 1, color: Colors.white12),
-              ),
-            for (final (i, todo) in openTodos.indexed) ...[
-              if (i > 0) const SizedBox(height: 4),
-              TodoCheckRow(
-                key: TodoCheckRow.keyFor(todo.id),
-                todo: todo,
-                style: todoTextStyle,
-                onToggle: widget.onToggleTodo,
-              ),
-            ],
+    Widget buildPendingViewsSection({required bool showDivider, required bool expanded}) {
+      final visible = expanded ? pendingViews : pendingViews.take(ProjectCard.maxCollapsedViews).toList(growable: false);
+      final hidden = pendingViews.length - visible.length;
+      return Column(
+        key: ProjectCard.pendingViewsKey,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showDivider)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 5),
+              child: Divider(height: 1, thickness: 1, color: Colors.white12),
+            )
+          else
+            SizedBox(height: density == ProjectDensity.full ? 4 : 2),
+          for (final (i, view) in visible.indexed) ...[
+            if (i > 0) const SizedBox(height: ProjectViewRow.rowGap),
+            ProjectViewRow(
+              key: ProjectCard.viewRowKey(view.id),
+              item: view,
+              style: viewTextStyle,
+              onOpen: widget.onOpenView == null ? null : () => widget.onOpenView!(view),
+              onDismiss: widget.onDismissView == null ? null : () => widget.onDismissView!(view),
+            ),
           ],
-        );
+          if (hidden > 0) ...[
+            const SizedBox(height: ProjectViewRow.rowGap),
+            Text(
+              l.workersMore(hidden),
+              style: small?.copyWith(color: Colors.white38),
+            ),
+          ],
+        ],
+      );
+    }
 
     if (active != null) {
       final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
@@ -953,7 +1010,7 @@ class _ProjectCardState extends State<ProjectCard> {
                   textScaler: textScaler,
                 ),
           };
-          final canExpandActive = openTodos.isNotEmpty || textOverflows;
+          final canExpandActive = pendingViews.length > ProjectCard.maxCollapsedViews || textOverflows;
           final expandedActive = canExpandActive && _wantsExpanded;
 
           final children = expandedActive
@@ -971,7 +1028,7 @@ class _ProjectCardState extends State<ProjectCard> {
                     const SizedBox(height: 5),
                     buildActiveMeta(expanded: true),
                   ],
-                  if (openTodos.isNotEmpty) buildTodosSection(showDivider: true),
+                  if (pendingViews.isNotEmpty) buildPendingViewsSection(showDivider: true, expanded: true),
                 ]
               : switch (density) {
                   ProjectDensity.full => <Widget>[
@@ -993,6 +1050,7 @@ class _ProjectCardState extends State<ProjectCard> {
                         const SizedBox(height: 5),
                         buildActiveMeta(expanded: false),
                       ],
+                      if (pendingViews.isNotEmpty) buildPendingViewsSection(showDivider: true, expanded: false),
                     ],
                   ProjectDensity.snug || ProjectDensity.line => <Widget>[
                       header,
@@ -1017,6 +1075,7 @@ class _ProjectCardState extends State<ProjectCard> {
                           style: small?.copyWith(color: Colors.white60),
                         ),
                       ),
+                      if (pendingViews.isNotEmpty) buildPendingViewsSection(showDivider: true, expanded: false),
                     ],
                 };
 
@@ -1098,14 +1157,13 @@ class _ProjectCardState extends State<ProjectCard> {
               ),
             ] else if (collapsedText.isNotEmpty)
               ProjectStatusText(collapsedText, style: statusStyle),
-            if (openTodos.isNotEmpty) buildTodosSection(showDivider: collapsedText.isNotEmpty),
           ],
         );
 
     return LayoutBuilder(
       builder: (context, box) {
         final contentWidth = math.max(0.0, box.maxWidth - 2 - 2 * hPad);
-        final canExpand = openTodos.isNotEmpty ||
+        final canExpand = pendingViews.length > ProjectCard.maxCollapsedViews ||
             (collapsedText.isNotEmpty &&
                 ((hasStats && hasDistinctStatus) ||
                     ProjectStatusMarkup.exceedsMaxLines(
@@ -1119,10 +1177,9 @@ class _ProjectCardState extends State<ProjectCard> {
         final expanded = canExpand && _wantsExpanded;
 
         final header = buildHeader(Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: nameStyle));
-        final showBody = collapsedText.isNotEmpty || expanded;
         final children = [
           header,
-          if (collapsedText.isNotEmpty || openTodos.isNotEmpty)
+          if (collapsedText.isNotEmpty)
             AnimatedSize(
               duration: _expandDuration,
               curve: Curves.easeOutCubic,
@@ -1130,22 +1187,22 @@ class _ProjectCardState extends State<ProjectCard> {
               onEnd: () {
                 if (expanded) _ensureVisible();
               },
-              child: showBody
-                  ? Padding(
-                      padding: EdgeInsets.only(top: density == ProjectDensity.full ? 4 : 2),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: expanded
-                            ? buildExpandedBody()
-                            : ProjectStatusText(
-                                collapsedText,
-                                style: statusStyle,
-                                maxLines: collapsedLimit,
-                              ),
-                      ),
-                    )
-                  : const SizedBox(width: double.infinity),
+              child: Padding(
+                padding: EdgeInsets.only(top: density == ProjectDensity.full ? 4 : 2),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: expanded
+                      ? buildExpandedBody()
+                      : ProjectStatusText(
+                          collapsedText,
+                          style: statusStyle,
+                          maxLines: collapsedLimit,
+                        ),
+                ),
+              ),
             ),
+          if (pendingViews.isNotEmpty)
+            buildPendingViewsSection(showDivider: collapsedText.isNotEmpty, expanded: expanded),
         ];
 
         return MouseRegion(
@@ -1266,6 +1323,132 @@ class _ProjectProactiveButtonState extends State<_ProjectProactiveButton> {
 ///
 /// Uses Minerva's warning amber ([ProjectStatusMarkup.amber]) as a solid pill with dark text so
 /// pending to-dos stand out immediately across both idle and active cards (macOS and mobile).
+/// Compact single-line pending view/report entry at the bottom of a [ProjectCard].
+///
+/// Tapping the row opens the persisted `show` view; tapping the discrete `×` dismisses it.
+/// Both gestures absorb taps so neither expands or collapses the enclosing card.
+class ProjectViewRow extends StatefulWidget {
+  const ProjectViewRow({
+    super.key,
+    required this.item,
+    this.style,
+    this.onOpen,
+    this.onDismiss,
+  });
+
+  static const iconSize = 12.0;
+  static const dismissSize = 18.0;
+  static const verticalPad = 2.0;
+  static const rowGap = 3.0;
+
+  static double rowHeight(TextScaler scaler) =>
+      math.max(dismissSize, (scaler.scale(ProjectCard._smallSize) * ProjectCard._smallHeight).ceilToDouble()) +
+      2 * verticalPad;
+
+  final ProjectViewItem item;
+  final TextStyle? style;
+  final VoidCallback? onOpen;
+  final VoidCallback? onDismiss;
+
+  @override
+  State<ProjectViewRow> createState() => _ProjectViewRowState();
+}
+
+class _ProjectViewRowState extends State<ProjectViewRow> {
+  bool _hovered = false;
+  bool _dismissHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final openable = widget.onOpen != null;
+    final dismissible = widget.onDismiss != null;
+
+    return ExcludeFocus(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: l.projectViewOpenTooltip,
+              waitDuration: const Duration(milliseconds: 500),
+              child: MouseRegion(
+                cursor: openable ? SystemMouseCursors.click : MouseCursor.defer,
+                onEnter: openable ? (_) => setState(() => _hovered = true) : null,
+                onExit: openable ? (_) => setState(() => _hovered = false) : null,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: openable ? widget.onOpen : () {},
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: ProjectViewRow.verticalPad),
+                    decoration: BoxDecoration(
+                      color: _hovered ? kAccent.withValues(alpha: 0.14) : Colors.transparent,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.description_outlined,
+                          size: ProjectViewRow.iconSize,
+                          color: _hovered ? kAccent : kAccent.withValues(alpha: 0.78),
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            widget.item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: widget.style?.copyWith(
+                              color: _hovered ? Colors.white : widget.style?.color,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (dismissible) ...[
+            const SizedBox(width: 2),
+            Tooltip(
+              message: l.projectViewDismissTooltip,
+              waitDuration: const Duration(milliseconds: 400),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _dismissHovered = true),
+                onExit: (_) => setState(() => _dismissHovered = false),
+                child: GestureDetector(
+                  key: ProjectCard.viewDismissKey(widget.item.id),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onDismiss,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: ProjectViewRow.dismissSize,
+                    height: ProjectViewRow.dismissSize,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _dismissHovered ? Colors.white.withValues(alpha: 0.12) : Colors.transparent,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 12,
+                      color: _dismissHovered ? Colors.white70 : Colors.white38,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class TodoCountBadge extends StatelessWidget {
   const TodoCountBadge({super.key, required this.count});
 

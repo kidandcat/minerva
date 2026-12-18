@@ -4,8 +4,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
@@ -26,7 +24,6 @@ import 'package:minerva/presence/presence.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/store/store.dart';
-import 'package:minerva/telegram/telegram.dart';
 import 'package:minerva/telegram/telegram_proactive.dart';
 import 'package:minerva/todos/todos.dart';
 import 'package:minerva/usage/usage.dart';
@@ -114,6 +111,44 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   Future<void> Function(int id)? onLaunchProposal;
   void Function(int id)? onDismissProposal;
   Future<void> Function({String? project})? onTriggerProactive;
+
+  @override
+  int? activeProjectViewId;
+  final openedProjectViews = <int>[];
+  final dismissedProjectViews = <int>[];
+  Future<void> Function(int id)? onOpenProjectView;
+  void Function(int id)? onDismissProjectView;
+
+  @override
+  Future<void> openProjectView(int id) async {
+    openedProjectViews.add(id);
+    activeProjectViewId = id;
+    if (onOpenProjectView != null) {
+      await onOpenProjectView!(id);
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dismissProjectView(int id) {
+    dismissedProjectViews.add(id);
+    if (activeProjectViewId == id) {
+      activeProjectViewId = null;
+      display.callTool('clear', const {});
+    }
+    onDismissProjectView?.call(id);
+    notifyListeners();
+  }
+
+  @override
+  void dismissActiveProjectView() {
+    final id = activeProjectViewId;
+    if (id != null) {
+      dismissProjectView(id);
+    } else {
+      goHome();
+    }
+  }
 
   @override
   Future<void> triggerProactiveNow({String? project}) async {
@@ -1073,7 +1108,7 @@ void main() {
       await _tearDown(tester, a);
     });
 
-    testWidgets('Launch button starts worker, updates Telegram button, removes card; Dismiss removes without launching',
+    testWidgets('Launch button starts worker and removes card; Dismiss removes without launching (strictly in-app)',
         (tester) async {
       languageSetting.value = 'es';
       final tmp = Directory.systemTemp.createTempSync('minerva-proactive-ui-actions');
@@ -1085,27 +1120,11 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync('# alpha\n');
 
-      final tgEdits = <Map<String, dynamic>>[];
       final launched = <({String title, String task, String? cwd, String? origin})>[];
-      final client = MockClient((req) async {
-        final method = req.url.pathSegments.last;
-        final body = jsonDecode(req.body) as Map<String, dynamic>;
-        if (method == 'editMessageReplyMarkup') tgEdits.add(body);
-        return http.Response(jsonEncode({'ok': true, 'result': true}), 200);
-      });
-      final telegram = Telegram(
-        token: () => 'TEST-TOKEN',
-        chatId: () => 42,
-        dir: '${tmp.path}/telegram',
-        onMessage: (_) {},
-        api: 'https://api.test',
-        client: () => client,
-      );
       final proactive = TelegramProactive(
         store: store,
         projects: projects,
         todos: todos,
-        telegram: telegram,
         usage: usage,
         runningWorkersCount: () => 0,
         isAssistantBusy: () => false,
@@ -1126,7 +1145,6 @@ void main() {
         prompt: 'Escribe tests para pagos.',
         createdAt: 1000,
       );
-      store.setProactiveProposalMessageId(id1, 501);
       final id2 = store.addProactiveProposal(
         title: 'Revisar documentación',
         project: '',
@@ -1134,7 +1152,6 @@ void main() {
         prompt: 'Actualiza docs.',
         createdAt: 1000,
       );
-      store.setProactiveProposalMessageId(id2, 502);
 
       final a = await _pump(tester, size: const Size(1280, 800), micKeys: true);
       a.pendingProposalsNotifier.value = store.listPendingProactiveProposals();
@@ -1150,7 +1167,6 @@ void main() {
       addTearDown(() async {
         await sub.cancel();
         proactive.dispose();
-        await telegram.close();
         usage.dispose();
         store.close();
         tmp.deleteSync(recursive: true);
@@ -1161,7 +1177,7 @@ void main() {
       expect(find.text('Añadir tests unitarios'), findsOneWidget);
       expect(find.text('Revisar documentación'), findsOneWidget);
 
-      // Tap Launch on proposal #1 -> starts worker, updates Telegram button, removes card #1.
+      // Tap Launch on proposal #1 -> starts worker and removes card #1.
       await tester.tap(find.byKey(ProactiveProposalCard.launchKey(id1)));
       await tester.pumpAndSettle();
 
@@ -1169,8 +1185,6 @@ void main() {
       expect(launched.single.title, 'Añadir tests unitarios');
       expect(launched.single.cwd, '${projects.dir}/alpha');
       expect(store.proactiveProposalById(id1)!.isLaunched, isTrue);
-      expect(tgEdits, hasLength(1));
-      expect(tgEdits.single['message_id'], 501);
       expect(find.byKey(ProactiveProposalCard.cardKey(id1)), findsNothing);
       expect(find.byKey(ProactiveProposalCard.cardKey(id2)), findsOneWidget);
 
@@ -1182,78 +1196,6 @@ void main() {
       expect(store.proactiveProposalById(id2)!.isDismissed, isTrue);
       expect(find.byType(ProactiveProposalCard), findsNothing);
       expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsNothing, reason: 'idle center restored cleanly');
-      expect(tester.takeException(), isNull);
-      await _tearDown(tester, a);
-    });
-
-    testWidgets('launching a proposal from Telegram removes its card automatically in MainView', (tester) async {
-      languageSetting.value = 'es';
-      final tmp = Directory.systemTemp.createTempSync('minerva-proactive-tg-sync');
-      final store = Store.memory(tmp.path);
-      final projects = Projects('${tmp.path}/projects', home: tmp.path);
-      final todos = Todos(store: store, projects: projects);
-      final usage = _FakeUsageSource();
-      File('${projects.dir}/alpha/README.md')
-        ..createSync(recursive: true)
-        ..writeAsStringSync('# alpha\n');
-
-      final client = MockClient((_) async => http.Response(jsonEncode({'ok': true, 'result': true}), 200));
-      final telegram = Telegram(
-        token: () => 'TEST-TOKEN',
-        chatId: () => 42,
-        dir: '${tmp.path}/telegram',
-        onMessage: (_) {},
-        api: 'https://api.test',
-        client: () => client,
-      );
-      final proactive = TelegramProactive(
-        store: store,
-        projects: projects,
-        todos: todos,
-        telegram: telegram,
-        usage: usage,
-        runningWorkersCount: () => 0,
-        isAssistantBusy: () => false,
-        isEnabled: () => true,
-        projectsBoard: ({int limit = 30}) => const [],
-        generate: (_, _) async => null,
-        startWorker: (_, _, {cwd, origin}) async => 99,
-        clock: () => DateTime(2026, 12, 18, 12, 0),
-      );
-
-      final id = store.addProactiveProposal(
-        title: 'Corregir warning de build',
-        project: 'alpha',
-        why: 'Elimina ruido en CI.',
-        prompt: 'Arregla el warning.',
-        createdAt: 1000,
-      );
-      store.setProactiveProposalMessageId(id, 601);
-
-      final a = await _pump(tester, size: const Size(1280, 800));
-      a.pendingProposalsNotifier.value = store.listPendingProactiveProposals();
-      final sub = store.proactiveProposalsChanges.listen((items) {
-        a.pendingProposalsNotifier.value = items;
-      });
-      addTearDown(() async {
-        await sub.cancel();
-        proactive.dispose();
-        await telegram.close();
-        usage.dispose();
-        store.close();
-        tmp.deleteSync(recursive: true);
-      });
-      await tester.pump();
-      expect(find.byKey(ProactiveProposalCard.cardKey(id)), findsOneWidget);
-
-      // User taps Launch inside Telegram -> card disappears automatically in Minerva UI.
-      await proactive.handleCallbackQuery(
-        TelegramCallbackQuery(id: 'cb-tg', data: 'proactive:launch:$id', messageId: 601),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(ProactiveProposalCard.cardKey(id)), findsNothing);
-      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsNothing);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });
@@ -1327,7 +1269,6 @@ void main() {
         store: store,
         projects: projects,
         todos: todos,
-        telegram: null,
         usage: usage,
         runningWorkersCount: () => 1,
         isAssistantBusy: () => true,
@@ -1463,7 +1404,6 @@ void main() {
         store: store,
         projects: projects,
         todos: todos,
-        telegram: null,
         usage: usage,
         runningWorkersCount: () => 0,
         isAssistantBusy: () => false,
@@ -1563,6 +1503,139 @@ void main() {
       await tester.pump();
       expect(a.micMuted, isTrue);
       expect(a.triggerProactiveProjects, ['alpha']);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('opening a pending project view from ProjectCard shows real show view with Home & Dismiss buttons in StatusBar',
+        (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-pv-mainview');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final workers = Workers(store: store, hostTools: const [], projects: projects, notify: (_) {});
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\nDemo app.');
+
+      final pvId = store.addProjectView(
+        project: 'alpha',
+        title: 'Informe de release',
+        summary: 'Release lista para revisar',
+        view: {
+          'title': 'Informe de release',
+          'subtitle': 'v2.4.0',
+          'body': [
+            {'type': 'callout', 'tone': 'ok', 'text': 'Todos los checks pasaron.'},
+            {'type': 'buttons', 'items': ['Publicar', 'Posponer']},
+          ],
+        },
+      );
+
+      final a = _FakeAssistant();
+      a.onOpenProjectView = (id) async {
+        final item = store.projectViewById(id);
+        if (item != null) {
+          a.display.callTool('show', item.view);
+        }
+      };
+      a.onDismissProjectView = (id) {
+        store.dismissProjectView(id);
+      };
+      addTearDown(() {
+        workers.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+
+      await _pump(
+        tester,
+        assistant: a,
+        size: const Size(1280, 800),
+        micKeys: true,
+        board: ProjectsPanel(
+          workers: workers,
+          onOpenProjectView: (v) => unawaited(a.openProjectView(v.id)),
+          onDismissProjectView: (v) => a.dismissProjectView(v.id),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Compact pending view row visible directly at the bottom of ProjectCard.
+      expect(find.text('Release lista para revisar'), findsOneWidget);
+      expect(find.byKey(StatusBar.dismissProjectViewKey), findsNothing);
+
+      // Click the pending view row -> opens full Minerva `show` view and shows Home + Dismiss in StatusBar.
+      await tester.tap(find.text('Release lista para revisar'));
+      await tester.pumpAndSettle();
+
+      expect(a.openedProjectViews, [pvId]);
+      expect(find.text('Informe de release'), findsOneWidget);
+      expect(find.text('Todos los checks pasaron.'), findsOneWidget);
+      expect(find.text('Publicar'), findsOneWidget);
+      expect(find.byKey(StatusBar.homeKey), findsOneWidget);
+      expect(find.byKey(StatusBar.dismissProjectViewKey), findsOneWidget);
+
+      // Tap Dismiss in StatusBar -> dismisses view, clears display, returns to idle cleanly.
+      await tester.tap(find.byKey(StatusBar.dismissProjectViewKey));
+      await tester.pumpAndSettle();
+
+      expect(a.dismissedProjectViews, [pvId]);
+      expect(store.projectViewById(pvId)!.isDismissed, isTrue);
+      expect(a.display.isEmpty, isTrue);
+      expect(find.byKey(StatusBar.dismissProjectViewKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('narrow 360px phone MainView fits UsageRings + Home + Dismiss + micMuted + 4 actions with zero overflow',
+        (tester) async {
+      final a = _FakeAssistant()
+        ..micMuted = true
+        ..activeProjectViewId = 7;
+      a.display.callTool('show', {
+        'title': 'Vista móvil',
+        'body': [
+          {'type': 'text', 'text': 'Contenido en el móvil.'},
+        ],
+      });
+
+      await _pump(
+        tester,
+        assistant: a,
+        size: const Size(360, 740),
+        orbTap: true,
+        leading: const SizedBox(width: 108, height: 34),
+        actions: [
+          ProactiveTriggerButton(assistant: a),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: () {},
+            icon: const Icon(Icons.folder_outlined),
+          ),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: () {},
+            icon: const Icon(Icons.tune),
+          ),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: () {},
+            icon: const Icon(Icons.more_vert),
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(StatusBar.homeKey), findsOneWidget);
+      expect(find.byKey(StatusBar.dismissProjectViewKey), findsOneWidget);
+      expect(find.byKey(ProactiveTriggerButton.buttonKey), findsOneWidget);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });

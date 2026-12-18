@@ -48,6 +48,7 @@ abstract final class ToolCatalog {
     // Only exposed in [promptSection] / [deferredOf] when the HFP bridge hardware is detected.
     (['phone_call'], 'make a real two-way voice phone call via the HFP bridge (runs as a background worker; stop_worker hangs up)'),
     (['project_status'], 'set or clear the one-line status shown on a project card'),
+    (['project_view'], 'leave or manage pending interactive show views/reports on a project card: add, list, dismiss, delete'),
     (['todo'], 'on-screen to-do list (generic or per project): add, done, delete, list'),
     (['routine'], 'reminders and routines: create, update, delete, log a run'),
     (['list_routines'], 'the routines and reminders, or one\'s run history'),

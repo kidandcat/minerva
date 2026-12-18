@@ -15,7 +15,7 @@ import 'dart:typed_data';
 /// JSON messages have a "t" field:
 ///   link → both:      peer {up}                       the encrypted session came up or went down
 ///   host → remote:    hello {rate}                    sent when the remote joins
-///                     state {mode, activity, heard, jobs, workers, muted, mic_muted?, wake, foreign?, can_cancel?, proactive_generating?, proactive_generating_project?, voice?}
+///                     state {mode, activity, heard, jobs, workers, muted, mic_muted?, wake, foreign?, can_cancel?, proactive_generating?, proactive_generating_project?, active_project_view?, voice?}
 ///                                                     (muted: nobody can hear the Mac; mic_muted:
 ///                                                     only the mic is muted while Minerva still speaks; wake:
 ///                                                     wake word mode is on now; foreign: automatic wake-word
@@ -97,6 +97,8 @@ import 'dart:typed_data';
 ///                     proactive_launch {id}           the user tapped Launch on a proactive card on the phone
 ///                     proactive_dismiss {id}          the user dismissed a proactive card on the phone
 ///                     proactive_trigger {project?}    the user tapped a lightbulb button to generate proactive proposals now (globally, or exclusively for project when set)
+///                     project_view_open {id}          the user tapped a pending project view row on the phone
+///                     project_view_dismiss {id}       the user dismissed a pending project view on the phone
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,
 ///                          wake_mode?, telegram_proactive?}

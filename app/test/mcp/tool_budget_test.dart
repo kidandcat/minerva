@@ -9,6 +9,7 @@ import 'package:minerva/mcp/display_mcp_server.dart';
 import 'package:minerva/mcp/external_mcp.dart';
 import 'package:minerva/mcp/mcp_tools.dart';
 import 'package:minerva/mcp/tool_catalog.dart';
+import 'package:minerva/projects/project_views.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/phone_tools.dart';
 import 'package:minerva/routines/routines.dart';
@@ -60,6 +61,7 @@ void main() {
       SkillTools('${tmp.path}/skills', readOnly: true),
       VaultTools(vault, worker: true),
       McpTools(mcp, readOnly: true),
+      ProjectViews(store: store, projects: projects),
     ];
     final workers = Workers(store: store, hostTools: hostTools, projects: projects, notify: (_) {}, phoneCallAvailable: () => true);
     brain = Assistant.brainTools([
@@ -72,6 +74,7 @@ void main() {
       workers,
       Routines(store: store, notify: (_) {}, projects: projects),
       Todos(store: store, projects: projects),
+      ProjectViews(store: store, projects: projects),
       WebhookTools(Webhooks(relay: 'wss://example.com', dir: '${tmp.path}/webhooks', onWebhook: (_) {})),
       TelegramTools(Telegram(token: () => null, chatId: () => null, dir: '${tmp.path}/telegram', onMessage: (_) {})),
       CameraTools(onPhone: () => false, phone: (_) async => null),

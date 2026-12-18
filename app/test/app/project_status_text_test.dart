@@ -648,11 +648,9 @@ void main() {
       expect(cardRect.height, lessThanOrEqualTo(ProjectCard.extent(idleProj, ProjectDensity.full, scaler) + 0.01));
 
       final btn = find.byKey(ProjectCard.proactiveButtonKey('minerva-core'));
-      final badge = find.byKey(ProjectCard.todoBadgeKey('minerva-core'));
       expect(btn, findsOneWidget);
-      expect(badge, findsOneWidget);
-      // Lightbulb sits to the right of the todo badge with no horizontal overlap.
-      expect(tester.getRect(btn).left, greaterThan(tester.getRect(badge).right));
+      // ProjectCard no longer displays a todo badge pill in its header.
+      expect(find.byType(TodoCountBadge), findsNothing);
       // Wrapped in ExcludeFocus so Space bar never activates it.
       expect(find.descendant(of: btn, matching: find.byType(ExcludeFocus)), findsOneWidget);
 

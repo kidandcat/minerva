@@ -75,15 +75,16 @@ final List<DisplayToolSpec> displayToolSpecs = [
   DisplayToolSpec(
     name: 'show',
     description:
-        'Replace the display with a new view. body: nodes {type, id? (for update), ...}. '
-        '$_nodeTypesDoc Cards, rows, chips, buttons get ordinals 1..N ("la segunda"); taps come '
-        'as "[display] ..." messages. urls: https/file://.',
+        'Show a view (or save on project card if `project` set). body:[{type,id?,...}]. '
+        '$_nodeTypesDoc Ordinals 1..N; taps->"[display] ...".',
     inputSchema: {
       'type': 'object',
       'properties': {
         'title': {'type': 'string'},
         'subtitle': {'type': 'string'},
         'body': {'type': 'array', 'items': _nodeSchema},
+        'project': {'type': 'string'},
+        'summary': {'type': 'string'},
       },
       'required': ['title', 'body'],
     },

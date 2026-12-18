@@ -310,6 +310,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _proactiveTriggerAckTimer = null;
           _generatingProactiveProject.value = null;
           _generatingProactive.value = false;
+          _activeProjectViewId = null;
           presence
             ..mode = PresenceMode.idle
             ..wake = false
@@ -369,6 +370,10 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           }
           _generatingProactive.value = generating;
         }
+        if (m.containsKey('active_project_view')) {
+          final rawId = m['active_project_view'];
+          _activeProjectViewId = rawId is num ? rawId.toInt() : null;
+        }
         _syncListening(claimExclusive: claimExclusive);
         presence.wake = wakeActive;
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
@@ -392,6 +397,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       case 'stop':
         _floor.stop(_floorId, bargeIn: m['barge_in'] == true);
       case 'reset':
+        _activeProjectViewId = null;
         display.reset();
       case 'tool':
         unawaited(_runTool(m));
@@ -643,6 +649,45 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _send({'t': 'proactive_trigger', 'project': ?target});
   }
 
+  int? _activeProjectViewId;
+
+  @override
+  int? get activeProjectViewId => _activeProjectViewId;
+
+  @override
+  Future<void> openProjectView(int id) async {
+    final item = projects.findProjectView(id);
+    if (item != null) {
+      display.callTool('show', item.view);
+      _activeProjectViewId = id;
+      notifyListeners();
+    }
+    _send({'t': 'project_view_open', 'id': id});
+  }
+
+  @override
+  void dismissProjectView(int id) {
+    projects.dismissProjectViewLocal(id);
+    final wasActive = _activeProjectViewId == id;
+    if (wasActive) {
+      _activeProjectViewId = null;
+      display.callTool('clear', const {});
+      _send({'t': 'home'});
+      notifyListeners();
+    }
+    _send({'t': 'project_view_dismiss', 'id': id});
+  }
+
+  @override
+  void dismissActiveProjectView() {
+    final id = _activeProjectViewId;
+    if (id == null) {
+      goHome();
+      return;
+    }
+    dismissProjectView(id);
+  }
+
 
   /// Asks for the phone's fingerprint (replaced in tests).
   @visibleForTesting
@@ -703,9 +748,12 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
 
   @override
   void goHome() {
+    final changed = _activeProjectViewId != null;
+    _activeProjectViewId = null;
     display.callTool('clear', const {});
     // The desktop forgets the view too, or it would come back when the phone joins again.
-    link.send({'t': 'home'});
+    _send({'t': 'home'});
+    if (changed) notifyListeners();
   }
 
   void _endPinEntry(String? pin) {

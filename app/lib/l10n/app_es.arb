@@ -267,8 +267,8 @@
   "remoteHostsSetPrimaryTooltip": "Marcar como Minerva principal",
   "remoteHostsPrimaryActive": "Elegida para el asistente de Android",
   "remoteHostsPrimarySetAction": "Toca para usar esta Minerva en el asistente de Android",
-  "proactiveTelegramTitle": "Proactividad en Telegram",
-  "proactiveTelegramHelp": "Sugerir hasta 4 tareas por Telegram tras 1 h sin actividad si los límites semanales están en verde",
+  "proactiveTelegramTitle": "Sugerencias proactivas",
+  "proactiveTelegramHelp": "Sugerir hasta 4 tareas en Minerva tras 1 h sin actividad si los límites semanales están en verde",
   "proactiveTriggerTooltip": "Sugerir tareas ahora",
   "proactiveTriggerGenerating": "Generando sugerencias de tareas…",
   "proactiveProjectTriggerTooltip": "Sugerir tareas para {project}",
@@ -283,5 +283,9 @@
   "proactiveCardLaunch": "Lanzar",
   "proactiveCardLaunchTooltip": "Lanzar worker en segundo plano",
   "proactiveCardDismissTooltip": "Descartar sugerencia",
-  "proactiveCardGenericProject": "General"
+  "proactiveCardGenericProject": "General",
+  "proactiveSectionTitle": "Sugerencias proactivas",
+  "projectViewOpenTooltip": "Abrir vista",
+  "projectViewDismissTooltip": "Descartar",
+  "projectViewDismissAndCloseTooltip": "Descartar y cerrar vista"
 }

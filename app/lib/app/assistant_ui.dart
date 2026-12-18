@@ -86,6 +86,18 @@ abstract interface class AssistantUi implements Listenable {
   /// Manually triggers proactive task suggestion generation immediately on demand, optionally
   /// scoped exclusively to a single [project].
   Future<void> triggerProactiveNow({String? project});
+
+  /// Pending project view currently open on [display], or null when idle or showing a normal view.
+  int? get activeProjectViewId;
+
+  /// Opens pending project view [id] as a full Minerva `show` view on the main display.
+  Future<void> openProjectView(int id);
+
+  /// Marks pending project view [id] as dismissed so it disappears from its project card.
+  void dismissProjectView(int id);
+
+  /// Dismisses the currently open project view (if any) and returns to the idle screen.
+  void dismissActiveProjectView();
 }
 
 /// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry

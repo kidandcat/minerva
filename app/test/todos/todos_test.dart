@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/main_view.dart';
@@ -135,7 +134,7 @@ void main() {
       final upgraded = await Store.open(dbDir);
       addTearDown(upgraded.close);
 
-      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 14);
+      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 15);
       expect(upgraded.projectStatus('minerva'), 'Ready');
       expect(upgraded.projectStatsFor('minerva'), ':live: 1.4.1');
       final id = upgraded.addTodo('Probar migración', project: 'minerva');
@@ -233,178 +232,54 @@ void main() {
     });
   });
 
-  group('ProjectCard & GenericTodosCard widgets', () {
-    testWidgets('ProjectCard shows numeric badge collapsed & expanded, expands even with short status, and checks off without collapsing',
+  group('GenericTodosCard & ProjectCard widgets', () {
+    testWidgets('ProjectCard does not render todo checkboxes or TodoCountBadge (replaced by pending views)',
         (tester) async {
-      final toggled = <int>[];
-      final items = [
-        _todo(1, 'Arreglar audio', project: 'minerva'),
-        _todo(2, 'Subir release', project: 'minerva'),
-        _todo(3, 'Ya completado', project: 'minerva', done: true),
-      ];
       final proj = ProjectInfo(
         name: 'minerva',
         summary: 'Asistente',
         status: 'Todo listo.',
         modified: _t0,
-        todos: items,
+        todos: [_todo(1, 'Arreglar audio', project: 'minerva')],
       );
 
-      await tester.pumpWidget(_harness(
-        ProjectCard(
-          project: proj,
-          density: ProjectDensity.full,
-          now: _t0,
-          onToggleTodo: (t) => toggled.add(t.id),
-        ),
-        size: const Size(280, 400),
-        looseHeight: true,
-      ));
-
-      // Badge visible when collapsed with count 2; todo rows hidden while collapsed.
-      expect(find.byKey(ProjectCard.todoBadgeKey('minerva')), findsOneWidget);
-      expect(find.descendant(of: find.byKey(ProjectCard.todoBadgeKey('minerva')), matching: find.text('2')), findsOneWidget);
-      expect(find.byKey(ProjectCard.expandedTodosKey), findsNothing);
-
-      // Collapsed height respects ProjectCard.extent at scale 1.0 and 1.3.
-      final scaler1 = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
-      expect(
-        tester.getSize(find.byType(ProjectCard)).height,
-        lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler1) + 0.01),
-      );
-
-      // Tap card -> expands even though status is short (1 line).
-      await tester.tap(find.byType(ProjectCard));
-      await tester.pumpAndSettle();
-      expect(find.byKey(ProjectCard.expandedTodosKey), findsOneWidget);
-      expect(find.byKey(ProjectCard.todoBadgeKey('minerva')), findsOneWidget);
-      expect(find.text('Arreglar audio'), findsOneWidget);
-      expect(find.text('Subir release'), findsOneWidget);
-      expect(find.text('Ya completado'), findsNothing);
-
-      // Tapping a todo checkbox calls onToggleTodo WITHOUT collapsing the card.
-      await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(1)));
-      await tester.pumpAndSettle();
-      expect(toggled, [1]);
-      expect(find.byKey(ProjectCard.expandedTodosKey), findsOneWidget);
-    });
-
-    testWidgets('ProjectCard with badge stays within ProjectCard.extent at textScaleFactor 1.3', (tester) async {
-      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-
-      final proj = ProjectInfo(
-        name: 'minerva-app',
-        summary: 'Asistente',
-        status: ':users: 120 · :live: 1.4.1',
-        modified: _t0,
-        todos: [_todo(1, 'Tarea 1', project: 'minerva-app'), _todo(2, 'Tarea 2', project: 'minerva-app')],
-      );
       await tester.pumpWidget(_harness(
         ProjectCard(project: proj, density: ProjectDensity.full, now: _t0),
-        size: const Size(260, 400),
-        looseHeight: true,
-      ));
-      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
-      expect(
-        tester.getSize(find.byType(ProjectCard)).height,
-        lessThanOrEqualTo(ProjectCard.extent(proj, ProjectDensity.full, scaler) + 0.01),
-      );
-    });
-
-    testWidgets('ProjectCard with active running worker also shows badge and expands todos on tap', (tester) async {
-      final toggled = <int>[];
-      final proj = ProjectInfo(
-        name: 'arca',
-        summary: 'App',
-        modified: _t0,
-        todos: [_todo(5, 'Validar paywall', project: 'arca')],
-        worker: WorkerInfo(
-          id: 9,
-          title: 'Build iOS',
-          status: 'running',
-          started: _t0.subtract(const Duration(seconds: 30)),
-          project: 'arca',
-          progress: 'Compilando…',
-        ),
-        runningWorkers: [
-          WorkerInfo(
-            id: 9,
-            title: 'Build iOS',
-            status: 'running',
-            started: _t0.subtract(const Duration(seconds: 30)),
-            project: 'arca',
-            progress: 'Compilando…',
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(_harness(
-        ProjectCard(
-          project: proj,
-          density: ProjectDensity.full,
-          now: _t0,
-          onToggleTodo: (t) => toggled.add(t.id),
-        ),
         size: const Size(280, 400),
         looseHeight: true,
       ));
 
-      expect(find.byKey(ProjectCard.todoBadgeKey('arca')), findsOneWidget);
-      expect(find.text('Validar paywall'), findsNothing);
-
-      await tester.tap(find.byType(ProjectCard));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Validar paywall'), findsOneWidget);
-
-      await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(5)));
-      await tester.pump();
-      expect(toggled, [5]);
+      expect(find.byType(TodoCountBadge), findsNothing);
+      expect(find.byType(TodoCheckRow), findsNothing);
+      expect(find.text('Arreglar audio'), findsNothing);
     });
 
-    testWidgets('TodoCountBadge uses Minerva warning amber fill with dark text on project & generic cards',
+    testWidgets('TodoCountBadge uses Minerva warning amber fill with dark text on GenericTodosCard',
         (tester) async {
-      final idleProject = ProjectInfo(
-        name: 'minerva',
-        summary: 'Asistente',
-        status: 'Listo.',
-        modified: _t0,
-        todos: [_todo(1, 'Revisar alerta', project: 'minerva')],
-      );
       await tester.pumpWidget(_harness(
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            GenericTodosCard(
-              key: GenericTodosCard.cardKey,
-              todos: [_todo(2, 'Tarea general')],
-              density: ProjectDensity.full,
-            ),
-            const SizedBox(height: 8),
-            ProjectCard(project: idleProject, density: ProjectDensity.full, now: _t0),
-          ],
+        GenericTodosCard(
+          key: GenericTodosCard.cardKey,
+          todos: [_todo(2, 'Tarea general')],
+          density: ProjectDensity.full,
         ),
         size: const Size(280, 400),
         looseHeight: true,
       ));
 
-      for (final key in [GenericTodosCard.badgeKey, ProjectCard.todoBadgeKey('minerva')]) {
-        final badgeFinder = find.byKey(key);
-        expect(badgeFinder, findsOneWidget);
-        final container = tester.widget<Container>(
-          find.descendant(of: badgeFinder, matching: find.byType(Container)),
-        );
-        final decoration = container.decoration! as BoxDecoration;
-        expect(decoration.color, ProjectStatusMarkup.amber);
-        expect(decoration.color, TodoCountBadge.backgroundColor);
+      final badgeFinder = find.byKey(GenericTodosCard.badgeKey);
+      expect(badgeFinder, findsOneWidget);
+      final container = tester.widget<Container>(
+        find.descendant(of: badgeFinder, matching: find.byType(Container)),
+      );
+      final decoration = container.decoration! as BoxDecoration;
+      expect(decoration.color, ProjectStatusMarkup.amber);
+      expect(decoration.color, TodoCountBadge.backgroundColor);
 
-        final label = tester.widget<Text>(
-          find.descendant(of: badgeFinder, matching: find.byType(Text)),
-        );
-        expect(label.style?.color, TodoCountBadge.foregroundColor);
-        expect(label.style?.fontWeight, FontWeight.w700);
-      }
+      final label = tester.widget<Text>(
+        find.descendant(of: badgeFinder, matching: find.byType(Text)),
+      );
+      expect(label.style?.color, TodoCountBadge.foregroundColor);
+      expect(label.style?.fontWeight, FontWeight.w700);
     });
   });
 
@@ -444,14 +319,11 @@ void main() {
         size: size,
       ));
 
-      // No generic todos -> GenericTodosCard hidden; no badges on projects.
+      // No generic todos -> GenericTodosCard hidden.
       expect(find.byKey(GenericTodosCard.cardKey), findsNothing);
-      expect(find.byKey(ProjectCard.todoBadgeKey('minerva')), findsNothing);
 
-      // Agent adds a generic todo and two project todos -> UI updates reactively.
+      // Agent adds a generic todo -> UI updates reactively.
       await todos.call('todo', {'action': 'add', 'text': 'Pagar seguro'});
-      await todos.call('todo', {'action': 'add', 'text': 'Revisar PR', 'project': 'minerva'});
-      await todos.call('todo', {'action': 'add', 'text': 'Lanzar v1.5', 'project': 'minerva'});
       await tester.pumpAndSettle();
 
       expect(find.byKey(GenericTodosCard.cardKey), findsOneWidget);
@@ -464,41 +336,11 @@ void main() {
       final genericRect = tester.getRect(find.byKey(GenericTodosCard.cardKey));
       expect(genericRect.right, lessThanOrEqualTo(orb.columnWidth + 0.01));
 
-      // Project minerva shows badge "2".
-      final badge = find.byKey(ProjectCard.todoBadgeKey('minerva'));
-      expect(badge, findsOneWidget);
-      expect(find.descendant(of: badge, matching: find.text('2')), findsOneWidget);
-
       // Check off generic todo -> GenericTodosCard disappears immediately.
       await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(1)));
       await tester.pumpAndSettle();
       expect(find.byKey(GenericTodosCard.cardKey), findsNothing);
       expect(todos.openGeneric(), isEmpty);
-
-      // Expand minerva card by hover, check off first project todo -> badge drops to 1 and card stays open.
-      final minervaCard = find.byKey(const ValueKey('minerva'));
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      addTearDown(mouse.removePointer);
-      await mouse.addPointer(location: Offset.zero);
-      await tester.pump();
-      await mouse.moveTo(tester.getCenter(minervaCard));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Revisar PR'), findsOneWidget);
-      expect(find.text('Lanzar v1.5'), findsOneWidget);
-
-      await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(2)));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Revisar PR'), findsNothing);
-      expect(find.text('Lanzar v1.5'), findsOneWidget);
-      expect(find.descendant(of: badge, matching: find.text('1')), findsOneWidget);
-
-      // Check off last project todo -> badge vanishes.
-      await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(3)));
-      await tester.pumpAndSettle();
-      expect(find.byKey(ProjectCard.todoBadgeKey('minerva')), findsNothing);
-      expect(todos.openForProject('minerva'), isEmpty);
 
       await tester.pumpWidget(const SizedBox());
     });
@@ -613,15 +455,10 @@ void main() {
         size: const Size(390, 844),
       ));
 
-      // Generic todos card shown with badge 1 and checkbox.
+      // Generic todos card shown with badge 1 and checkbox; ProjectCard does not show todo badges/checkboxes.
       expect(find.byKey(GenericTodosCard.cardKey), findsOneWidget);
       expect(find.descendant(of: find.byKey(GenericTodosCard.badgeKey), matching: find.text('1')), findsOneWidget);
       expect(find.text('Renovar dominio'), findsOneWidget);
-
-      // Project arca shows badge 2.
-      final arcaBadge = find.byKey(ProjectCard.todoBadgeKey('arca'));
-      expect(arcaBadge, findsOneWidget);
-      expect(find.descendant(of: arcaBadge, matching: find.text('2')), findsOneWidget);
       expect(find.text('Actualizar capturas'), findsNothing);
 
       // Tap generic checkbox -> hides generic card immediately and sends todo_done.
@@ -629,20 +466,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(GenericTodosCard.cardKey), findsNothing);
       expect(sentFrames.last, {'t': 'todo_done', 'id': 201, 'done': true});
-
-      // Tap arca card -> expands to reveal project todos.
-      await tester.tap(find.byKey(const ValueKey('p:arca')));
-      await tester.pumpAndSettle();
-      expect(find.text('Actualizar capturas'), findsOneWidget);
-      expect(find.text('Probar notificaciones'), findsOneWidget);
-
-      // Tap project todo checkbox -> decrements badge to 1, keeps card open, sends todo_done.
-      await tester.tap(find.byKey(TodoCheckRow.checkboxKeyFor(101)));
-      await tester.pumpAndSettle();
-      expect(find.text('Actualizar capturas'), findsNothing);
-      expect(find.text('Probar notificaciones'), findsOneWidget);
-      expect(find.descendant(of: arcaBadge, matching: find.text('1')), findsOneWidget);
-      expect(sentFrames.last, {'t': 'todo_done', 'id': 101, 'done': true});
     });
   });
 }

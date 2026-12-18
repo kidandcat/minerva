@@ -1191,13 +1191,13 @@
   "@remoteHostsPrimarySetAction": {
     "description": "Phone: subtitle in settings to make this computer the primary Minerva."
   },
-  "proactiveTelegramTitle": "Telegram proactivity",
+  "proactiveTelegramTitle": "Proactive suggestions",
   "@proactiveTelegramTitle": {
-    "description": "Settings switch title for proactive task suggestions on Telegram."
+    "description": "Settings switch title for automatic in-app proactive task suggestions."
   },
-  "proactiveTelegramHelp": "Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green",
+  "proactiveTelegramHelp": "Suggest up to 4 tasks in Minerva after 1 h idle when weekly limits are green",
   "@proactiveTelegramHelp": {
-    "description": "Settings switch subtitle explaining when proactive Telegram suggestions are sent."
+    "description": "Settings switch subtitle explaining when automatic proactive suggestions are generated inside Minerva."
   },
   "proactiveTriggerTooltip": "Suggest tasks now",
   "@proactiveTriggerTooltip": {
@@ -1273,5 +1273,21 @@
   "proactiveCardGenericProject": "General",
   "@proactiveCardGenericProject": {
     "description": "Header label on a proactive suggestion card that does not belong to a specific project."
+  },
+  "proactiveSectionTitle": "Proactive suggestions",
+  "@proactiveSectionTitle": {
+    "description": "Section heading for pending proactive suggestion cards in the mobile projects page."
+  },
+  "projectViewOpenTooltip": "Open view",
+  "@projectViewOpenTooltip": {
+    "description": "Tooltip for tapping a pending view/report entry on a project card."
+  },
+  "projectViewDismissTooltip": "Dismiss",
+  "@projectViewDismissTooltip": {
+    "description": "Tooltip for the discrete × button dismissing a pending view/report entry on a project card."
+  },
+  "projectViewDismissAndCloseTooltip": "Dismiss and close view",
+  "@projectViewDismissAndCloseTooltip": {
+    "description": "Status bar button tooltip to dismiss the open project view and return to the idle screen."
   }
 }

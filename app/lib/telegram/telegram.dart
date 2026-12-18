@@ -58,12 +58,9 @@ class Telegram extends ChangeNotifier {
     this.transcribe,
     this.offset = 0,
     this.onOffset,
-    bool lastSentProactive = false,
-    this.onLastSentProactive,
     this.api = 'https://api.telegram.org',
     http.Client Function()? client,
-  })  : _lastProactive = lastSentProactive,
-        _newClient = client ?? http.Client.new;
+  }) : _newClient = client ?? http.Client.new;
 
   /// The bot's token (null or empty: Telegram is off).
   final String? Function() token;
@@ -87,18 +84,6 @@ class Telegram extends ChangeNotifier {
   /// The next update to ask for; [onOffset] is told each new one, to keep it across restarts.
   int offset;
   final void Function(int offset)? onOffset;
-
-  /// Whether the latest Telegram chat activity was an outgoing proactive suggestion from Minerva.
-  /// Persisted via [onLastSentProactive] so restarts preserve the anti-spam guard.
-  bool _lastProactive;
-  bool get lastSentProactive => _lastProactive;
-  final void Function(bool proactive)? onLastSentProactive;
-
-  void _setLastSentProactive(bool proactive) {
-    if (_lastProactive == proactive) return;
-    _lastProactive = proactive;
-    onLastSentProactive?.call(proactive);
-  }
 
   final String api;
   final http.Client Function() _newClient;
@@ -243,7 +228,6 @@ class Telegram extends ChangeNotifier {
       debugPrint('telegram: ignored a message from chat $chat ($type)${allowed == null ? ' (no chat configured)' : ''}');
       return;
     }
-    _setLastSentProactive(false);
     final text = '${m['text'] ?? m['caption'] ?? ''}'.trim();
     final hearing = transcribe != null;
     int? sizeOf(Map obj) => (obj['file_size'] as num?)?.toInt();
@@ -394,7 +378,6 @@ class Telegram extends ChangeNotifier {
     final id = '${cb['id'] ?? ''}'.trim();
     final data = '${cb['data'] ?? ''}'.trim();
     if (id.isEmpty) return;
-    _setLastSentProactive(false);
     final query = TelegramCallbackQuery(
       id: id,
       data: data,
@@ -479,12 +462,10 @@ class Telegram extends ChangeNotifier {
   Future<void> send(String markdown) => sendInteractive(markdown).then((_) {});
 
   /// Sends [markdown] with optional [replyMarkup] (e.g. `InlineKeyboardMarkup`) attached to the
-  /// last chunk, marking the outgoing message as [proactive] or normal for the anti-spam guard.
-  /// Returns the Telegram `message_id` of the last sent chunk, or null if not sent.
+  /// last chunk. Returns the Telegram `message_id` of the last sent chunk, or null if not sent.
   Future<int?> sendInteractive(
     String markdown, {
     Map<String, dynamic>? replyMarkup,
-    bool proactive = false,
   }) {
     final done = _sends.then((_) async {
       final chat = chatId();
@@ -519,7 +500,6 @@ class Telegram extends ChangeNotifier {
           lastMessageId = (res['message_id'] as num?)?.toInt() ?? lastMessageId;
         }
       }
-      _setLastSentProactive(proactive);
       return lastMessageId;
     });
     _sends = done.then((_) {}, onError: (Object e) => debugPrint('telegram: send failed: ${_scrub('$e')}'));
@@ -637,7 +617,6 @@ class Telegram extends ChangeNotifier {
       await _call('sendMessage', {'chat_id': chat, 'text': caption});
       sent.add('the caption as a message (over $maxCaption characters)');
     }
-    _setLastSentProactive(false);
     return sent;
   }
 

@@ -128,6 +128,9 @@ class HomePage extends StatelessWidget {
                     ? ProjectsPanel(
                         workers: a.workers,
                         todos: a.todos,
+                        projectViews: a.projectViews,
+                        onOpenProjectView: (v) => unawaited(a.openProjectView(v.id)),
+                        onDismissProjectView: (v) => a.dismissProjectView(v.id),
                         onTriggerProactive: (project) => unawaited(a.triggerProactiveNow(project: project)),
                         generatingProactive: a.generatingProactive,
                         generatingProactiveProject: a.generatingProactiveProject,

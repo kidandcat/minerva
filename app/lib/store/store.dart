@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:sqlite3/sqlite3.dart';
@@ -246,6 +247,23 @@ class Store {
         );
         CREATE INDEX IF NOT EXISTS proactive_proposals_status ON proactive_proposals(status, id);
         PRAGMA user_version = 14;
+      ''');
+    }
+    if (version < 15) {
+      // Pending interactive `show` views/reports attached to project cards waiting for the user.
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS project_views (
+          id INTEGER PRIMARY KEY,
+          project TEXT NOT NULL COLLATE NOCASE,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          view_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL,
+          dismissed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS project_views_project_status ON project_views(project, status, id);
+        PRAGMA user_version = 15;
       ''');
     }
   }
@@ -623,6 +641,10 @@ class Store {
     return rows.isEmpty ? null : _proposalFromRow(rows.first);
   }
 
+  /// Whether at least one proactive proposal is still `'pending'` in Minerva.
+  bool hasPendingProactiveProposals() =>
+      db.select("SELECT 1 FROM proactive_proposals WHERE status = 'pending' LIMIT 1").isNotEmpty;
+
   /// Pending proactive proposals ready for display, newest batch first (at most [limit]).
   List<ProactiveProposal> listPendingProactiveProposals({int limit = 4}) {
     final rows = db.select(
@@ -674,6 +696,106 @@ class Store {
     return changed;
   }
 
+  // ------------------------------------------------------------------ project views
+
+  static ProjectViewItem _projectViewFromRow(Row r) {
+    Map<String, dynamic> decoded;
+    try {
+      final raw = jsonDecode(r['view_json'] as String);
+      decoded = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    } catch (_) {
+      decoded = <String, dynamic>{};
+    }
+    return ProjectViewItem(
+      id: r['id'] as int,
+      project: r['project'] as String,
+      title: r['title'] as String,
+      summary: r['summary'] as String,
+      view: decoded,
+      status: r['status'] as String,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+      dismissedAt: r['dismissed_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(r['dismissed_at'] as int),
+    );
+  }
+
+  /// Inserts a new pending interactive `show` view/report for [project] and returns its id.
+  int addProjectView({
+    required String project,
+    required String title,
+    String summary = '',
+    required Map<String, dynamic> view,
+    int? createdAt,
+  }) {
+    db.execute(
+      "INSERT INTO project_views(project, title, summary, view_json, status, created_at) "
+      "VALUES (?, ?, ?, ?, 'pending', ?)",
+      [project.trim(), title.trim(), summary.trim(), jsonEncode(view), createdAt ?? now()],
+    );
+    return db.lastInsertRowId;
+  }
+
+  /// Returns project view [id], or null if missing.
+  ProjectViewItem? projectViewById(int id) {
+    final rows = db.select(
+      'SELECT id, project, title, summary, view_json, status, created_at, dismissed_at '
+      'FROM project_views WHERE id = ?',
+      [id],
+    );
+    return rows.isEmpty ? null : _projectViewFromRow(rows.first);
+  }
+
+  /// Lists project views, optionally filtered by [project] (case-insensitive) and [includeDismissed],
+  /// newest first.
+  List<ProjectViewItem> listProjectViews({String? project, bool includeDismissed = false}) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (project != null) {
+      where.add('project = ? COLLATE NOCASE');
+      args.add(project.trim());
+    }
+    if (!includeDismissed) {
+      where.add("status = 'pending'");
+    }
+    final clause = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} ';
+    final rows = db.select(
+      'SELECT id, project, title, summary, view_json, status, created_at, dismissed_at '
+      'FROM project_views ${clause}ORDER BY id DESC',
+      args,
+    );
+    return [for (final r in rows) _projectViewFromRow(r)];
+  }
+
+  /// Pending project views grouped by lowercase project name, newest first.
+  Map<String, List<ProjectViewItem>> pendingProjectViewsByProject() {
+    final rows = db.select(
+      'SELECT id, project, title, summary, view_json, status, created_at, dismissed_at '
+      "FROM project_views WHERE status = 'pending' ORDER BY id DESC",
+    );
+    final out = <String, List<ProjectViewItem>>{};
+    for (final r in rows) {
+      final item = _projectViewFromRow(r);
+      (out[item.project.toLowerCase()] ??= []).add(item);
+    }
+    return out;
+  }
+
+  /// Marks pending project view [id] as `'dismissed'` so it disappears from the project card.
+  bool dismissProjectView(int id) {
+    db.execute(
+      "UPDATE project_views SET status = 'dismissed', dismissed_at = ? WHERE id = ? AND status = 'pending'",
+      [now(), id],
+    );
+    return db.updatedRows > 0;
+  }
+
+  /// Permanently deletes project view [id].
+  bool deleteProjectView(int id) {
+    db.execute('DELETE FROM project_views WHERE id = ?', [id]);
+    return db.updatedRows > 0;
+  }
+
   /// Turns free text into an FTS5 query: every word as a prefix term, joined with OR, so a
   /// spoken query ("lo del dentista") finds rows with any of its words (best ranked first).
   static String ftsQuery(String text) {
@@ -710,7 +832,7 @@ class TodoItem {
 }
 
 
-/// A persisted proactive Telegram task proposal linked to an inline launch button.
+/// A persisted proactive task proposal shown inside Minerva.
 class ProactiveProposal {
   const ProactiveProposal({
     required this.id,
@@ -741,4 +863,132 @@ class ProactiveProposal {
   bool get isLaunched => status == 'launched';
   bool get isPending => status == 'pending';
   bool get isDismissed => status == 'dismissed';
+}
+
+/// Programmed action attached to a button inside a [ProjectViewItem]'s `show` payload.
+class ProjectViewButtonAction {
+  const ProjectViewButtonAction({
+    required this.label,
+    this.workerTitle,
+    this.workerTask,
+    this.workerProject,
+    this.message,
+    this.dismiss,
+  });
+
+  final String label;
+  final String? workerTitle;
+  final String? workerTask;
+  final String? workerProject;
+  final String? message;
+
+  /// Whether pressing this button should also dismiss the pending project view.
+  /// Defaults to `true` for worker launches and `false` for messages unless explicitly set.
+  final bool? dismiss;
+
+  bool get launchesWorker =>
+      workerTask != null && workerTask!.trim().isNotEmpty;
+
+  bool get sendsMessage =>
+      message != null && message!.trim().isNotEmpty;
+
+  bool get dismissOnly => !launchesWorker && !sendsMessage && dismiss == true;
+}
+
+/// A persisted interactive `show` view/report attached to a project card waiting for the user.
+class ProjectViewItem {
+  const ProjectViewItem({
+    required this.id,
+    required this.project,
+    required this.title,
+    this.summary = '',
+    required this.view,
+    this.status = 'pending',
+    required this.createdAt,
+    this.dismissedAt,
+  });
+
+  final int id;
+  final String project;
+  final String title;
+  final String summary;
+
+  /// Full Minerva `show` payload (`title`, optional `subtitle`, `body` nodes including interactive
+  /// `buttons` that may carry programmed worker/message/dismiss actions).
+  final Map<String, dynamic> view;
+
+  /// `'pending'` or `'dismissed'`.
+  final String status;
+  final DateTime createdAt;
+  final DateTime? dismissedAt;
+
+  bool get isPending => status == 'pending';
+  bool get isDismissed => status == 'dismissed';
+
+  /// Compact one-line label shown at the bottom of `ProjectCard`.
+  String get label => summary.trim().isNotEmpty ? summary.trim() : title.trim();
+
+  /// Looks up a programmed action for the button with [buttonLabel] (case-insensitive) inside
+  /// [view]'s `body` nodes (`buttons` / `button` / `actions`), or returns null for plain buttons.
+  ProjectViewButtonAction? buttonActionFor(String buttonLabel) {
+    final target = buttonLabel.trim().toLowerCase();
+    if (target.isEmpty) return null;
+    final body = view['body'];
+    if (body is! List) return null;
+    return _findButtonAction(body, target);
+  }
+
+  static ProjectViewButtonAction? _findButtonAction(List<dynamic> nodes, String targetLower) {
+    for (final raw in nodes) {
+      if (raw is! Map) continue;
+      final type = '${raw['type'] ?? ''}'.trim().toLowerCase();
+      if (type == 'buttons' || type == 'button' || type == 'actions') {
+        final items = raw['items'] ?? raw['labels'];
+        if (items is List) {
+          for (final it in items) {
+            if (it is! Map) continue;
+            final label = '${it['label'] ?? it['text'] ?? it['title'] ?? ''}'.trim();
+            if (label.toLowerCase() != targetLower) continue;
+            final worker = it['worker'];
+            String? wTitle;
+            String? wTask;
+            String? wProject;
+            if (worker is Map) {
+              wTitle = _nonEmpty(worker['title']) ?? label;
+              wTask = _nonEmpty(worker['task'] ?? worker['prompt']);
+              wProject = _nonEmpty(worker['project']);
+            } else if (it['task'] != null || it['prompt'] != null) {
+              wTitle = _nonEmpty(it['worker_title']) ?? label;
+              wTask = _nonEmpty(it['task'] ?? it['prompt']);
+              wProject = _nonEmpty(it['project']);
+            }
+            final message = _nonEmpty(it['message'] ?? it['action_message']);
+            final dismiss = it['dismiss'] is bool ? it['dismiss'] as bool : null;
+            if (wTask != null || message != null || dismiss != null) {
+              return ProjectViewButtonAction(
+                label: label,
+                workerTitle: wTitle,
+                workerTask: wTask,
+                workerProject: wProject,
+                message: message,
+                dismiss: dismiss,
+              );
+            }
+          }
+        }
+      }
+      final children = raw['children'];
+      if (children is List) {
+        final found = _findButtonAction(children, targetLower);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  static String? _nonEmpty(Object? v) {
+    if (v is! String) return null;
+    final t = v.trim();
+    return t.isEmpty ? null : t;
+  }
 }

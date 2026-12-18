@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../app/main_view.dart';
+import '../app/proactive_proposals_panel.dart';
 import '../app/projects_panel.dart';
 import '../app/workers_panel.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
+import '../store/store.dart';
 import 'remote_assistant.dart';
 import 'sent_projects.dart';
 
@@ -22,6 +24,7 @@ class RemoteProjectsPage extends StatefulWidget {
 
   /// The marker over the in-progress section.
   static const inProgressKey = ValueKey('projects-in-progress');
+  static const proactiveSectionKey = ValueKey('projects-proactive-proposals');
 
   @override
   State<RemoteProjectsPage> createState() => _RemoteProjectsPageState();
@@ -53,9 +56,18 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
     final l = AppLocalizations.of(context);
     final a = widget.assistant;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title == null ? l.projectsPage : '${l.projectsPage} · ${widget.title}'), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
+      appBar: AppBar(
+        title: Text(widget.title == null ? l.projectsPage : '${l.projectsPage} · ${widget.title}'),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        actions: [
+          ListenableBuilder(
+            listenable: a,
+            builder: (context, _) => a.ready ? ProactiveTriggerButton(assistant: a) : const SizedBox.shrink(),
+          ),
+        ],
+      ),
       body: ListenableBuilder(
-        listenable: Listenable.merge([a, a.projects, a.generatingProactive, a.generatingProactiveProject]),
+        listenable: Listenable.merge([a, a.projects, a.pendingProposals, a.generatingProactive, a.generatingProactiveProject]),
         builder: (context, _) {
           final t = Theme.of(context).textTheme;
           final b = a.projects;
@@ -73,8 +85,13 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
           final finishedAdHoc = b.finishedAdHoc;
           final idle = b.idleProjects;
           final genericTodos = b.genericTodos;
-          final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty && genericTodos.isEmpty;
+          final proposals = a.pendingProposals.value.where((p) => p.isPending).toList(growable: false);
+          final empty = b.known && b.projects.isEmpty && b.adHoc.isEmpty && genericTodos.isEmpty && proposals.isEmpty;
           Widget gap(Widget child) => Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 8), child: child);
+          void openView(ProjectViewItem view) {
+            unawaited(a.openProjectView(view.id));
+            Navigator.of(context).maybePop();
+          }
           return ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
@@ -88,6 +105,21 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                   padding: const EdgeInsets.all(24),
                   child: Text(l.projectsNone, textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: Colors.white54)),
                 ),
+              if (proposals.isNotEmpty) ...[
+                _Section(
+                  l.proactiveSectionTitle,
+                  key: RemoteProjectsPage.proactiveSectionKey,
+                  count: proposals.length,
+                ),
+                for (final prop in proposals)
+                  gap(ProactiveProposalCard(
+                    key: ProactiveProposalCard.cardKey(prop.id),
+                    proposal: prop,
+                    expansion: _expansion,
+                    onLaunch: () => a.launchProactiveProposal(prop.id),
+                    onDismiss: () => a.dismissProactiveProposal(prop.id),
+                  )),
+              ],
               if (runningProjects.isNotEmpty || runningAdHoc.isNotEmpty) ...[
                 _Section(
                   l.projectsInProgress,
@@ -107,7 +139,8 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     density: ProjectDensity.full,
                     now: now,
                     expansion: _expansion,
-                    onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
+                    onOpenView: openView,
+                    onDismissView: (view) => a.dismissProjectView(view.id),
                     onTriggerProactive: () => unawaited(a.triggerProactiveNow(project: p.name)),
                     proactiveGenerating: isGeneratingProject(p.name),
                     proactiveBusy: proactiveBusy,
@@ -154,7 +187,8 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     statusMaxLines: ProjectCard.collapsedMaxLines,
                     now: now,
                     expansion: _expansion,
-                    onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
+                    onOpenView: openView,
+                    onDismissView: (view) => a.dismissProjectView(view.id),
                     onTriggerProactive: () => unawaited(a.triggerProactiveNow(project: p.name)),
                     proactiveGenerating: isGeneratingProject(p.name),
                     proactiveBusy: proactiveBusy,

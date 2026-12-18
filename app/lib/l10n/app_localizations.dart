@@ -1700,16 +1700,16 @@ abstract class AppLocalizations {
   /// **'Tap to use this Minerva for the Android assistant'**
   String get remoteHostsPrimarySetAction;
 
-  /// Settings switch title for proactive task suggestions on Telegram.
+  /// Settings switch title for automatic in-app proactive task suggestions.
   ///
   /// In en, this message translates to:
-  /// **'Telegram proactivity'**
+  /// **'Proactive suggestions'**
   String get proactiveTelegramTitle;
 
-  /// Settings switch subtitle explaining when proactive Telegram suggestions are sent.
+  /// Settings switch subtitle explaining when automatic proactive suggestions are generated inside Minerva.
   ///
   /// In en, this message translates to:
-  /// **'Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green'**
+  /// **'Suggest up to 4 tasks in Minerva after 1 h idle when weekly limits are green'**
   String get proactiveTelegramHelp;
 
   /// Status bar lightbulb button tooltip to trigger proactive task suggestions on demand.
@@ -1801,6 +1801,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'General'**
   String get proactiveCardGenericProject;
+
+  /// Section heading for pending proactive suggestion cards in the mobile projects page.
+  ///
+  /// In en, this message translates to:
+  /// **'Proactive suggestions'**
+  String get proactiveSectionTitle;
+
+  /// Tooltip for tapping a pending view/report entry on a project card.
+  ///
+  /// In en, this message translates to:
+  /// **'Open view'**
+  String get projectViewOpenTooltip;
+
+  /// Tooltip for the discrete × button dismissing a pending view/report entry on a project card.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get projectViewDismissTooltip;
+
+  /// Status bar button tooltip to dismiss the open project view and return to the idle screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss and close view'**
+  String get projectViewDismissAndCloseTooltip;
 }
 
 class _AppLocalizationsDelegate

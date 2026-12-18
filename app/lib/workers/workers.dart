@@ -246,6 +246,7 @@ class Workers extends ToolProvider with ChangeNotifier {
     'forget_memory',
     'save_skill',
     'delete_skill',
+    'project_view',
     'routine',
     'webhook',
     'mcp_add',
@@ -1759,7 +1760,17 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     }
     for (final p in hostTools) {
       if (p.handles(name) && (!w.computer || computerHostTools.contains(name))) {
-        final r = await p.call(name, args);
+        var callArgs = args;
+        if (name == 'project_view' &&
+            w.cwd != null &&
+            (args['project'] == null || '${args['project']}'.trim().isEmpty)) {
+          final known = {for (final proj in projects.list()) proj.name.toLowerCase(): proj.name};
+          final inferred = _projectOfCwd(w.cwd, known);
+          if (inferred != null) {
+            callArgs = {...args, 'project': inferred};
+          }
+        }
+        final r = await p.call(name, callArgs);
         return scrub?.call(r) ?? r;
       }
     }
@@ -2202,6 +2213,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
     final savedStats = store.projectStats();
     final icons = store.projectIcons();
     final openTodos = store.openTodosByProject();
+    final pendingViews = store.pendingProjectViewsByProject();
     final cleanDir = projects.dir.replaceFirst(RegExp(r'/+$'), '');
 
     final runningByProject = <String, List<WorkerInfo>>{};
@@ -2262,6 +2274,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
         stats: savedStats[p.name.toLowerCase()],
         icon: icons[p.name.toLowerCase()],
         todos: openTodos[p.name.toLowerCase()] ?? const [],
+        pendingViews: pendingViews[p.name.toLowerCase()] ?? const [],
         modified: Projects.modified('$cleanDir/${p.name}'),
         worker: running.isNotEmpty ? running.first : latest,
         runningWorkers: running,
@@ -2421,6 +2434,7 @@ class ProjectInfo {
     this.stats,
     this.icon,
     this.todos = const [],
+    this.pendingViews = const [],
     this.worker,
     this.runningWorkers = const [],
   }) : status = status ?? summary;
@@ -2447,6 +2461,9 @@ class ProjectInfo {
 
   /// Number of open to-dos attached to this project.
   int get openTodoCount => todos.where((t) => !t.done).length;
+
+  /// Pending interactive `show` views/reports waiting on this project's card.
+  final List<ProjectViewItem> pendingViews;
 
   /// Whether this project has a non-empty [stats] line.
   bool get hasStats => stats != null && stats!.trim().isNotEmpty;
