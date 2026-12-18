@@ -5,6 +5,56 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
+### Added
+
+- **Bluetooth HFP phone-call bridge, ElevenLabs Conversational AI, and incoming call auto-answer**:
+  added the `hardware/minerva-hfp` ESP32/LilyGO T-Display Bluetooth HFP bridge (with ST7789V TFT
+  status UI), the hardware-gated `phone_call` background worker tool, and the `minerva-call` runner
+  supporting both Gemini Live and ElevenLabs Conversational AI, plus incoming HFP call auto-answer
+  with hot-reloaded prompts.
+- **Frameless transparent Android assistant overlay with real shader and perimeter glow**: redesigned
+  the Android digital assistant overlay (`AssistActivity` / `AssistOverlayScreen`) to float directly
+  over any app or the lock screen using Minerva's real Flutter presence shader (`PresenceView`) and
+  screen perimeter glow (`MinervaEdgeGlow`), expanding automatically into the full app for display
+  views and hiding out of the way during `phone_*` actions.
+- **Primary Minerva selector for the Android digital assistant**: persisted a designated `Primary`
+  desktop host in `remote.json` with star controls in `RemoteHostsPage` and `RemoteSettingsPage` so
+  invoking the Android digital assistant always connects to and exclusively unmutes the preferred
+  desktop.
+- **Persistent silent Android listening notification and exclusive mobile microphone**: added a
+  low-importance silent `FOREGROUND_SERVICE_TYPE_MICROPHONE` notification (`LinkService`) showing
+  live listening/wake status with a one-tap Mute action, and replaced automatic multi-Minerva blue
+  mode with strict exclusive microphone ownership (at most one unmuted Minerva at a time on mobile).
+- **In-app proactive task suggestions with global and per-project lightbulb triggers (Mac and
+  phone)**: added centered expandable `ProactiveProposalCard` cards (hover on macOS, tap on mobile)
+  with one-tap worker launch and dismiss, a status-bar lightbulb button (`ProactiveTriggerButton`)
+  for on-demand suggestions, a discrete per-project lightbulb button on every `ProjectCard`, and a
+  zero-token local gate (`pendingProposals`) that pauses automatic rounds while suggestions are
+  still pending, keeping proactivity strictly inside the app.
+- **Pending interactive `show` views on `ProjectCard` (Mac and phone)**: added SQLite DB v15
+  `project_views`, the `project_view` tool for Minerva and background workers, and an optional
+  `project` parameter on `show`. Project cards display compact one-line rows (`ProjectViewRow`)
+  that open full interactive `show` views with one-tap dismiss on both macOS and mobile.
+- **Red cancel-listening button**: added a quick red cancel action on the macOS overlay orb,
+  desktop `MainView`, and Android assistant overlay to abort active listening/thinking/speaking or
+  foreign-voice wake mode immediately.
+
+### Changed
+
+- **Full worker and project card expansion on mobile**: removed the 3-line truncation cap on
+  expanded mobile worker and project cards so full status, progress, and pending views remain
+  readable.
+
+### Fixed
+
+- **Android audio yielding on incoming cellular/VoIP calls and mic mute**: updated `VoiceAudio.kt`
+  to use `AudioFocusRequest` (`OnAudioFocusChangeListener`) and Android 12+ `OnModeChangedListener`
+  to immediately stop `AudioRecord`/`AudioTrack` and release `MODE_IN_COMMUNICATION` back to
+  `MODE_NORMAL` on incoming phone or VoIP (WhatsApp/Telegram) calls and whenever the microphone is
+  muted, resuming cleanly after the call unless manually muted.
+
 ## [1.5.0] - 2026-12-16
 
 ### Added
@@ -293,7 +343,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/kidandcat/minerva/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/kidandcat/minerva/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/kidandcat/minerva/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kidandcat/minerva/compare/v1.3.1...v1.4.0
