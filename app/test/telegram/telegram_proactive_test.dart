@@ -936,7 +936,7 @@ Aquí tienes las recomendaciones:
         title: 'Añadir cobertura',
         project: 'alpha',
         why: 'Faltan tests en módulo de red.',
-        prompt: 'Prompt completo que no hace falta enviar al móvil.',
+        prompt: 'Prompt completo con pasos concretos para el worker.',
         status: 'pending',
         createdAt: DateTime(2026, 12, 18, 9, 0),
       );
@@ -960,7 +960,19 @@ Aquí tienes las recomendaciones:
       expect(sent.proposals.first.id, 10);
       expect(sent.proposals.first.project, 'alpha');
       expect(sent.proposals.first.why, 'Faltan tests en módulo de red.');
+      expect(sent.proposals.first.prompt, 'Prompt completo con pasos concretos para el worker.');
       expect(sent.proposals.last.project, '');
+      expect(sent.proposals.last.prompt, 'Revisa README.');
+
+      // Backwards-compatible when an older desktop omits prompt.
+      final legacy = SentProjects.proposalFromJson({
+        'id': 12,
+        'title': 'Sin prompt',
+        'why': 'Motivo breve.',
+        'created_at': 1000,
+      });
+      expect(legacy, isNotNull);
+      expect(legacy!.prompt, '');
 
       sent.removeProposalLocal(10);
       expect(sent.proposals.map((p) => p.id).toList(), [11]);

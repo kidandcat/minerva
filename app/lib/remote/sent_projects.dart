@@ -146,7 +146,8 @@ class SentProjects extends ChangeNotifier {
   static const maxStatsChars = 1000;
   static const maxSummaryChars = 1000;
   static const maxTodoChars = 1000;
-  static const maxProposalWhyChars = 600;
+  static const maxProposalWhyChars = 1000;
+  static const maxProposalPromptChars = 4000;
 
   static String? _cut(String? s, int most) {
     if (s == null) return null;
@@ -258,6 +259,7 @@ class SentProjects extends ChangeNotifier {
         'title': _cut(p.title, maxTitleChars),
         'project': p.project,
         'why': _cut(p.why, maxProposalWhyChars),
+        if (p.prompt.trim().isNotEmpty) 'prompt': _cut(p.prompt, maxProposalPromptChars),
         'created_at': p.createdAt.millisecondsSinceEpoch,
       };
 
@@ -269,7 +271,7 @@ class SentProjects extends ChangeNotifier {
         title: title,
         project: j['project'] is String ? j['project'] as String : '',
         why: why,
-        prompt: '',
+        prompt: j['prompt'] is String ? j['prompt'] as String : '',
         status: 'pending',
         createdAt: created is num ? DateTime.fromMillisecondsSinceEpoch(created.toInt()) : DateTime.fromMillisecondsSinceEpoch(0),
       );
