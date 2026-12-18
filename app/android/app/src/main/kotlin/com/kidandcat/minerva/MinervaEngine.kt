@@ -128,6 +128,11 @@ object MinervaEngine {
                     voice.stop()
                     result.success(null)
                 }
+                "setMicMuted" -> {
+                    val muted = call.arguments as? Boolean ?: false
+                    voice.setMicMuted(muted)
+                    result.success(null)
+                }
                 "shutdown" -> {
                     voice.release()
                     activeNotification = null
@@ -324,6 +329,7 @@ object MinervaEngine {
             maybeRequestNotificationPermission(app)
             if (!LinkService.isRunning) LinkService.sync(app, payload)
         }
+        audio?.onAppResumed()
         if (dartReady) {
             assist?.invokeMethod(
                 "app_resumed",

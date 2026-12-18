@@ -13,6 +13,7 @@ class _TestAudioBackend implements AudioFloorBackend {
   final _mic = StreamController<Float32List>.broadcast();
   final _out = StreamController<(Float32List, int)>.broadcast();
   final _idle = StreamController<void>.broadcast();
+  final _interruptions = StreamController<(bool, bool)>.broadcast();
 
   @override
   bool isPlaying = false;
@@ -26,7 +27,11 @@ class _TestAudioBackend implements AudioFloorBackend {
   @override
   Stream<(Float32List, int)> get output => _out.stream;
   @override
+  bool interrupted = false;
+  @override
   Stream<void> get idle => _idle.stream;
+  @override
+  Stream<(bool, bool)> get interruptions => _interruptions.stream;
 
   @override
   Future<String> start({required int playRate}) async {
@@ -34,6 +39,8 @@ class _TestAudioBackend implements AudioFloorBackend {
     return 'test';
   }
 
+  @override
+  Future<void> setMicMuted(bool muted) async {}
   @override
   Future<void> play(Float32List samples) async => isPlaying = true;
   @override
@@ -59,6 +66,7 @@ class _TestAudioBackend implements AudioFloorBackend {
     await _mic.close();
     await _out.close();
     await _idle.close();
+    await _interruptions.close();
   }
 }
 

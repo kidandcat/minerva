@@ -12,10 +12,13 @@ abstract interface class AudioFloorBackend {
   Stream<Float32List> get mic;
   Stream<(Float32List, int)> get output;
   Stream<void> get idle;
+  Stream<(bool, bool)> get interruptions;
   bool get isPlaying;
   bool get isPaused;
   bool get running;
+  bool get interrupted;
   Future<String> start({required int playRate});
+  Future<void> setMicMuted(bool muted);
   Future<void> play(Float32List samples);
   Future<void> pause();
   Future<void> resume();
@@ -75,10 +78,12 @@ class AudioFloor extends ChangeNotifier {
     this.micSampleRate = 16000,
   })  : backend = backend ?? NativeAudio(),
         _fixedUserHoldDuration = userHoldDuration {
+    _interrupted = this.backend.interrupted;
     _subs
       ..add(this.backend.mic.listen(_onMic))
       ..add(this.backend.output.listen(_onOutput))
-      ..add(this.backend.idle.listen((_) => _onBackendIdle()));
+      ..add(this.backend.idle.listen((_) => _onBackendIdle()))
+      ..add(this.backend.interruptions.listen(_onBackendInterruption));
   }
 
   final AudioFloorBackend backend;
@@ -157,6 +162,9 @@ class AudioFloor extends ChangeNotifier {
   String? _tailSpeaker;
   Timer? _tailTimer;
   bool _disposed = false;
+  bool _interrupted = false;
+  bool _hasListeningState = false;
+  bool? _lastBackendMicMuted;
 
   bool get _speakerPaused => _desktopPaused || _floorPaused;
 
@@ -199,6 +207,10 @@ class AudioFloor extends ChangeNotifier {
     return host != null && host != id;
   }
 
+  /// Whether the underlying native audio engine is currently suspended by a system interruption
+  /// (e.g. an incoming cellular or VoIP call).
+  bool get isInterrupted => _interrupted;
+
   /// Number of registered hosts currently ready and unmuted (0 or 1 under exclusive mic ownership).
   int get listeningCount => _participants.values.where((p) => p.listening).length;
 
@@ -240,8 +252,10 @@ class AudioFloor extends ChangeNotifier {
   void setListening(String id, bool listening, {bool claimExclusive = false}) {
     final p = _participants[id];
     if (p == null) return;
+    _hasListeningState = true;
     if (!listening) {
       p.listening = false;
+      _syncBackendMicMute();
       return;
     }
 
@@ -257,6 +271,7 @@ class AudioFloor extends ChangeNotifier {
       for (final cb in toMute) {
         cb();
       }
+      _syncBackendMicMute();
       return;
     }
 
@@ -264,14 +279,25 @@ class AudioFloor extends ChangeNotifier {
     if (otherListening) {
       p.listening = false;
       p.onMuteMic?.call();
+      _syncBackendMicMute();
       return;
     }
     p.listening = true;
+    _syncBackendMicMute();
+  }
+
+  void _syncBackendMicMute({bool force = false}) {
+    if (_disposed || !_hasListeningState || !backend.running) return;
+    final shouldMute = listeningCount == 0;
+    if (!force && _lastBackendMicMuted == shouldMute) return;
+    _lastBackendMicMuted = shouldMute;
+    unawaited(backend.setMicMuted(shouldMute));
   }
 
   /// Unregisters a host participant (e.g. removed or disposed), releasing the floor if it held it.
   void unregister(String id) {
     _participants.remove(id);
+    _syncBackendMicMute();
     _rates.remove(id);
     _pending.remove(id);
     _queue.remove(id);
@@ -322,6 +348,7 @@ class AudioFloor extends ChangeNotifier {
     try {
       final format = await backend.start(playRate: rate);
       _activeRate = rate;
+      _syncBackendMicMute(force: true);
       if (!_disposed) notifyListeners();
       if (notifyHostId != null) {
         _participants[notifyHostId]?.onError?.call(null);
@@ -350,6 +377,12 @@ class AudioFloor extends ChangeNotifier {
   /// else buffers it in FIFO order until earlier speakers finish.
   void enqueueVoice(String id, Float32List samples) {
     if (_disposed || samples.isEmpty || !_participants.containsKey(id)) return;
+    if (_interrupted) {
+      scheduleMicrotask(() {
+        if (!_disposed) _participants[id]?.onIdle();
+      });
+      return;
+    }
 
     // While the user is actively speaking or this host is held after an interruption, buffer
     // without starting playback.
@@ -784,6 +817,59 @@ class AudioFloor extends ChangeNotifier {
     _participants[_speaker]?.onOutput(out.$1, out.$2);
   }
 
+  void _onBackendInterruption((bool, bool) event) {
+    if (_disposed) return;
+    final (active, permanent) = event;
+    _interrupted = active;
+    if (active) {
+      _tailTimer?.cancel();
+      _tailTimer = null;
+      _tailSpeaker = null;
+      _userSilenceTimer?.cancel();
+      _userSilenceTimer = null;
+      _userHoldTimer?.cancel();
+      _userHoldTimer = null;
+      _userSpeaking = false;
+      _onsetSamples = 0;
+      _clearPreRoll();
+
+      final toIdle = <String>{
+        ?_speaker,
+        ..._queue,
+        ..._pending.keys,
+        ..._yieldedPaused,
+      };
+      _turnGen++;
+      _speaker = null;
+      _desktopPaused = false;
+      _floorPaused = false;
+      _yieldingSpeaker = false;
+      _pending.clear();
+      _queue.clear();
+      _pausedQueued.clear();
+      _yieldedPaused.clear();
+      _heldSpeakers.clear();
+      for (final id in toIdle) {
+        _participants[id]?.onIdle();
+      }
+
+      if (permanent) {
+        final toMute = <VoidCallback>[];
+        for (final p in _participants.values) {
+          if (!p.listening) continue;
+          p.listening = false;
+          final cb = p.onMuteMic;
+          if (cb != null) toMute.add(cb);
+        }
+        for (final cb in toMute) {
+          cb();
+        }
+        _syncBackendMicMute();
+      }
+    }
+    notifyListeners();
+  }
+
   void _onBackendIdle() {
     if (_disposed) return;
     final finished = _speaker;
@@ -863,6 +949,8 @@ class AudioFloor extends ChangeNotifier {
     _userSpeaking = false;
     _onsetSamples = 0;
     _activeRate = null;
+    _interrupted = false;
+    _lastBackendMicMuted = null;
     _pending.clear();
     _queue.clear();
     _pausedQueued.clear();

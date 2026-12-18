@@ -122,4 +122,47 @@ void main() {
     expect(audio.isPlaying, isFalse);
     await audio.shutdown();
   });
+
+  test('audio interruption cancels active playback, drops frames while interrupted, and restores on gain', () async {
+    final audio = NativeAudio(idleGrace: const Duration(milliseconds: 50));
+    final idles = <void>[];
+    final events = <(bool, bool)>[];
+    final subIdle = audio.idle.listen(idles.add);
+    final subInt = audio.interruptions.listen(events.add);
+    addTearDown(() async {
+      await subIdle.cancel();
+      await subInt.cancel();
+    });
+    await audio.start(playRate: 1000);
+
+    await audio.play(voice(100));
+    expect(audio.isPlaying, isTrue);
+
+    // Incoming call interruption stops playback immediately and cancels the idle watchdog.
+    sink!.success({'t': 'interrupted', 'active': true, 'permanent': false});
+    await pumpEventQueue();
+    expect(audio.interrupted, isTrue);
+    expect(audio.isPlaying, isFalse);
+    expect(idles, hasLength(1));
+    expect(events, [(true, false)]);
+
+    // Frames arriving during the call are dropped immediately (reporting idle) without calling native play.
+    calls.clear();
+    await audio.play(voice(50));
+    await pumpEventQueue();
+    expect(audio.isPlaying, isFalse);
+    expect(idles, hasLength(2));
+    expect(calls, isNot(contains('play')));
+
+    // Call ends: interrupted clears and playback works again.
+    sink!.success({'t': 'interrupted', 'active': false, 'permanent': false});
+    await pumpEventQueue();
+    expect(audio.interrupted, isFalse);
+    expect(events, [(true, false), (false, false)]);
+
+    await audio.play(voice(50));
+    expect(audio.isPlaying, isTrue);
+    expect(calls, contains('play'));
+    await audio.shutdown();
+  });
 }

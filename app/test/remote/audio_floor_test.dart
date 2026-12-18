@@ -10,6 +10,8 @@ class _FakeAudioBackend implements AudioFloorBackend {
   final _mic = StreamController<Float32List>.broadcast();
   final _out = StreamController<(Float32List, int)>.broadcast();
   final _idle = StreamController<void>.broadcast();
+  final _interruptions = StreamController<(bool, bool)>.broadcast();
+  final micMuteCalls = <bool>[];
 
   final startedRates = <int>[];
   final played = <Float32List>[];
@@ -29,13 +31,28 @@ class _FakeAudioBackend implements AudioFloorBackend {
   @override
   Stream<(Float32List, int)> get output => _out.stream;
   @override
+  bool interrupted = false;
+  @override
   Stream<void> get idle => _idle.stream;
+  @override
+  Stream<(bool, bool)> get interruptions => _interruptions.stream;
 
   @override
   Future<String> start({required int playRate}) async {
     startedRates.add(playRate);
     running = true;
     return 'fake $playRate Hz';
+  }
+
+  @override
+  Future<void> setMicMuted(bool muted) async => micMuteCalls.add(muted);
+  void emitInterruption(bool active, {bool permanent = false}) {
+    interrupted = active;
+    if (active) {
+      isPlaying = false;
+      isPaused = false;
+    }
+    _interruptions.add((active, permanent));
   }
 
   @override
@@ -84,6 +101,7 @@ class _FakeAudioBackend implements AudioFloorBackend {
     await _mic.close();
     await _out.close();
     await _idle.close();
+    await _interruptions.close();
   }
 }
 
@@ -695,6 +713,122 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 260));
       expect(floor.activeSpeaker, 'c');
       expect(backend.played, [voiceA, voiceC]);
+    });
+  });
+
+  group('Call interruptions and mic mute backend sync', () {
+    test('syncs backend.setMicMuted when all connected Minervas mute, unmute, or disconnect', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      addTearDown(() async {
+        a.dispose();
+        floor.dispose();
+        await backend.close();
+      });
+
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+      expect(backend.micMuteCalls.last, isFalse);
+
+      // User mutes mic -> backend immediately receives setMicMuted(true) to release MODE_IN_COMMUNICATION.
+      a.toggleMicMute();
+      await pumpEventQueue();
+      expect(a.micMuted, isTrue);
+      expect(backend.micMuteCalls.last, isTrue);
+
+      // User unmutes mic -> backend receives setMicMuted(false).
+      a.toggleMicMute();
+      await pumpEventQueue();
+      expect(a.micMuted, isFalse);
+      expect(backend.micMuteCalls.last, isFalse);
+
+      // Host disconnects -> no listening hosts remain -> backend receives setMicMuted(true).
+      a.handleMessage({'t': 'peer', 'up': false});
+      await pumpEventQueue();
+      expect(backend.micMuteCalls.last, isTrue);
+    });
+
+    test('transient call interruption clears active/queued speakers without muting user preference', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      final b = RemoteAssistant(relay: 'wss://b.invalid', key: 'b' * 43, floor: floor, hostId: 'b', syncGlobalSettings: false);
+      addTearDown(() async {
+        a.dispose();
+        b.dispose();
+        floor.dispose();
+        await backend.close();
+      });
+
+      final sentA = <Map<String, Object?>>[];
+      final sentB = <Map<String, Object?>>[];
+      a.onSendForTest = sentA.add;
+      b.onSendForTest = sentB.add;
+
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      b.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+      sentA.clear();
+      sentB.clear();
+
+      a.handleVoiceForTest(_chunk(0.2));
+      b.handleVoiceForTest(_chunk(0.3));
+      await pumpEventQueue();
+      expect(floor.activeSpeaker, 'a');
+      expect(floor.queuedSpeakers, ['b']);
+
+      // Incoming call -> transient interruption clears both speakers and notifies desktop idle,
+      // while leaving a.micMuted false so audio resumes automatically after the call.
+      backend.emitInterruption(true, permanent: false);
+      await pumpEventQueue();
+      expect(floor.isInterrupted, isTrue);
+      expect(floor.activeSpeaker, isNull);
+      expect(floor.queuedSpeakers, isEmpty);
+      expect(a.micMuted, isFalse);
+      expect(sentA.any((m) => m['t'] == 'idle'), isTrue);
+      expect(sentB.any((m) => m['t'] == 'idle'), isTrue);
+      expect(sentA.any((m) => m['t'] == 'mic_mute'), isFalse);
+
+      // Voice arriving during the call is dropped immediately (sending idle back).
+      sentA.clear();
+      a.handleVoiceForTest(_chunk(0.4));
+      await pumpEventQueue();
+      expect(floor.activeSpeaker, isNull);
+      expect(sentA.any((m) => m['t'] == 'idle'), isTrue);
+
+      // Call finishes -> floor resumes cleanly.
+      backend.emitInterruption(false, permanent: false);
+      await pumpEventQueue();
+      expect(floor.isInterrupted, isFalse);
+      expect(a.micMuted, isFalse);
+    });
+
+    test('permanent focus loss mutes active listener cleanly so UI and desktop stay coherent', () async {
+      final backend = _FakeAudioBackend();
+      final floor = AudioFloor(backend: backend, postSpeechGuard: Duration.zero);
+      final a = RemoteAssistant(relay: 'wss://a.invalid', key: 'a' * 43, floor: floor, hostId: 'a');
+      addTearDown(() async {
+        a.dispose();
+        floor.dispose();
+        await backend.close();
+      });
+
+      final sentA = <Map<String, Object?>>[];
+      a.onSendForTest = sentA.add;
+      a.handleMessage({'t': 'hello', 'rate': 24000});
+      await pumpEventQueue();
+      sentA.clear();
+      expect(a.micMuted, isFalse);
+
+      // Permanent AUDIOFOCUS_LOSS -> mutes active listener and syncs mic_mute to desktop + backend.
+      backend.emitInterruption(true, permanent: true);
+      await pumpEventQueue();
+      expect(floor.isInterrupted, isTrue);
+      expect(a.micMuted, isTrue);
+      expect(floor.listeningCount, 0);
+      expect(sentA, [{'t': 'mic_mute', 'on': true}]);
+      expect(backend.micMuteCalls.last, isTrue);
     });
   });
 }

@@ -23,10 +23,12 @@ class NativeAudio implements AudioFloorBackend {
   final _mic = StreamController<Float32List>.broadcast();
   final _out = StreamController<(Float32List, int)>.broadcast();
   final _idle = StreamController<void>.broadcast();
+  final _interruptions = StreamController<(bool, bool)>.broadcast();
   StreamSubscription<dynamic>? _sub;
   bool _playing = false;
   bool _paused = false;
   bool _running = false;
+  bool _interrupted = false;
   bool _micMuted = false;
   int _playRate = 44100;
 
@@ -47,6 +49,11 @@ class NativeAudio implements AudioFloorBackend {
   @override
   Stream<void> get idle => _idle.stream;
 
+  /// Fires when a system audio interruption (e.g. cellular/VoIP call) starts or ends:
+  /// `(active, permanent)`.
+  @override
+  Stream<(bool, bool)> get interruptions => _interruptions.stream;
+
   @override
   bool get isPlaying => _playing;
 
@@ -57,6 +64,10 @@ class NativeAudio implements AudioFloorBackend {
   /// The engine is on: the Mac's mic is open and its speaker plays.
   @override
   bool get running => _running;
+
+  /// Whether native audio is currently suspended by a system interruption (e.g. phone/VoIP call).
+  @override
+  bool get interrupted => _interrupted;
 
   /// Only the microphone input is muted (speaker playback keeps running).
   bool get micMuted => _micMuted;
@@ -79,8 +90,21 @@ class NativeAudio implements AudioFloorBackend {
           _remaining = Duration.zero;
           _watchdog?.cancel();
           _idle.add(null);
+        case 'interrupted':
+          final active = m['active'] == true;
+          final permanent = m['permanent'] == true;
+          _interrupted = active;
+          if (active && _playing) {
+            _playing = false;
+            _paused = false;
+            _remaining = Duration.zero;
+            _watchdog?.cancel();
+            _idle.add(null);
+          }
+          _interruptions.add((active, permanent));
       }
     });
+    _interrupted = false;
     _playRate = playRate;
     final format = (await _methods.invokeMethod<String>('start', {'playRate': playRate}))!;
     _running = true;
@@ -88,6 +112,7 @@ class NativeAudio implements AudioFloorBackend {
   }
 
   /// Mutes or unmutes only the microphone input while keeping speaker playback running.
+  @override
   Future<void> setMicMuted(bool muted) async {
     _micMuted = muted;
     try {
@@ -101,6 +126,7 @@ class NativeAudio implements AudioFloorBackend {
   @override
   Future<void> shutdown() async {
     _running = false;
+    _interrupted = false;
     _playing = false;
     _paused = false;
     _remaining = Duration.zero;
@@ -112,7 +138,7 @@ class NativeAudio implements AudioFloorBackend {
   @override
   Future<void> play(Float32List samples) async {
     if (samples.isEmpty) return;
-    if (!_running) {
+    if (!_running || _interrupted) {
       scheduleMicrotask(() => _idle.add(null));
       return;
     }

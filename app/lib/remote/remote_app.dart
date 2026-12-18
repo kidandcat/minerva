@@ -543,7 +543,7 @@ class _RemoteHomeState extends State<RemoteHome> with WidgetsBindingObserver {
 
   void _syncListeningNotification() {
     unawaited(_listeningNotification.sync(
-      audioRunning: _floor.backend.running,
+      audioRunning: _floor.backend.running && !_floor.isInterrupted,
       sessions: [
         for (final s in _sessions)
           ListeningSessionSnapshot(
