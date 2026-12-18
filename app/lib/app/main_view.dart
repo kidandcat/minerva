@@ -178,9 +178,14 @@ class MainView extends StatelessWidget {
                               : PresenceView(signal: a.presence, background: background ?? kPresenceBackground),
                         ),
                         // The header of each view leaves room for the corner orb.
+                        // Saved project views scroll vertically; live conversation views stay fixed.
                         if (showDisplay)
                           DisplayView(
-                              controller: a.display, cornerReserve: Size.square(12 + compactOrb), background: background),
+                            controller: a.display,
+                            cornerReserve: Size.square(12 + compactOrb),
+                            background: background,
+                            scrollable: a.activeProjectViewId != null,
+                          ),
                         // While something is on screen the presence shrinks to a large orb in the corner.
                         if (showing)
                           Positioned(

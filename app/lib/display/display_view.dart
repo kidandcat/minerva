@@ -20,7 +20,17 @@ class DisplayView extends StatelessWidget {
     this.cornerReserve = Size.zero,
     this.scale,
     this.background,
+    this.scrollable = false,
   });
+
+  /// Scroll view wrapping the body when [scrollable] is true (opened saved `project_view`s).
+  static const scrollViewKey = ValueKey('display-scrollable-body');
+
+  /// Subtle desktop scrollbar wrapping [scrollViewKey] when [scrollable] is true.
+  static const scrollbarKey = ValueKey('display-scrollbar');
+
+  /// Pinned header region when [scrollable] is true so title/subtitle stay visible while scrolling.
+  static const pinnedHeaderKey = ValueKey('display-pinned-header');
 
   final DisplayController controller;
 
@@ -35,6 +45,10 @@ class DisplayView extends StatelessWidget {
   /// the top left). The phone uses true black, for OLED screens.
   final Color? background;
 
+  /// Enables vertical scrolling for the view body with a pinned header (used only for
+  /// opened saved `project_view`s). Live conversation `show` views stay non-scrollable.
+  final bool scrollable;
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -44,7 +58,7 @@ class DisplayView extends StatelessWidget {
             : MediaQuery.sizeOf(context).width;
         final double s = scale ?? DisplayScale.forWidth(width);
         return Theme(
-          data: displayThemeData(),
+          data: displayThemeData().copyWith(platform: Theme.of(context).platform),
           child: DisplayScale(
             s: s,
             child: DisplayScope(
@@ -103,6 +117,7 @@ class DisplayView extends StatelessWidget {
                 entry: entry,
                 controller: controller,
                 cornerReserve: cornerReserve,
+                scrollable: scrollable,
               ),
       ),
     );
@@ -134,19 +149,22 @@ class _ActionDelegate implements ActionDelegate {
   }
 }
 
-/// One view. It never scrolls: content that does not fit is cut (with a fade at the bottom),
-/// and the overflow is reported to the controller so the model learns to show less.
+/// One view. Live views never scroll: content that does not fit is cut (with a fade at the bottom),
+/// and the overflow is reported to the controller so the model learns to show less. Saved
+/// `project_view`s pass [scrollable] = true so long reports scroll cleanly below a pinned header.
 class _ViewPage extends StatefulWidget {
   const _ViewPage({
     super.key,
     required this.entry,
     required this.controller,
     required this.cornerReserve,
+    required this.scrollable,
   });
 
   final DisplayViewEntry entry;
   final DisplayController controller;
   final Size cornerReserve;
+  final bool scrollable;
 
   @override
   State<_ViewPage> createState() => _ViewPageState();
@@ -157,7 +175,7 @@ class _ViewPageState extends State<_ViewPage> {
   final GlobalKey _content = GlobalKey();
   bool _overflowing = false;
 
-  /// The page is drawn at this fraction of the display's scale, so that it fits: the display
+  /// The page is drawn at this fraction of the display's scale, so that it fits: a live display
   /// never scrolls, so a view a bit too tall shrinks (text, gaps, images, all alike) down to
   /// [_minFit] before anything is cut. It grows back when the content gets shorter.
   double _fit = 1;
@@ -180,9 +198,18 @@ class _ViewPageState extends State<_ViewPage> {
   DisplayViewEntry get entry => widget.entry;
   DisplayController get controller => widget.controller;
 
+  static bool _isDesktop(BuildContext context) => switch (Theme.of(context).platform) {
+    TargetPlatform.macOS || TargetPlatform.windows || TargetPlatform.linux => true,
+    _ => false,
+  };
+
   @override
   void didUpdateWidget(_ViewPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.scrollable) {
+      _fit = 1;
+      _overflowing = false;
+    }
     // The controller changed something: the content may have, so fit it again.
     _refit();
   }
@@ -190,10 +217,16 @@ class _ViewPageState extends State<_ViewPage> {
   void _measure() {
     if (!mounted) return;
     final bool current = controller.current?.seq == entry.seq;
-    // A page of the screen's height (a form, a custom page, a graph) never overflows.
-    if (!_clip.hasClients) {
+    // A scrollable project view or a page of the screen's height (a form, a custom page,
+    // a graph) never overflows or shrinks to fit.
+    if (widget.scrollable || !_clip.hasClients) {
       if (current) controller.reportOverflow(0);
-      if (_overflowing) setState(() => _overflowing = false);
+      if (_overflowing || (widget.scrollable && _fit != 1)) {
+        setState(() {
+          _overflowing = false;
+          if (widget.scrollable) _fit = 1;
+        });
+      }
       return;
     }
     final ScrollPosition pos = _clip.position;
@@ -267,12 +300,12 @@ class _ViewPageState extends State<_ViewPage> {
         }
         final bool fills =
             entry.kind == 'form' || entry.kind == 'html' || entry.fills;
-        final double s = fills ? base : base * _fit;
+        final double s = (fills || widget.scrollable) ? base : base * _fit;
         return DisplayScale(
           s: s,
           child: DefaultTextStyle(
             style: DisplayText(s).body,
-            child: _page(constraints, s, base, fills, surface),
+            child: _page(context, constraints, s, base, fills, surface),
           ),
         );
       },
@@ -282,6 +315,7 @@ class _ViewPageState extends State<_ViewPage> {
   /// The page at scale [s]; [base] is the display's scale before fitting (the width the
   /// content may take does not shrink with it, so a shrunk view uses the screen's width).
   Widget _page(
+    BuildContext context,
     BoxConstraints constraints,
     double s,
     double base,
@@ -289,6 +323,9 @@ class _ViewPageState extends State<_ViewPage> {
     Widget surface,
   ) {
     final double hPad = (constraints.maxWidth * 0.045).clamp(28 * s, 120 * s);
+    final bool narrow = constraints.maxWidth < 600;
+    final double headerTopPad = widget.scrollable && narrow ? 28 * s : 44 * s;
+    final double headerGap = widget.scrollable ? (narrow ? 16 * s : 20 * s) : 34 * s;
     // Keep the header clear of whatever sits in the top-right corner (the orb): the title
     // wraps before it, and the body starts below it.
     final double rightGap =
@@ -298,7 +335,7 @@ class _ViewPageState extends State<_ViewPage> {
       padding: EdgeInsets.only(right: math.max(0, reserve.width - rightGap)),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          minHeight: math.max(0, reserve.height - 44 * s - 34 * s),
+          minHeight: math.max(0, reserve.height - headerTopPad - headerGap),
         ),
         child: _Header(entry: entry),
       ),
@@ -307,7 +344,7 @@ class _ViewPageState extends State<_ViewPage> {
     // always visible; nothing is cut. A custom page fills it too, and so does a graph.
     if (fills) {
       return Padding(
-        padding: EdgeInsets.fromLTRB(hPad, 44 * s, hPad, 32 * s),
+        padding: EdgeInsets.fromLTRB(hPad, headerTopPad, hPad, 32 * s),
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
@@ -316,12 +353,73 @@ class _ViewPageState extends State<_ViewPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 header,
-                SizedBox(height: 34 * s),
+                SizedBox(height: headerGap),
                 Expanded(child: surface),
               ],
             ),
           ),
         ),
+      );
+    }
+    // Saved project views scroll vertically under a pinned header (which also keeps
+    // scrolled content strictly below the top-right corner orb).
+    if (widget.scrollable) {
+      final Widget body = ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: SingleChildScrollView(
+          key: DisplayView.scrollViewKey,
+          controller: _clip,
+          padding: EdgeInsets.fromLTRB(hPad, 16 * s, hPad, 72 * s),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 1560 * base),
+              child: KeyedSubtree(key: _content, child: surface),
+            ),
+          ),
+        ),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            key: DisplayView.pinnedHeaderKey,
+            padding: EdgeInsets.fromLTRB(hPad, headerTopPad, hPad, headerGap),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: 1560 * base),
+                child: header,
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: hPad),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: 1560 * base),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: DisplayColors.border.withValues(alpha: 0.55),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _isDesktop(context)
+                ? RawScrollbar(
+                    key: DisplayView.scrollbarKey,
+                    controller: _clip,
+                    thumbVisibility: true,
+                    interactive: true,
+                    thickness: 5,
+                    radius: const Radius.circular(4),
+                    thumbColor: DisplayColors.borderStrong.withValues(alpha: 0.42),
+                    padding: const EdgeInsets.only(right: 4, top: 6, bottom: 10),
+                    child: body,
+                  )
+                : body,
+          ),
+        ],
       );
     }
     final Widget page = SingleChildScrollView(

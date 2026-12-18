@@ -19,6 +19,7 @@ import 'package:minerva/brain/models.dart';
 import 'package:minerva/main.dart' show VoiceButton;
 import 'package:minerva/voice/wake_word.dart';
 import 'package:minerva/display/display.dart';
+import 'package:minerva/display/display_runner.dart';
 import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/presence/presence.dart';
 import 'package:minerva/projects/projects.dart';
@@ -1636,6 +1637,184 @@ void main() {
       expect(find.byKey(StatusBar.homeKey), findsOneWidget);
       expect(find.byKey(StatusBar.dismissProjectViewKey), findsOneWidget);
       expect(find.byKey(ProactiveTriggerButton.buttonKey), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets(
+        'long project_view on macOS scrolls to bottom action buttons with pinned header, subtle scrollbar, and no overflow warning',
+        (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-pv-scroll-macos');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final workers = Workers(store: store, hostTools: const [], projects: projects, notify: (_) {});
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\nDemo app.');
+
+      final longView = <String, dynamic>{
+        'title': 'Auditoría extensa de arquitectura',
+        'subtitle': 'Informe detallado con 24 secciones',
+        'body': [
+          for (var i = 1; i <= 24; i++)
+            {
+              'type': 'callout',
+              'tone': 'info',
+              'title': 'Sección $i',
+              'text': 'Detalle técnico extenso de la sección $i para comprobar el scroll vertical completo en macOS.',
+            },
+          {
+            'type': 'buttons',
+            'items': ['Aplicar plan final', 'Archivar'],
+          },
+        ],
+      };
+
+      final pvId = store.addProjectView(
+        project: 'alpha',
+        title: 'Auditoría extensa de arquitectura',
+        summary: 'Informe largo listo',
+        view: longView,
+      );
+
+      final a = _FakeAssistant();
+      final events = <String>[];
+      final sub = a.display.userEvents.listen(events.add);
+      a.onOpenProjectView = (id) async {
+        final item = store.projectViewById(id);
+        if (item != null) {
+          a.display.callTool('show', item.view);
+        }
+      };
+      addTearDown(() async {
+        await sub.cancel();
+        workers.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+
+      await _pump(
+        tester,
+        assistant: a,
+        size: const Size(1280, 800),
+        micKeys: true,
+        board: ProjectsPanel(
+          workers: workers,
+          onOpenProjectView: (v) => unawaited(a.openProjectView(v.id)),
+          onDismissProjectView: (v) => a.dismissProjectView(v.id),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open the long project view from the ProjectCard row.
+      await tester.tap(find.text('Informe largo listo'));
+      await tester.pumpAndSettle();
+
+      expect(a.activeProjectViewId, pvId);
+      expect(find.byKey(DisplayView.scrollViewKey), findsOneWidget);
+      expect(find.byKey(DisplayView.pinnedHeaderKey), findsOneWidget);
+      expect(find.byKey(DisplayView.scrollbarKey), findsOneWidget);
+      // No bottom fade ShaderMask, no shrinking, no overflow reported.
+      expect(find.descendant(of: find.byType(DisplayView), matching: find.byType(ShaderMask)), findsNothing);
+      expect(a.display.overflow, 0);
+      expect(a.display.fit, 1);
+      expect(a.display.getState(), isNot(contains('OVERFLOW:')));
+
+      // DisplayRunner.run does NOT emit an overflow warning while viewing a scrollable project_view.
+      final runFuture = DisplayRunner.run(a.display, 'show', longView);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final runOut = await runFuture;
+      expect(runOut, startsWith('ok:'));
+      expect(runOut, isNot(contains('warning:')));
+      await tester.pumpAndSettle();
+
+      final headerBefore = tester.getRect(find.byKey(DisplayView.pinnedHeaderKey));
+      final dismissBefore = tester.getRect(find.byKey(StatusBar.dismissProjectViewKey));
+
+      // Scroll all the way down to the bottom action button.
+      final scrollableFinder = find.descendant(
+        of: find.byKey(DisplayView.scrollViewKey),
+        matching: find.byType(Scrollable),
+      );
+      final scrollState = tester.state<ScrollableState>(scrollableFinder);
+      expect(scrollState.position.maxScrollExtent, greaterThan(400));
+
+      await tester.scrollUntilVisible(
+        find.text('Aplicar plan final'),
+        300,
+        scrollable: scrollableFinder,
+      );
+      await tester.pumpAndSettle();
+      expect(scrollState.position.pixels, greaterThan(0));
+
+      // Header stays pinned at top and Home/Dismiss stay accessible in StatusBar.
+      expect(tester.getRect(find.byKey(DisplayView.pinnedHeaderKey)).top, closeTo(headerBefore.top, 0.5));
+      expect(find.text('Auditoría extensa de arquitectura'), findsOneWidget);
+      expect(tester.getRect(find.byKey(StatusBar.dismissProjectViewKey)), dismissBefore);
+      expect(find.byKey(StatusBar.homeKey), findsOneWidget);
+
+      // Jump to absolute bottom to verify bottom padding keeps the action button comfortably tappable.
+      scrollState.position.jumpTo(scrollState.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final btnRect = tester.getRect(find.text('Aplicar plan final'));
+      final barTop = tester.getRect(find.byType(StatusBar)).top;
+      expect(btnRect.bottom, lessThan(barTop - 20));
+
+      await tester.tap(find.text('Aplicar plan final'));
+      await tester.pumpAndSettle();
+      expect(events, ['[display] pressed button 1 "Aplicar plan final" in "Auditoría extensa de arquitectura"']);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+    testWidgets('long live show view stays non-scrollable and keeps shrink/overflow reporting intact', (tester) async {
+      final a = _FakeAssistant();
+      await _pump(tester, assistant: a, size: const Size(1280, 800), micKeys: true);
+
+      final longLiveView = <String, dynamic>{
+        'title': 'Vista en directo muy larga',
+        'body': [
+          for (var i = 1; i <= 24; i++)
+            {
+              'type': 'callout',
+              'tone': 'info',
+              'title': 'Bloque $i',
+              'text': 'Contenido en directo que no debe hacer scroll en la pantalla principal.',
+            },
+        ],
+      };
+
+      final runFuture = DisplayRunner.run(a.display, 'show', longLiveView);
+      for (var i = 0; i < 16; i++) {
+        await tester.pump();
+      }
+      final runOut = await runFuture;
+      await tester.pumpAndSettle();
+
+      expect(a.activeProjectViewId, isNull);
+      expect(find.byKey(DisplayView.scrollViewKey), findsNothing);
+      expect(find.byKey(DisplayView.pinnedHeaderKey), findsNothing);
+      expect(find.byKey(DisplayView.scrollbarKey), findsNothing);
+
+      final sv = tester.widget<SingleChildScrollView>(
+        find.descendant(of: find.byType(DisplayView), matching: find.byType(SingleChildScrollView)),
+      );
+      expect(sv.physics, isA<NeverScrollableScrollPhysics>());
+      expect(a.display.fit, lessThan(1.0));
+      expect(a.display.overflow, greaterThan(0));
+      expect(a.display.getState(), contains('OVERFLOW:'));
+      expect(runOut, contains('warning: the view does not fit the screen'));
+
+      // Dragging upward does NOT scroll a live view.
+      await tester.drag(find.byType(DisplayView), const Offset(0, -400));
+      await tester.pumpAndSettle();
+      final scrollState = tester.state<ScrollableState>(
+        find.descendant(of: find.byType(DisplayView), matching: find.byType(Scrollable)),
+      );
+      expect(scrollState.position.pixels, 0);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });

@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/main_view.dart';
 import 'package:minerva/app/project_status_text.dart';
+import 'package:minerva/display/display.dart';
 import 'package:minerva/app/proactive_proposals_panel.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/settings.dart';
@@ -919,6 +921,154 @@ void main() {
     expect(a.display.isEmpty, isFalse);
     expect(a.display.current?.title, 'Informe semanal');
     expect(a.activeProjectViewId, 81);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'mobile 360px RemoteProjectsPage -> MainView scrolls long project_view to bottom buttons, then live show stays non-scrollable',
+      (tester) async {
+    tester.view
+      ..physicalSize = const Size(360, 740)
+      ..devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final sent = <Map<String, Object?>>[];
+    final a = RemoteAssistant(relay: 'ws://127.0.0.1:1', key: 'k' * 32)..onSendForTest = sent.add;
+    final displayEvents = <String>[];
+    final sub = a.display.userEvents.listen(displayEvents.add);
+    addTearDown(() async {
+      await sub.cancel();
+      a.dispose();
+    });
+
+    final longMobileView = <String, dynamic>{
+      'title': 'Informe móvil completo',
+      'subtitle': 'Resumen semanal',
+      'body': [
+        for (var i = 1; i <= 18; i++)
+          {
+            'type': 'callout',
+            'tone': 'info',
+            'title': 'Punto $i',
+            'text': 'Texto de revisión para asegurar que el informe se lee completo haciendo scroll en Android.',
+          },
+        {
+          'type': 'buttons',
+          'items': ['Aprobar release'],
+        },
+      ],
+    };
+
+    a.handleMessage({'t': 'hello', 'rate': 24000});
+    a.handleMessage(jsonDecode(jsonEncode({
+      't': 'projects',
+      ...SentProjects.message(
+        [
+          ProjectInfo(
+            name: 'alpha',
+            summary: 'App',
+            status: 'Activa',
+            modified: _t0,
+            pendingViews: [
+              ProjectViewItem(
+                id: 91,
+                project: 'alpha',
+                title: 'Informe móvil completo',
+                summary: 'Abrir informe largo',
+                view: longMobileView,
+                createdAt: _t0,
+              ),
+            ],
+          ),
+        ],
+        const [],
+      ),
+    })) as Map<String, dynamic>);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      theme: minervaTheme(background: Colors.black).copyWith(platform: TargetPlatform.android),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ListenableBuilder(
+        listenable: Listenable.merge([a, a.display, a.projects]),
+        builder: (context, _) => Scaffold(
+          body: MainView(
+            assistant: a,
+            compactOrb: 96,
+            orbTap: a.ready,
+            background: Colors.black,
+            actions: [
+              IconButton(
+                key: const ValueKey('open-projects'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => RemoteProjectsPage(assistant: a)),
+                ),
+                icon: const Icon(Icons.folder_outlined),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Navigate to RemoteProjectsPage and tap the long pending view row.
+    await tester.tap(find.byKey(const ValueKey('open-projects')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Abrir informe largo'));
+    await tester.pumpAndSettle();
+
+    expect(a.activeProjectViewId, 91);
+    expect(find.byKey(DisplayView.scrollViewKey), findsOneWidget);
+    expect(find.byKey(DisplayView.pinnedHeaderKey), findsOneWidget);
+    // Mobile Android should NOT render the desktop RawScrollbar.
+    expect(find.byKey(DisplayView.scrollbarKey), findsNothing);
+    expect(a.display.overflow, 0);
+    expect(a.display.fit, 1);
+
+    final headerBefore = tester.getRect(find.byKey(DisplayView.pinnedHeaderKey));
+    final scrollableFinder = find.descendant(
+      of: find.byKey(DisplayView.scrollViewKey),
+      matching: find.byType(Scrollable),
+    );
+    final scrollState = tester.state<ScrollableState>(scrollableFinder);
+    expect(scrollState.position.maxScrollExtent, greaterThan(400));
+
+    // Scroll to the bottom action button and tap it.
+    await tester.scrollUntilVisible(
+      find.text('Aprobar release'),
+      250,
+      scrollable: scrollableFinder,
+    );
+    await tester.pumpAndSettle();
+    expect(scrollState.position.pixels, greaterThan(0));
+    expect(tester.getRect(find.byKey(DisplayView.pinnedHeaderKey)).top, closeTo(headerBefore.top, 0.5));
+    expect(find.byKey(StatusBar.homeKey), findsOneWidget);
+    expect(find.byKey(StatusBar.dismissProjectViewKey), findsOneWidget);
+
+    await tester.tap(find.text('Aprobar release'));
+    await tester.pumpAndSettle();
+    expect(
+      displayEvents,
+      ['[display] pressed button 1 "Aprobar release" in "Informe móvil completo"'],
+    );
+
+    // Now the desktop sends a normal live show view (active_project_view: null): must stay non-scrollable.
+    a.handleMessage({'t': 'state', 'mode': 'idle', 'active_project_view': null});
+    a.handleMessage({'t': 'tool', 'name': 'show', 'args': longMobileView});
+    await tester.pumpAndSettle();
+
+    expect(a.activeProjectViewId, isNull);
+    expect(find.byKey(DisplayView.scrollViewKey), findsNothing);
+    final sv = tester.widget<SingleChildScrollView>(
+      find.descendant(of: find.byType(DisplayView), matching: find.byType(SingleChildScrollView)),
+    );
+    expect(sv.physics, isA<NeverScrollableScrollPhysics>());
+    expect(a.display.fit, lessThan(1.0));
+    expect(a.display.overflow, greaterThan(0));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

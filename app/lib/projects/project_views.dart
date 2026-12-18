@@ -17,7 +17,7 @@ class ProjectViews extends ToolProvider with ChangeNotifier {
 
   static const projectViewTool = McpTool(
     'project_view',
-    'Leave pending interactive `show` views/reports on a project card. '
+    'Leave pending scrollable interactive `show` views/reports on a project card. '
         'Actions: add(project,title,subtitle?,summary?,body?|content?), list(project?,include_dismissed?), dismiss(id), delete(id). '
         'body: `show` nodes (stats,table,cards,steps,callout,text,kv,chart,chips,buttons,row,column,grid); '
         'buttons items: str or {label,worker?:{title?,task,project?},message?,dismiss?}.',

@@ -2681,6 +2681,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _activeProjectView = item;
     if (!onPhone) await _useMac(false);
     if (pushToPhone && onPhone) {
+      // Send active_project_view first so the phone enables scrollable mode before layout.
+      _pushState();
       await _onPhoneTool('show', item.view);
     } else {
       await DisplayRunner.run(display, 'show', item.view);

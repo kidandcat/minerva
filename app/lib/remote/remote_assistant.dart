@@ -658,8 +658,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   Future<void> openProjectView(int id) async {
     final item = projects.findProjectView(id);
     if (item != null) {
-      display.callTool('show', item.view);
       _activeProjectViewId = id;
+      display.callTool('show', item.view);
       notifyListeners();
     }
     _send({'t': 'project_view_open', 'id': id});

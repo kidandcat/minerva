@@ -34,7 +34,7 @@ const String _nodeTypesDoc =
     'checklist{items:[{text,done?}]} | callout{text,title?,tone?:info|ok|warn|error|quote,by?} | '
     'code{text,lang?} | image{url,caption?} | video{url,loop?} | divider | '
     'row|column|grid{children,cols?} | html{html,data?} | graph{nodes,edges,steps?}. '
-    'Never scrolls: excess shrinks/is cut.';
+    'Live views never scroll (excess shrinks/is cut); project views scroll.';
 
 final Map<String, dynamic> _nodeSchema = {
   'type': 'object',
