@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../app/host_platform.dart';
 import 'voice_profile.dart';
 
 /// Another person's voice: the running mean of the embeddings of what they said, learned on its
@@ -221,7 +222,7 @@ class VoiceSpeakers {
       try {
         final tmp = File('$path.tmp');
         await tmp.writeAsString(json, flush: true);
-        await Process.run('/bin/chmod', ['600', tmp.path]);
+        await HostPlatform.restrictFile(tmp.path);
         await tmp.rename(path);
       } catch (_) {
         // Kept in memory; written again with the next change.

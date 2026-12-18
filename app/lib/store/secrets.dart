@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../app/host_platform.dart';
+
 /// Where Minerva keeps its own secrets: the vault's key and the phone's pairing key.
 ///
 /// On the Mac they live in the login Keychain ([KeychainSecrets]): items this app created, which
@@ -118,10 +120,11 @@ class FileSecrets implements SecretStore {
     if (await f.exists()) await f.delete();
   }
 
-  static Future<void> _chmod(String mode, String path) async {
-    final r = await Process.run('/bin/chmod', [mode, path]);
-    if (r.exitCode != 0) throw SecretStoreException('chmod $mode failed: ${r.stderr}');
-  }
+  static Future<void> _chmod(String mode, String path) => HostPlatform.chmodStrict(
+        mode,
+        path,
+        onError: (err) => SecretStoreException('chmod $mode failed: $err'),
+      );
 }
 
 /// A store in memory, for tests.

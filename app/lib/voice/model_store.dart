@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../app/dev_env.dart';
+import '../app/host_platform.dart';
 import '../l10n/l10n.dart';
 
 /// One downloadable model: a single file or a .tar.bz2 that unpacks into [dirName].
@@ -165,12 +166,8 @@ class ModelStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The SHA-256 (hex) of the file at [path], by the system's shasum (fast, off the UI isolate).
-  static Future<String> sha256Of(String path) async {
-    final r = await Process.run('/usr/bin/shasum', ['-a', '256', path]);
-    if (r.exitCode != 0) throw ProcessException('shasum', [path], '${r.stderr}', r.exitCode);
-    return '${r.stdout}'.split(' ').first.trim().toLowerCase();
-  }
+  /// The SHA-256 (hex) of the file at [path].
+  static Future<String> sha256Of(String path) => HostPlatform.sha256Of(path);
 
   Future<void> _download(ModelSpec m) async {
     status = strings.modelDownloading(m.label(strings));
@@ -209,8 +206,7 @@ class ModelStore extends ChangeNotifier {
       status = strings.modelInstalling(m.label(strings));
       installing = true;
       notifyListeners();
-      // macOS always ships bsdtar, which handles .tar.bz2 natively and streams to disk.
-      final r = await Process.run('/usr/bin/tar', ['xjf', tmp.path, '-C', dir]);
+      final r = await HostPlatform.extractTarBz2(tmp.path, dir);
       await tmp.delete();
       if (r.exitCode != 0) throw ProcessException('tar', ['xjf', name], '${r.stderr}', r.exitCode);
     } else {

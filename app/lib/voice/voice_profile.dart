@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../app/host_platform.dart';
+
 /// How an utterance's voice compares with the owner's ([VoiceProfile.hear]).
 enum VoiceMatch { owner, unsure, foreign }
 
@@ -228,7 +230,7 @@ class VoiceProfile {
       try {
         final tmp = File('$path.tmp');
         await tmp.writeAsString(json, flush: true);
-        await Process.run('/bin/chmod', ['600', tmp.path]);
+        await HostPlatform.restrictFile(tmp.path);
         await tmp.rename(path);
       } catch (_) {
         // Kept in memory; written again with the next sample.

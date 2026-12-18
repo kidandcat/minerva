@@ -167,7 +167,7 @@ class DisplayHtml extends StatefulWidget {
 }
 
 class _DisplayHtmlState extends State<DisplayHtml> {
-  late final WebViewController _web;
+  WebViewController? _web;
 
   /// The bridge and the delegate are set before any page loads.
   late final Future<void> _ready;
@@ -178,16 +178,22 @@ class _DisplayHtmlState extends State<DisplayHtml> {
   @override
   void initState() {
     super.initState();
-    _livePages++;
-    _web = WebViewController();
-    _ready = _setUp();
+    try {
+      _web = WebViewController();
+      _livePages++;
+      _ready = _setUp(_web!);
+    } catch (_) {
+      // Platforms without a webview_flutter backend yet (e.g. Windows/Linux desktop).
+      _web = null;
+      _ready = Future<void>.value();
+    }
   }
 
-  Future<void> _setUp() async {
-    await _web.setJavaScriptMode(JavaScriptMode.unrestricted);
+  Future<void> _setUp(WebViewController web) async {
+    await web.setJavaScriptMode(JavaScriptMode.unrestricted);
     // Transparent, so the display's background shows through the page.
-    if (_web.platform is WebKitWebViewController) {
-      final int id = (_web.platform as WebKitWebViewController).webViewIdentifier;
+    if (web.platform is WebKitWebViewController) {
+      final int id = (web.platform as WebKitWebViewController).webViewIdentifier;
       try {
         await _pagesChannel.invokeMethod<bool>('transparent', id);
       } catch (_) {
@@ -195,14 +201,14 @@ class _DisplayHtmlState extends State<DisplayHtml> {
       }
     } else {
       try {
-        await _web.setBackgroundColor(Colors.transparent);
+        await web.setBackgroundColor(Colors.transparent);
       } catch (_) {}
     }
-    await _web.addJavaScriptChannel(
+    await web.addJavaScriptChannel(
       'MinervaBridge',
       onMessageReceived: (m) => _onBridge(m.message),
     );
-    await _web.setNavigationDelegate(
+    await web.setNavigationDelegate(
       NavigationDelegate(
         // The page stays put: links and scripts cannot navigate it away from the view, from the
         // start, and frames can't load anything from elsewhere.
@@ -246,9 +252,9 @@ class _DisplayHtmlState extends State<DisplayHtml> {
     super.didUpdateWidget(old);
     if (old.html != widget.html) {
       _load();
-    } else if (old.dataJson != widget.dataJson) {
+    } else if (old.dataJson != widget.dataJson && _web != null) {
       final String data = widget.dataJson ?? 'null';
-      _web
+      _web!
           .runJavaScript('window.minerva&&window.minerva._data($data)')
           .catchError((Object e) => _addError('data: $e'));
     }
@@ -257,6 +263,11 @@ class _DisplayHtmlState extends State<DisplayHtml> {
   Future<void> _load() async {
     _status = HtmlStatus(html: widget.html);
     _report();
+    final web = _web;
+    if (web == null) {
+      _addError('embedded WebView is not available on this platform yet');
+      return;
+    }
     final String doc = htmlDocument(
       widget.html,
       scale: _scale ?? 1,
@@ -265,7 +276,7 @@ class _DisplayHtmlState extends State<DisplayHtml> {
     try {
       await _ready;
       if (!mounted || _status.html != widget.html) return;
-      await _web.loadHtmlString(doc, baseUrl: htmlBaseUrl);
+      await web.loadHtmlString(doc, baseUrl: htmlBaseUrl);
     } catch (e) {
       _addError('load failed: $e');
     }
@@ -318,23 +329,39 @@ class _DisplayHtmlState extends State<DisplayHtml> {
 
   @override
   void dispose() {
-    _livePages--;
+    if (_web != null) _livePages--;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final double s = DisplayScale.of(context);
-    final Widget view = ClipRRect(
-      borderRadius: BorderRadius.circular(widget.fill ? 0 : 18 * s),
-      child: WebViewWidget(
-        controller: _web,
-        // Every touch goes to the page (games, drags, its own scrolling).
-        gestureRecognizers: {
-          Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
-        },
-      ),
-    );
+    final web = _web;
+    final Widget view = web == null
+        ? Container(
+            alignment: Alignment.center,
+            padding: EdgeInsets.all(24 * s),
+            decoration: BoxDecoration(
+              color: DisplayColors.surface,
+              borderRadius: BorderRadius.circular(widget.fill ? 0 : 18 * s),
+              border: Border.all(color: DisplayColors.border),
+            ),
+            child: Text(
+              'Embedded WebView views are not available on this desktop platform yet.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: DisplayColors.textMuted, fontSize: 16 * s),
+            ),
+          )
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(widget.fill ? 0 : 18 * s),
+            child: WebViewWidget(
+              controller: web,
+              // Every touch goes to the page (games, drags, its own scrolling).
+              gestureRecognizers: {
+                Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+              },
+            ),
+          );
     if (widget.fill) return SizedBox.expand(child: view);
     return SizedBox(height: (widget.height ?? 420) * s, child: view);
   }

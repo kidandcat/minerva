@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../app/host_platform.dart';
 import '../brain/antigravity_session.dart';
 import '../brain/codex_session.dart';
 import '../brain/models.dart';
@@ -487,17 +488,19 @@ Future<List<UsageWindow>?> readClaudeUsage() async {
 }
 
 Future<String?> _claudeToken() async {
-  final user = Platform.environment['USER'];
-  for (final args in [
-    if (user != null) ['find-generic-password', '-s', 'Claude Code-credentials', '-a', user, '-w'],
-    ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
-  ]) {
-    final r = await Process.run('/usr/bin/security', args).timeout(const Duration(seconds: 10));
-    if (r.exitCode != 0) continue;
-    final token = claudeOAuthToken('${r.stdout}');
-    if (token != null) return token;
+  if (Platform.isMacOS) {
+    final user = Platform.environment['USER'];
+    for (final args in [
+      if (user != null) ['find-generic-password', '-s', 'Claude Code-credentials', '-a', user, '-w'],
+      ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+    ]) {
+      final r = await Process.run('/usr/bin/security', args).timeout(const Duration(seconds: 10));
+      if (r.exitCode != 0) continue;
+      final token = claudeOAuthToken('${r.stdout}');
+      if (token != null) return token;
+    }
   }
-  final file = File('${Platform.environment['HOME']}/.claude/.credentials.json');
+  final file = File('${HostPlatform.homeDir()}/.claude/.credentials.json');
   return file.existsSync() ? claudeOAuthToken(await file.readAsString()) : null;
 }
 

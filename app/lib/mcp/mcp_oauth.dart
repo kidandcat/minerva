@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mcp_dart/mcp_dart.dart' show OAuthBearerChallengeParameters;
 
+import '../app/host_platform.dart';
 import '../vault/vault.dart';
 
 /// A failed OAuth step. [transient]: the network or the server failed, the sign-in itself is
@@ -753,7 +754,7 @@ class McpOAuth {
   }
 
   static Future<void> _openInBrowser(Uri link) async {
-    final r = await Process.run('/usr/bin/open', [link.toString()]);
+    final r = await HostPlatform.openUrl(link);
     if (r.exitCode != 0) throw OAuthException('open failed: ${r.stderr}');
   }
 }

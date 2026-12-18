@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+
 /// Factory used to spawn the `minerva-call` subprocess (overridden in tests).
 typedef PhoneCallProcessStarter = Future<Process> Function(
   String executable,
@@ -51,6 +52,7 @@ abstract final class PhoneCallWorker {
     'cu.SLAB_USBtoUART',
     'cu.wchusbserial',
     'ttyUSB',
+    'ttyACM',
   ];
 
   /// Default editable Markdown prompt file for incoming calls inside the Minerva project folder.
@@ -82,7 +84,7 @@ abstract final class PhoneCallWorker {
     final env = environment ?? Platform.environment;
     final configured = (env[executableEnvVar] ?? '').trim();
     if (configured.isNotEmpty) return configured;
-    final home = env['HOME'] ?? '';
+    final home = env['HOME'] ?? env['USERPROFILE'] ?? '';
     return home.isEmpty ? 'minerva-call' : '$home/.local/bin/minerva-call';
   }
 
@@ -95,6 +97,9 @@ abstract final class PhoneCallWorker {
     final env = environment ?? Platform.environment;
     final configured = (env[portEnvVar] ?? '').trim();
     if (configured.isNotEmpty) {
+      if (Platform.isWindows && RegExp(r'^(\\\\.\\)?COM\d+$', caseSensitive: false).hasMatch(configured)) {
+        return configured;
+      }
       return File(configured).existsSync() ? configured : null;
     }
     final dir = Directory(devDir);

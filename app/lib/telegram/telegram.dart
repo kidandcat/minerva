@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../app/host_platform.dart';
 import '../l10n/l10n.dart';
 
 class TelegramException implements Exception {
@@ -449,10 +450,10 @@ class Telegram extends ChangeNotifier {
     final folder = Directory('$dir/files');
     if (!await folder.exists()) {
       await folder.create(recursive: true);
-      await Process.run('/bin/chmod', ['700', dir, folder.path]);
+      await HostPlatform.restrictDirs([dir, folder.path]);
     }
     await File(file).create();
-    await Process.run('/bin/chmod', ['600', file]);
+    await HostPlatform.restrictFile(file);
     await File(file).writeAsBytes(r.bodyBytes, flush: true);
     return file;
   }

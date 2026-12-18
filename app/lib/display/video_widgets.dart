@@ -35,7 +35,8 @@ bool isPlayableVideoUrl(String url) {
   return u.startsWith('https://') ||
       u.startsWith('http://') ||
       u.startsWith('file://') ||
-      u.startsWith('/');
+      u.startsWith('/') ||
+      RegExp(r'^[A-Za-z]:[/\\]').hasMatch(u);
 }
 
 class DisplayVideo extends StatefulWidget {

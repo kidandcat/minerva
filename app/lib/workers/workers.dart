@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart' show Row;
 
+import '../app/host_platform.dart';
 import '../brain/brain_session.dart';
 import '../brain/claude_session.dart';
 import '../brain/fallback.dart';
@@ -1692,7 +1693,7 @@ You are the computer-use agent of $name, a voice assistant on the user's Mac. Th
   }
 
   String _resolveForCommand(String p) {
-    final home = hostTools.whereType<CommandTools>().firstOrNull?.home ?? Platform.environment['HOME'] ?? '/';
+    final home = hostTools.whereType<CommandTools>().firstOrNull?.home ?? HostPlatform.homeDir();
     if (p == '~') return home;
     if (p.startsWith('~/')) return '$home/${p.substring(2)}';
     return p.startsWith('/') ? p : '$home/$p';

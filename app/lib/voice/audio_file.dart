@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../app/host_platform.dart';
+
 class AudioFileException implements Exception {
   AudioFileException(this.message);
 
@@ -25,11 +27,13 @@ abstract final class AudioFile {
     try {
       final wav = '${tmp.path}/audio.wav';
       final errors = <String>[];
+      final pathEnv = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
       for (final (cmd, args) in [
-        ('afconvert', ['-f', 'WAVE', '-d', 'LEI16@$sampleRate', '-c', '1', path, wav]),
+        if (Platform.isMacOS)
+          ('afconvert', ['-f', 'WAVE', '-d', 'LEI16@$sampleRate', '-c', '1', path, wav]),
         ('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-i', path, '-vn', '-ac', '1', '-ar', '$sampleRate', '-c:a', 'pcm_s16le', wav]),
       ]) {
-        final exe = _find(cmd, Platform.environment['PATH'] ?? '');
+        final exe = HostPlatform.findExecutable(cmd, pathEnv);
         if (exe == null) {
           errors.add('$cmd not found');
           continue;
@@ -38,19 +42,10 @@ abstract final class AudioFile {
         if (r.exitCode == 0 && File(wav).existsSync()) return parseWav(await File(wav).readAsBytes());
         errors.add('$cmd: ${'${r.stderr}'.trim().split('\n').last}');
       }
-      throw AudioFileException('could not decode ${path.split('/').last} (${errors.join('; ')})');
+      throw AudioFileException('could not decode ${HostPlatform.baseName(path)} (${errors.join('; ')})');
     } finally {
       await tmp.delete(recursive: true);
     }
-  }
-
-  static String? _find(String cmd, String path) {
-    for (final dir in [...path.split(':'), '/usr/bin', '/opt/homebrew/bin', '/usr/local/bin']) {
-      if (dir.isEmpty) continue;
-      final f = File('$dir/$cmd');
-      if (f.existsSync()) return f.path;
-    }
-    return null;
   }
 
   /// The samples (-1..1) of a 16-bit PCM WAV file, mono or the first channel.

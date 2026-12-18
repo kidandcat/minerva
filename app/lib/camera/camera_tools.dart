@@ -123,9 +123,18 @@ class CameraTools extends ToolProvider {
         raw = shot.jpeg;
         what = shot.camera.isEmpty ? 'the Mac\'s camera' : 'the Mac\'s camera (${shot.camera})';
       }
-      final photo = await mac.prepare(raw);
-      final file = await _save(photo.full);
-      return ToolResult('Photo from $what, ${photo.width}×${photo.height}, saved to ${file.path}', jpeg: photo.small);
+      try {
+        final photo = await mac.prepare(raw);
+        final file = await _save(photo.full);
+        return ToolResult('Photo from $what, ${photo.width}×${photo.height}, saved to ${file.path}', jpeg: photo.small);
+      } on MissingPluginException {
+        if (device != 'phone') rethrow;
+        final file = await _save(raw);
+        return ToolResult('Photo from $what, saved to ${file.path}', jpeg: raw);
+      }
+    } on MissingPluginException {
+      return const ToolResult.error(
+          'error: desktop camera is not available on this platform yet (use the connected phone camera instead)');
     } on PlatformException catch (e) {
       if (e.code == 'no_camera') {
         return ToolResult.error('error: ${e.message}. Ask the user to allow Minerva there, then retry.');

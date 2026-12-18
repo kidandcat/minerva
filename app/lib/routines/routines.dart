@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart' show Row;
 
 import '../brain/untrusted.dart';
+import '../app/host_platform.dart';
 import '../mcp/display_mcp_server.dart';
 import '../projects/projects.dart';
 import '../store/store.dart';
@@ -453,15 +454,15 @@ class Routines extends ToolProvider {
     var env = const <String, String>{};
     if (vault != null) {
       try {
-        (cmd, env) = vault!.commandWithEnv(script);
+        (cmd, env) = vault!.commandWithEnv(script, powershell: Platform.isWindows);
       } on VaultException catch (e) {
         return (wake: true, reason: 'vault error', context: '$e', failed: true);
       }
     }
-    final shell = File('/bin/zsh').existsSync() ? '/bin/zsh' : (Platform.environment['SHELL'] ?? '/bin/sh');
+    final sh = HostPlatform.commandShell(cmd);
     final Process p;
     try {
-      p = await Process.start(shell, ['-lc', cmd], workingDirectory: cwd, environment: env);
+      p = await Process.start(sh.executable, sh.args, workingDirectory: cwd, environment: env);
     } catch (e) {
       return (wake: true, reason: 'launch failed', context: '$e', failed: true);
     }

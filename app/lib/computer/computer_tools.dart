@@ -316,6 +316,8 @@ class ComputerTools extends ToolProvider {
           return await _batch(args);
       }
       return ToolResult.error('unknown tool $name');
+    } on MissingPluginException {
+      return ToolResult.error('error: desktop computer use ($name) is not available on this platform yet');
     } on PlatformException catch (e) {
       return _platformError(e);
     } on _ArgError catch (e) {

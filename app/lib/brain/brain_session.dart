@@ -1,6 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
+import '../app/host_platform.dart';
 
 import 'antigravity_session.dart';
 import 'claude_session.dart';
@@ -204,31 +203,7 @@ abstract interface class BrainSession {
 
 /// The user's login-shell environment (so PATH finds the agents from a GUI app), without
 /// variables inherited from a parent Claude Code session (effort, session ids, sockets).
-Future<Map<String, String>> loginEnvironment() async {
-  final shell = Platform.environment['SHELL'] ?? '/bin/zsh';
-  final r = await Process.run(shell, ['-lc', 'env -0'], stdoutEncoding: utf8);
-  final env = <String, String>{};
-  for (final entry in (r.stdout as String).split('\x00')) {
-    final i = entry.indexOf('=');
-    if (i <= 0) continue;
-    env[entry.substring(0, i)] = entry.substring(i + 1);
-  }
-  if (env.isEmpty) env.addAll(Platform.environment);
-  env.removeWhere((k, _) => k.startsWith('CLAUDE') || k == 'CLAUDECODE');
-  env['PATH'] ??= '/usr/bin:/bin:/usr/sbin:/sbin';
-  return env;
-}
+Future<Map<String, String>> loginEnvironment() => HostPlatform.loginEnvironment();
 
 /// The path of [cmd] on [path] or in the usual install folders, else null.
-String? findExecutable(String cmd, String path) {
-  for (final dir in [
-    ...path.split(':'),
-    '${Platform.environment['HOME']}/.local/bin',
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-  ]) {
-    final f = File('$dir/$cmd');
-    if (f.existsSync()) return f.path;
-  }
-  return null;
-}
+String? findExecutable(String cmd, String path) => HostPlatform.findExecutable(cmd, path);

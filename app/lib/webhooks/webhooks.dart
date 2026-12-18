@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../app/dev_env.dart';
+import '../app/host_platform.dart';
 import '../brain/untrusted.dart';
 import '../l10n/l10n.dart';
 import '../projects/projects.dart';
@@ -215,7 +216,7 @@ class Webhooks extends ChangeNotifier {
   static String? helperPath() {
     final env = DevEnv.get('MINERVA_WEBHOOKS_BIN');
     if (env != null) return env;
-    final bundled = '${File(Platform.resolvedExecutable).parent.path}/minerva-webhooks';
+    final bundled = '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}${HostPlatform.webhookHelperName()}';
     return File(bundled).existsSync() ? bundled : null;
   }
 
@@ -389,7 +390,7 @@ class Webhooks extends ChangeNotifier {
         if (ev['file'] != null) 'file': ev['file'],
       });
       await f.writeAsString('$entry\n', mode: FileMode.append, flush: true);
-      if (isNew) await Process.run('/bin/chmod', ['600', f.path]);
+      if (isNew) await HostPlatform.restrictFile(f.path);
       final lines = await f.readAsLines();
       if (lines.length > _maxFilteredLogLines + 50) {
         final kept = lines.sublist(lines.length - _maxFilteredLogLines);
@@ -680,8 +681,11 @@ class Webhooks extends ChangeNotifier {
     final json = const JsonEncoder.withIndent('  ').convert({'webhooks': [for (final h in hooks) h.toJson()]});
     final tmp = File('$_registryPath.tmp-${DateTime.now().microsecondsSinceEpoch}');
     await tmp.create(recursive: true);
-    final r = await Process.run('/bin/chmod', ['600', tmp.path]);
-    if (r.exitCode != 0) throw WebhookException('chmod failed: ${r.stderr}');
+    await HostPlatform.chmodStrict(
+      '600',
+      tmp.path,
+      onError: (err) => WebhookException('chmod failed: $err'),
+    );
     await tmp.writeAsString('$json\n', flush: true);
     await tmp.rename(_registryPath);
   }

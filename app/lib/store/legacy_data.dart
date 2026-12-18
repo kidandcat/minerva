@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../app/host_platform.dart';
+
 /// One-time move of the data left by the app's former name (DisplAI, bundle id
 /// com.kidandcat.displai) into [dataDir]: database, skills, models, brain and worker dirs, and
 /// the brain's Claude Code conversations, so memories and the ongoing session survive the rename.
@@ -29,7 +31,7 @@ Future<void> migrateLegacyData(String dataDir) async {
     }
 
     // Claude Code keeps each conversation under a folder named after its working directory.
-    final projects = '${Platform.environment['HOME']}/.claude/projects';
+    final projects = '${HostPlatform.homeDir()}/.claude/projects';
     for (final sub in ['brain', 'workers']) {
       final from = Directory('$projects/${_projectKey('${oldDir.path}/$sub')}');
       final to = '$projects/${_projectKey('$dataDir/$sub')}';

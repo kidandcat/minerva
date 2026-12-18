@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/host_platform.dart';
+
 import '../l10n/l10n.dart';
 import '../mcp/display_mcp_server.dart';
 import '../tools/command_tools.dart';
@@ -20,8 +22,8 @@ class VaultTools extends ToolProvider {
   VaultTools(this.vault,
       {bool worker = false, String? home, this.protect = const [], Future<String> Function()? clipboard})
       : tools = [_listTool, _saveTool, if (!worker) ...[_deleteTool, _restoreTool]],
-        home = home ?? Platform.environment['HOME'] ?? '/',
-        clipboard = clipboard ?? _pbpaste;
+        home = home ?? HostPlatform.homeDir(),
+        clipboard = clipboard ?? HostPlatform.readClipboard;
 
   final Vault vault;
   final String home;
@@ -240,18 +242,7 @@ class VaultTools extends ToolProvider {
         '$ph where it goes.');
   }
 
-  String _path(String p) {
-    if (p.startsWith('~/')) return '$home/${p.substring(2)}';
-    if (p == '~') return home;
-    return p.startsWith('/') ? p : '$home/$p';
-  }
-
-  static Future<String> _pbpaste() async {
-    final r = await Process.run('/usr/bin/pbpaste', const [],
-        environment: const {'LANG': 'en_US.UTF-8'}, stdoutEncoding: utf8, stderrEncoding: utf8);
-    if (r.exitCode != 0) throw ProcessException('/usr/bin/pbpaste', const [], '${r.stderr}', r.exitCode);
-    return '${r.stdout}';
-  }
+  String _path(String p) => HostPlatform.resolvePath(p, home: home);
 
   /// The credentials for the brain: names, descriptions and field names only.
   static String describe(Vault vault) {

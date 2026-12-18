@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../app/host_platform.dart';
+
 /// Keeps Minerva's files to the user alone, and its log from growing without end.
 ///
 /// `~/Library` is already 0700, but a backup, a sync client or a copy to another disk keeps each
@@ -8,7 +10,7 @@ import 'dart:io';
 /// vault) and the log (every utterance heard) carry their own 0700 / 0600.
 abstract final class FileModes {
   /// Where the LaunchAgent sends Minerva's stdout and stderr (tool/install_macos_service.sh).
-  static String get logPath => '${Platform.environment['HOME']}/Library/Logs/Minerva.log';
+  static String get logPath => HostPlatform.defaultLogPath();
 
   /// Over this the log is rotated: its tail goes to `Minerva.log.1` and it starts again.
   static const maxLog = 20 << 20;
@@ -19,8 +21,8 @@ abstract final class FileModes {
   /// Takes group and other permissions off everything in [dataDir].
   static Future<void> tighten(String dataDir) async {
     try {
-      final r = await Process.run('/bin/chmod', ['-R', 'go-rwx', dataDir]);
-      if (r.exitCode != 0) stderr.writeln('file modes: chmod $dataDir: ${r.stderr}'.trim());
+      final r = await HostPlatform.tightenTree(dataDir);
+      if (r != null && r.exitCode != 0) stderr.writeln('file modes: chmod $dataDir: ${r.stderr}'.trim());
     } catch (e) {
       stderr.writeln('file modes: $e');
     }
@@ -33,7 +35,7 @@ abstract final class FileModes {
     final log = File(path ?? logPath);
     try {
       if (!await log.exists()) return;
-      await Process.run('/bin/chmod', ['600', log.path]);
+      await HostPlatform.restrictFile(log.path);
       final size = await log.length();
       if (size <= max) return;
       final old = File('${log.path}.1');
@@ -43,7 +45,7 @@ abstract final class FileModes {
         await raf.setPosition(from);
         final tail = await raf.read(size - from);
         await old.writeAsString('');
-        await Process.run('/bin/chmod', ['600', old.path]);
+        await HostPlatform.restrictFile(old.path);
         await old.writeAsBytes(tail, flush: true);
         await raf.truncate(0);
       } finally {

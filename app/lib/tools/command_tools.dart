@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../app/host_platform.dart';
 import '../mcp/display_mcp_server.dart';
 import '../vault/vault.dart';
 import 'tool_provider.dart';
@@ -20,7 +21,7 @@ import 'tool_provider.dart';
 /// determined command can still get around that; it stops the one-line cases.
 class CommandTools extends ToolProvider {
   CommandTools({String? home, this.vault, this.protect = const []})
-      : home = home ?? Platform.environment['HOME'] ?? '/';
+      : home = home ?? HostPlatform.homeDir();
 
   final String home;
   final Vault? vault;
@@ -103,12 +104,7 @@ class CommandTools extends ToolProvider {
     return ToolResult.error('error: unknown tool $name');
   }
 
-  String _path(String? p) {
-    if (p == null || p.isEmpty) return home;
-    if (p.startsWith('~/')) return '$home/${p.substring(2)}';
-    if (p == '~') return home;
-    return p.startsWith('/') ? p : '$home/$p';
-  }
+  String _path(String? p) => HostPlatform.resolvePath(p, home: home);
 
   /// [path] with its symbolic links resolved (its parent's, when it does not exist yet).
   static String _real(String path) {
@@ -117,7 +113,7 @@ class CommandTools extends ToolProvider {
     } catch (_) {
       final parent = File(path).parent;
       if (parent.path == path) return path;
-      return '${_real(parent.path)}/${path.split('/').last}';
+      return '${_real(parent.path)}${Platform.pathSeparator}${HostPlatform.baseName(path)}';
     }
   }
 
@@ -129,7 +125,13 @@ class CommandTools extends ToolProvider {
     final real = _real(path);
     for (final p in protect) {
       final r = _real(p);
-      if (real == r || real.startsWith('$r/') || path == p || path.startsWith('$p/')) {
+      final sep = Platform.pathSeparator;
+      if (real == r ||
+          real.startsWith('$r/') ||
+          real.startsWith('$r$sep') ||
+          path == p ||
+          path.startsWith('$p/') ||
+          path.startsWith('$p$sep')) {
         return 'error: $path holds Minerva\'s own secrets and can\'t be used with this tool';
       }
     }
@@ -142,10 +144,11 @@ class CommandTools extends ToolProvider {
   /// The error for [command] when it names a file of [protect] or reads Minerva's Keychain items.
   static String? guardCommand(String command, List<String> protect) {
     for (final p in protect) {
-      final parts = p.split('/');
+      final parts = p.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
       // The file with its folder ("com.kidandcat.minerva/vault", "webhooks/hooks.json").
       final tail = parts.length >= 2 ? '${parts[parts.length - 2]}/${parts.last}' : p;
-      if (command.contains(tail) || command.contains(p)) {
+      final winTail = parts.length >= 2 ? '${parts[parts.length - 2]}\\${parts.last}' : p;
+      if (command.contains(tail) || command.contains(winTail) || command.contains(p)) {
         return 'error: the command names $tail, which holds Minerva\'s own secrets';
       }
     }
@@ -168,13 +171,13 @@ class CommandTools extends ToolProvider {
     var env = const <String, String>{};
     if (vault != null) {
       try {
-        (script, env) = vault!.commandWithEnv(command);
+        (script, env) = vault!.commandWithEnv(command, powershell: Platform.isWindows);
       } on VaultException catch (e) {
         return ToolResult.error('error: $e');
       }
     }
-    final shell = Platform.environment['SHELL'] ?? '/bin/zsh';
-    final p = await Process.start(shell, ['-lc', script], workingDirectory: cwd, environment: env);
+    final sh = HostPlatform.commandShell(script);
+    final p = await Process.start(sh.executable, sh.args, workingDirectory: cwd, environment: env);
     unawaited(p.stdin.close());
     final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
     final out = CommandOutputBuffer(headLimit: _headOutput, tailLimit: _tailOutput, margin: margin);
@@ -212,44 +215,7 @@ class CommandTools extends ToolProvider {
   }
 
   /// Kills [p] and any descendant processes it spawned.
-  static Future<void> killTree(Process p) async {
-    final root = p.pid;
-    try {
-      final r = await Process.run('/bin/ps', ['-eo', 'pid=,ppid=']).timeout(const Duration(seconds: 2));
-      if (r.exitCode == 0) {
-        final children = <int, List<int>>{};
-        for (final line in '${r.stdout}'.split('\n')) {
-          final parts = line.trim().split(RegExp(r'\s+'));
-          if (parts.length != 2) continue;
-          final pid = int.tryParse(parts[0]);
-          final ppid = int.tryParse(parts[1]);
-          if (pid != null && ppid != null) {
-            (children[ppid] ??= []).add(pid);
-          }
-        }
-        final order = <int>[];
-        final stack = <int>[root];
-        final seen = <int>{root};
-        while (stack.isNotEmpty) {
-          final cur = stack.removeLast();
-          for (final child in children[cur] ?? const <int>[]) {
-            if (seen.add(child)) {
-              order.add(child);
-              stack.add(child);
-            }
-          }
-        }
-        for (final pid in order.reversed) {
-          try {
-            Process.killPid(pid, ProcessSignal.sigkill);
-          } catch (_) {}
-        }
-      }
-    } catch (_) {}
-    try {
-      p.kill(ProcessSignal.sigkill);
-    } catch (_) {}
-  }
+  static Future<void> killTree(Process p) => HostPlatform.killProcessTree(p);
 
   Future<ToolResult> _read(Map<String, dynamic> args) async {
     final f = File(_path(args['path'] as String?));
@@ -295,12 +261,51 @@ class CommandTools extends ToolProvider {
   Future<ToolResult> _readImage(File f) async {
     final tmp = await Directory.systemTemp.createTemp('minerva-image');
     try {
-      final out = '${tmp.path}/image.png';
-      final r = await Process.run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1568', f.path, '--out', out]);
-      if (r.exitCode != 0 || !File(out).existsSync()) {
-        return ToolResult.error('error: could not read the image ${f.path}: ${r.stderr}'.trim());
+      final out = '${tmp.path}${Platform.pathSeparator}image.png';
+      if (Platform.isMacOS) {
+        final r = await Process.run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1568', f.path, '--out', out]);
+        if (r.exitCode != 0 || !File(out).existsSync()) {
+          return ToolResult.error('error: could not read the image ${f.path}: ${r.stderr}'.trim());
+        }
+        return ToolResult('image ${f.path}', png: await File(out).readAsBytes());
       }
-      return ToolResult('image ${f.path}', png: await File(out).readAsBytes());
+      final pathEnv = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
+      for (final (cmd, args) in [
+        ('magick', [f.path, '-resize', '1568x1568>', out]),
+        ('convert', [f.path, '-resize', '1568x1568>', out]),
+        (
+          'ffmpeg',
+          [
+            '-nostdin',
+            '-loglevel',
+            'error',
+            '-y',
+            '-i',
+            f.path,
+            '-vf',
+            r'scale=min(1568\,iw):min(1568\,ih):force_original_aspect_ratio=decrease',
+            '-frames:v',
+            '1',
+            out,
+          ],
+        ),
+      ]) {
+        final exe = HostPlatform.findExecutable(cmd, pathEnv);
+        if (exe == null) continue;
+        final r = await Process.run(exe, args);
+        if (r.exitCode == 0 && File(out).existsSync()) {
+          return ToolResult('image ${f.path}', png: await File(out).readAsBytes());
+        }
+      }
+      final ext = f.path.split('.').last.toLowerCase();
+      if (ext == 'png' && await f.length() <= 4 << 20) {
+        return ToolResult('image ${f.path}', png: await f.readAsBytes());
+      }
+      if ((ext == 'jpg' || ext == 'jpeg') && await f.length() <= 4 << 20) {
+        return ToolResult('image ${f.path}', jpeg: await f.readAsBytes());
+      }
+      return ToolResult.error(
+          'error: could not convert image ${f.path} (install ImageMagick or ffmpeg)');
     } finally {
       await tmp.delete(recursive: true);
     }
@@ -323,10 +328,10 @@ class CommandTools extends ToolProvider {
     if (secret && !append) {
       // A credential went in: the file is the user's alone from the start (umask gives 644).
       await f.writeAsString('');
-      await Process.run('/bin/chmod', ['600', f.path]);
+      await HostPlatform.restrictFile(f.path);
     }
     await f.writeAsString(data, mode: append ? FileMode.append : FileMode.write);
-    if (secret && append) await Process.run('/bin/chmod', ['600', f.path]);
+    if (secret && append) await HostPlatform.restrictFile(f.path);
     return ToolResult('${append ? 'appended to' : 'wrote'} ${f.path} (${content.length} chars'
         '${secret ? '; it holds a credential, so it is mode 600' : ''})');
   }
@@ -338,7 +343,7 @@ class CommandTools extends ToolProvider {
     final b = StringBuffer('${d.path}\n');
     for (final e in entries.take(300)) {
       final s = e.statSync();
-      final name = e.path.split('/').last;
+      final name = HostPlatform.baseName(e.path);
       final kind = s.type == FileSystemEntityType.directory ? '/' : '';
       final size = s.type == FileSystemEntityType.directory ? '' : ' ${s.size}';
       b.writeln('$name$kind$size ${s.modified.toIso8601String().substring(0, 16)}');

@@ -4,9 +4,9 @@ Ideas, not promises. Discussion and pull requests welcome; see [CONTRIBUTING.md]
 
 ## Next
 
-- **Windows and Linux desktops**: cross-platform desktop support (abstracted shell/process/clipboard/
-  file-mode primitives, native audio with echo cancellation, window/orb shell, computer use, and CI
-  builds for Windows and Linux).
+- **Windows and Linux desktops**: cross-platform desktop support (Dart `HostPlatform` foundation and
+  `windows/` + `linux/` Flutter runners are in place; native audio/AEC, window/tray, computer use,
+  WebView and CI builds are tracked in [docs/cross-platform-plan.md](docs/cross-platform-plan.md)).
 - **Signed and notarized macOS releases**: a Developer ID signature and notarization for the macOS app
   (no more `xattr` step).
 - **Easier settings**: a UI for the voice PIN and the relay URL, instead of a CLI script and

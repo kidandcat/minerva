@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../app/host_platform.dart';
+
 /// Resend inbound email. Resend's `email.received` webhook only carries the envelope (from, to,
 /// cc, subject, ids, attachment metadata), never the body, so before the brain hears about one
 /// [enrich] fetches the full message from Resend's API (`GET /emails/receiving/{id}`) with the API
@@ -68,7 +70,7 @@ class ResendInbound {
           // The inbox is the helper's (mode 0700, its files 0600); this one is pruned with it.
           final f = File(path);
           await f.create();
-          await Process.run('/bin/chmod', ['600', path]);
+          await HostPlatform.restrictFile(path);
           await f.writeAsString(const JsonEncoder.withIndent('  ').convert(email));
           ev['email_file'] = path;
         } catch (e) {

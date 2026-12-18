@@ -9,6 +9,7 @@ import 'package:cryptography/dart.dart';
 import 'package:flutter/foundation.dart';
 
 import '../mcp/display_mcp_server.dart';
+import '../app/host_platform.dart';
 import '../store/secrets.dart';
 
 /// One named value of a credential (e.g. username, password, token).
@@ -292,10 +293,11 @@ class Vault extends ChangeNotifier {
     await tmp.rename(path);
   }
 
-  static Future<void> _chmod(String mode, String path) async {
-    final r = await Process.run('/bin/chmod', [mode, path]);
-    if (r.exitCode != 0) throw VaultException('chmod $mode failed: ${r.stderr}');
-  }
+  static Future<void> _chmod(String mode, String path) => HostPlatform.chmodStrict(
+        mode,
+        path,
+        onError: (err) => VaultException('chmod $mode failed: $err'),
+      );
 
   Future<void> _persist() {
     final done = _writes.then((_) async {
@@ -409,7 +411,7 @@ class Vault extends ChangeNotifier {
   /// double quotes, and `'"${V}"'` (close, expand, reopen) inside single quotes. Inside a
   /// here-document the double quotes of the unquoted form would be literal: use write_file for
   /// files instead.
-  (String, Map<String, String>) commandWithEnv(String command) {
+  (String, Map<String, String>) commandWithEnv(String command, {bool? powershell}) {
     if (!command.contains('{{')) return (command, const {});
     final missing = unknown(command);
     if (missing.isNotEmpty) throw _unknownError(missing);
@@ -426,11 +428,18 @@ class Vault extends ChangeNotifier {
           env[n] = value(m[1]!, m[2]!)!;
           return n;
         });
-        out.write(switch (quote) {
-          "'" => "'\"\${$v}\"'",
-          '"' => '\${$v}',
-          _ => '"\${$v}"',
-        });
+        final usePwsh = powershell ?? false;
+        out.write(usePwsh
+            ? switch (quote) {
+                "'" => "' + \$env:$v + '",
+                '"' => '\$(\$env:$v)',
+                _ => '"\$(\$env:$v)"',
+              }
+            : switch (quote) {
+                "'" => "'\"\${$v}\"'",
+                '"' => '\${$v}',
+                _ => '"\${$v}"',
+              });
         i = m.end;
         continue;
       }

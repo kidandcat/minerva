@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../app/host_platform.dart';
 import 'brain_session.dart';
 import 'fallback.dart';
 import 'models.dart';
@@ -111,10 +112,10 @@ class ClaudeSession implements BrainSession {
   /// the file 0600), for `--mcp-config`; removed when the process exits.
   static Future<String> _writeMcpConfig(String json) async {
     final dir = await Directory.systemTemp.createTemp('minerva-mcp-');
-    await Process.run('/bin/chmod', ['700', dir.path]);
+    await HostPlatform.restrictDirs([dir.path]);
     final f = File('${dir.path}/mcp.json');
     await f.writeAsString('');
-    await Process.run('/bin/chmod', ['600', f.path]);
+    await HostPlatform.restrictFile(f.path);
     await f.writeAsString(json, flush: true);
     return f.path;
   }
@@ -480,7 +481,7 @@ class ClaudeSession implements BrainSession {
 
   /// Whether Claude Code has a saved transcript for [id] (any project directory).
   static bool sessionExists(String id) {
-    final root = Directory('${Platform.environment['HOME']}/.claude/projects');
+    final root = Directory('${HostPlatform.homeDir()}/.claude/projects');
     if (!root.existsSync()) return false;
     for (final d in root.listSync().whereType<Directory>()) {
       if (File('${d.path}/$id.jsonl').existsSync()) return true;

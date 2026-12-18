@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 
+import '../app/host_platform.dart';
 import '../brain/brain_session.dart';
 import 'mcp_oauth.dart';
 
@@ -182,7 +183,7 @@ class ExternalMcp extends ChangeNotifier {
     // Owner-only before anything is written to it: headers and env may hold secrets.
     final tmp = File('$path.tmp');
     await tmp.writeAsString('');
-    await Process.run('/bin/chmod', ['600', tmp.path]);
+    await HostPlatform.restrictFile(tmp.path);
     await tmp.writeAsString(json, flush: true);
     await tmp.rename(path);
   }

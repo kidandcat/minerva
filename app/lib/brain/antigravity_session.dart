@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/host_platform.dart';
 import 'brain_session.dart';
 import 'models.dart';
 
@@ -440,9 +441,10 @@ Tools in this session:
       for (final l in call['locations'] as List? ?? const []) if (l is Map) l['path'],
       for (final input in [call['rawInput'], call['args']]) if (input is Map) input['Path'],
     ].whereType<String>();
-    final dir = conversationsDir ?? '${Platform.environment['HOME']}/.gemini/antigravity-cli/brain';
+    final dir = conversationsDir ?? '${HostPlatform.homeDir()}/.gemini/antigravity-cli/brain';
     final base = _realPath('$dir/$id');
-    return base != null && paths.isNotEmpty && paths.every((p) => _realPath(p)?.startsWith('$base/') ?? false);
+    final sep = Platform.pathSeparator;
+    return base != null && paths.isNotEmpty && paths.every((p) => _realPath(p)?.startsWith('$base$sep') ?? false);
   }
 
   /// [path] (or a `file://` URI) with symbolic links and `..` resolved; null when it doesn't exist.

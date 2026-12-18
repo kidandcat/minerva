@@ -5,6 +5,8 @@ import 'dart:math' as math;
 
 import 'package:cryptography/cryptography.dart';
 
+import '../app/host_platform.dart';
+
 /// The PIN that confirms an order is the owner's where there is no fingerprint to ask for (a Mac
 /// without Touch ID or with its lid closed, a phone without biometrics).
 ///
@@ -96,7 +98,7 @@ class VoicePin {
     // Owner-only before anything is written to it.
     final tmp = File('$path.tmp');
     await tmp.writeAsString('');
-    await Process.run('/bin/chmod', ['600', tmp.path]);
+    await HostPlatform.restrictFile(tmp.path);
     await tmp.writeAsString(jsonEncode(m), flush: true);
     await tmp.rename(path);
   }
