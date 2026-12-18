@@ -691,4 +691,67 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('RemoteProjectsPage card lightbulb sends proactive_trigger with project without expanding card',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final sent = <Map<String, Object?>>[];
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43)
+      ..onSendForTest = sent.add
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage({
+        't': 'projects',
+        'projects': [
+          {
+            'name': 'alpha',
+            'stats': ':live: 1.0',
+            'status': 'Estado muy detallado de alpha que se mostraría al expandir la tarjeta.',
+            'modified': _t0.millisecondsSinceEpoch,
+          },
+          {
+            'name': 'beta',
+            'status': 'Estado de beta.',
+            'modified': _t0.subtract(const Duration(hours: 1)).millisecondsSinceEpoch,
+          },
+        ],
+        'workers': <Object>[],
+      });
+    addTearDown(a.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteProjectsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+
+    final alphaBtn = find.byKey(ProjectCard.proactiveButtonKey('alpha'));
+    final betaBtn = find.byKey(ProjectCard.proactiveButtonKey('beta'));
+    expect(alphaBtn, findsOneWidget);
+    expect(betaBtn, findsOneWidget);
+
+    // Tap alpha's lightbulb: sends proactive_trigger with project, shows spinner only on alpha, does NOT expand card.
+    await tester.tap(alphaBtn);
+    await tester.pump();
+    expect(sent, [{'t': 'proactive_trigger', 'project': 'alpha'}]);
+    expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+    expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsOneWidget);
+    expect(find.byKey(ProjectCard.proactiveSpinnerKey('beta')), findsNothing);
+
+    // Tapping beta while generating is ignored.
+    await tester.tap(betaBtn);
+    await tester.pump();
+    expect(sent, hasLength(1));
+
+    // Desktop clears generating state -> spinner disappears.
+    a.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': false, 'proactive_generating_project': null});
+    await tester.pump();
+    expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
 }

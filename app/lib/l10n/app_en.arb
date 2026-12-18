@@ -1207,6 +1207,24 @@
   "@proactiveTriggerGenerating": {
     "description": "Status bar lightbulb button tooltip while proactive task suggestions are being generated."
   },
+  "proactiveProjectTriggerTooltip": "Suggest tasks for {project}",
+  "@proactiveProjectTriggerTooltip": {
+    "description": "Project card lightbulb button tooltip to trigger proactive task suggestions exclusively for this project.",
+    "placeholders": {
+      "project": {
+        "type": "String"
+      }
+    }
+  },
+  "proactiveProjectTriggerGenerating": "Generating suggestions for {project}…",
+  "@proactiveProjectTriggerGenerating": {
+    "description": "Project card lightbulb button tooltip while proactive task suggestions are being generated for this project.",
+    "placeholders": {
+      "project": {
+        "type": "String"
+      }
+    }
+  },
   "proactiveButtonLaunch": "🚀 Launch",
   "@proactiveButtonLaunch": {
     "description": "Telegram inline keyboard button label to launch a proactively suggested worker."

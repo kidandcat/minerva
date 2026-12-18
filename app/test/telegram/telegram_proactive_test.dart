@@ -538,6 +538,166 @@ void main() {
       expect(res.sent, isEmpty);
       expect(generateCalls, isEmpty);
       expect(proactive.isGenerating, isFalse);
+      expect(proactive.activeGeneratingProject, isNull);
+    });
+
+    test(
+        'triggerNow(project:) reads ONLY that project, omits other projects and generic todos, and strictly filters suggestions to that project',
+        () async {
+      addProject(
+        'alpha',
+        readme: '# Alpha\nAlpha README detail unique-alpha-readme.',
+        status: 'Alpha STATUS next step unique-alpha-status.',
+      );
+      store.setProjectStatus('alpha', 'Alpha live status');
+      store.setProjectStats('alpha', 'Alpha stats 99%');
+      addProject(
+        'beta',
+        readme: '# Beta\nBeta README secret-beta-readme.',
+        status: 'Beta STATUS secret-beta-status.',
+      );
+      store.setProjectStatus('beta', 'Beta live status');
+      store.setProjectStats('beta', 'Beta stats 42%');
+      todos.add('Generic todo secret-generic-todo', project: '');
+      todos.add('Alpha pending todo unique-alpha-todo', project: 'alpha');
+      todos.add('Beta pending todo secret-beta-todo', project: 'beta');
+
+      // Existing recent proposals across both projects: only alpha's should appear in the scoped prompt.
+      store.addProactiveProposal(
+        title: 'Old alpha task',
+        project: 'alpha',
+        why: 'Prior alpha work',
+        prompt: 'Old alpha prompt',
+        createdAt: now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+      );
+      store.addProactiveProposal(
+        title: 'Old beta task',
+        project: 'beta',
+        why: 'Prior beta work',
+        prompt: 'Old beta prompt',
+        createdAt: now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+      );
+
+      // Model tries to sneak in another project, a generic item, and 5 valid alpha items (mixed case).
+      generateImpl = (_, _) async => jsonEncode([
+            {
+              'title': 'Tarea intrusa de beta',
+              'project': 'beta',
+              'why': 'No debería pasar el filtro.',
+              'prompt': 'Ignorar beta.',
+            },
+            {
+              'title': 'Tarea genérica intrusa',
+              'project': '',
+              'why': 'No debería pasar el filtro.',
+              'prompt': 'Ignorar genérica.',
+            },
+            {
+              'title': 'Alpha tarea 1',
+              'project': 'Alpha',
+              'why': 'Motivo 1',
+              'prompt': 'Prompt 1',
+            },
+            {
+              'title': 'Alpha tarea 2',
+              'project': 'alpha',
+              'why': 'Motivo 2',
+              'prompt': 'Prompt 2',
+            },
+            {
+              'title': 'Alpha tarea 3',
+              'project': 'ALPHA',
+              'why': 'Motivo 3',
+              'prompt': 'Prompt 3',
+            },
+            {
+              'title': 'Alpha tarea 4',
+              'project': 'alpha',
+              'why': 'Motivo 4',
+              'prompt': 'Prompt 4',
+            },
+            {
+              'title': 'Alpha tarea 5 excedente',
+              'project': 'alpha',
+              'why': 'Motivo 5',
+              'prompt': 'Prompt 5',
+            },
+          ]);
+
+      // Pass mixed case to verify canonical normalization.
+      final res = await proactive.triggerNow(project: '  Alpha  ');
+      expect(res.blockedBy, isNull);
+      expect(res.didSend, isTrue);
+      expect(generateCalls, hasLength(1));
+
+      final (sysPrompt, userPrompt) = generateCalls.single;
+      // System prompt explicitly targets ONLY alpha.
+      expect(sysPrompt, contains('"alpha"'));
+      expect(sysPrompt, contains('Do NOT suggest generic tasks or tasks for any other project'));
+
+      // User prompt includes ONLY alpha's docs, status, stats, todos, and recent proposals.
+      expect(userPrompt, contains('### alpha'));
+      expect(userPrompt, contains('unique-alpha-readme'));
+      expect(userPrompt, contains('unique-alpha-status'));
+      expect(userPrompt, contains('Alpha live status'));
+      expect(userPrompt, contains('Alpha stats 99%'));
+      expect(userPrompt, contains('unique-alpha-todo'));
+      expect(userPrompt, contains('Old alpha task'));
+
+      // User prompt strictly omits beta and generic todos.
+      expect(userPrompt, isNot(contains('### beta')));
+      expect(userPrompt, isNot(contains('secret-beta-readme')));
+      expect(userPrompt, isNot(contains('secret-beta-status')));
+      expect(userPrompt, isNot(contains('secret-beta-todo')));
+      expect(userPrompt, isNot(contains('secret-generic-todo')));
+      expect(userPrompt, isNot(contains('Old beta task')));
+
+      // Strictly 4 suggestions kept, all normalized to canonical 'alpha'.
+      expect(res.sent, hasLength(4));
+      expect(res.sent.map((p) => p.project).toSet(), {'alpha'});
+      expect(res.sent.map((p) => p.title).toList(), [
+        'Alpha tarea 1',
+        'Alpha tarea 2',
+        'Alpha tarea 3',
+        'Alpha tarea 4',
+      ]);
+
+      // Also sent to Telegram when reachable.
+      final sentMsgs = [for (final (m, b) in tgCalls) if (m == 'sendMessage') b];
+      expect(sentMsgs, hasLength(4));
+    });
+
+    test('triggerNow(project:) exposes generatingProject while running and skips unknown projects at 0 tokens',
+        () async {
+      addProject('alpha', status: 'Work to do.');
+      final unknown = await proactive.triggerNow(project: 'does-not-exist');
+      expect(unknown.skippedNoContext, isTrue);
+      expect(unknown.sent, isEmpty);
+      expect(generateCalls, isEmpty);
+      expect(proactive.isGenerating, isFalse);
+      expect(proactive.activeGeneratingProject, isNull);
+
+      final gate = Completer<String?>();
+      generateImpl = (_, _) => gate.future;
+      final projStates = <String?>[];
+      proactive.generatingProject.addListener(() => projStates.add(proactive.activeGeneratingProject));
+
+      final fut = proactive.triggerNow(project: 'ALPHA');
+      expect(proactive.isGenerating, isTrue);
+      expect(proactive.activeGeneratingProject, 'alpha');
+
+      // Concurrent trigger for another or same project is blocked while running.
+      final dup = await proactive.triggerNow(project: 'alpha');
+      expect(dup.blockedBy, ProactiveBlockReason.assistantBusy);
+
+      gate.complete(jsonEncode([
+        {'title': 'Solo alpha', 'project': 'alpha', 'why': 'Razón', 'prompt': 'Hazlo'},
+      ]));
+      final res = await fut;
+      expect(res.sent, hasLength(1));
+      expect(proactive.isGenerating, isFalse);
+      expect(proactive.activeGeneratingProject, isNull);
+      expect(projStates, ['alpha', null]);
     });
   });
 
@@ -981,7 +1141,8 @@ Aquí tienes las recomendaciones:
       expect(sent.proposals, isEmpty);
     });
 
-    test('PhoneHost dispatches proactive_launch, proactive_dismiss, and proactive_trigger messages', () async {
+    test('PhoneHost dispatches proactive_launch, proactive_dismiss, and proactive_trigger (global & project-scoped)',
+        () async {
       final host = PhoneHost(
         relay: 'wss://example.invalid',
         key: 'k' * 43,
@@ -991,40 +1152,46 @@ Aquí tienes las recomendaciones:
       addTearDown(host.close);
       final launched = <int>[];
       final dismissed = <int>[];
-      var triggered = 0;
+      final triggered = <String?>[];
       host
         ..onProactiveLaunch = launched.add
         ..onProactiveDismiss = dismissed.add
-        ..onProactiveTrigger = (() => triggered++);
+        ..onProactiveTrigger = triggered.add;
 
       host.handleMessage({'t': 'hello', 'w': 390, 'h': 844, 'platform': 'android'});
       host.handleMessage({'t': 'proactive_launch', 'id': 42});
       host.handleMessage({'t': 'proactive_dismiss', 'id': 43});
       host.handleMessage({'t': 'proactive_trigger'});
+      host.handleMessage({'t': 'proactive_trigger', 'project': '  alpha  '});
+      host.handleMessage({'t': 'proactive_trigger', 'project': '   '});
 
       expect(launched, [42]);
       expect(dismissed, [43]);
-      expect(triggered, 1);
+      expect(triggered, [null, 'alpha', null]);
     });
 
-    test('RemoteAssistant sends proactive_trigger, prevents double triggers, and syncs proactive_generating', () async {
+    test(
+        'RemoteAssistant sends proactive_trigger (global & project-scoped), prevents double triggers, and syncs state',
+        () async {
       final remote = RemoteAssistant(relay: 'wss://example.invalid', key: 'r' * 43);
       addTearDown(remote.dispose);
       final sent = <Map<String, Object?>>[];
       remote.onSendForTest = sent.add;
 
       // Before host ready: ignored.
-      await remote.triggerProactiveNow();
+      await remote.triggerProactiveNow(project: 'alpha');
       expect(sent, isEmpty);
       expect(remote.generatingProactive.value, isFalse);
+      expect(remote.generatingProactiveProject.value, isNull);
 
       remote.handleMessage({'t': 'hello'});
       await remote.triggerProactiveNow();
       expect(remote.generatingProactive.value, isTrue);
+      expect(remote.generatingProactiveProject.value, isNull);
       expect(sent, [{'t': 'proactive_trigger'}]);
 
-      // Duplicate tap while generating is ignored.
-      await remote.triggerProactiveNow();
+      // Duplicate tap (global or project-scoped) while generating is ignored.
+      await remote.triggerProactiveNow(project: 'alpha');
       expect(sent, hasLength(1));
 
       // Desktop confirms generating -> false when finished.
@@ -1032,6 +1199,32 @@ Aquí tienes las recomendaciones:
       expect(remote.generatingProactive.value, isTrue);
       remote.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': false});
       expect(remote.generatingProactive.value, isFalse);
+      expect(remote.generatingProactiveProject.value, isNull);
+
+      // Project-scoped trigger sends project field and tracks generatingProactiveProject.
+      await remote.triggerProactiveNow(project: 'alpha');
+      expect(remote.generatingProactive.value, isTrue);
+      expect(remote.generatingProactiveProject.value, 'alpha');
+      expect(sent.last, {'t': 'proactive_trigger', 'project': 'alpha'});
+
+      // Desktop confirms generating state with canonical project name and clears both on finish.
+      remote.handleMessage({
+        't': 'state',
+        'mode': 'idle',
+        'proactive_generating': true,
+        'proactive_generating_project': 'alpha',
+      });
+      expect(remote.generatingProactive.value, isTrue);
+      expect(remote.generatingProactiveProject.value, 'alpha');
+
+      remote.handleMessage({
+        't': 'state',
+        'mode': 'idle',
+        'proactive_generating': false,
+        'proactive_generating_project': null,
+      });
+      expect(remote.generatingProactive.value, isFalse);
+      expect(remote.generatingProactiveProject.value, isNull);
     });
   });
 }

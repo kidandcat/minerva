@@ -8,6 +8,7 @@ import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/projects/project_icon.dart';
 import 'package:minerva/display/theme.dart';
 import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/store/store.dart';
 import 'package:minerva/workers/workers.dart';
 
 final _t0 = DateTime(2026, 12, 11, 12);
@@ -601,6 +602,104 @@ void main() {
         expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
         expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(collapsedH, 0.5));
       }
+    });
+
+    testWidgets(
+        'ProjectCard lightbulb button sits cleanly in header, stays within extent, and triggers without toggling expansion',
+        (tester) async {
+      const longStatus =
+          'Primera línea de estado con suficiente detalle para forzar varias líneas y activar la expansión en la tarjeta. '
+          'Segunda frase larga para garantizar desbordamiento en modo colapsado.';
+      final idleProj = ProjectInfo(
+        name: 'minerva-core',
+        summary: 'Resumen',
+        status: longStatus,
+        stats: ':users: 120 · :live: 2.0',
+        icon: 'ai',
+        todos: [TodoItem(id: 1, project: 'minerva-core', text: 'Añadir tests', done: false, createdAt: _t0)],
+        modified: _t0.subtract(const Duration(minutes: 12)),
+      );
+      final activeWorker = WorkerInfo(
+        id: 7,
+        title: 'Tarea activa con título largo para poder expandir la tarjeta si se toca fuera',
+        status: 'running',
+        started: _t0.subtract(const Duration(minutes: 4)),
+        model: 'Claude · Opus 5.5',
+        project: 'minerva-core',
+        progress: 'Línea 1\nLínea 2\nLínea 3\nLínea 4',
+      );
+      final activeProj = _project('minerva-core', 'En marcha', worker: activeWorker);
+
+      var taps = 0;
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(
+          project: idleProj,
+          density: ProjectDensity.full,
+          now: _t0,
+          onTriggerProactive: () => taps++,
+        ),
+        width: 220,
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final scaler = MediaQuery.textScalerOf(tester.element(find.byType(ProjectCard)));
+      final cardRect = tester.getRect(find.byType(ProjectCard));
+      expect(cardRect.height, lessThanOrEqualTo(ProjectCard.extent(idleProj, ProjectDensity.full, scaler) + 0.01));
+
+      final btn = find.byKey(ProjectCard.proactiveButtonKey('minerva-core'));
+      final badge = find.byKey(ProjectCard.todoBadgeKey('minerva-core'));
+      expect(btn, findsOneWidget);
+      expect(badge, findsOneWidget);
+      // Lightbulb sits to the right of the todo badge with no horizontal overlap.
+      expect(tester.getRect(btn).left, greaterThan(tester.getRect(badge).right));
+      // Wrapped in ExcludeFocus so Space bar never activates it.
+      expect(find.descendant(of: btn, matching: find.byType(ExcludeFocus)), findsOneWidget);
+
+      // Tapping the lightbulb invokes callback WITHOUT expanding the idle card.
+      await tester.tap(btn);
+      await tester.pumpAndSettle();
+      expect(taps, 1);
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+      expect(tester.getSize(find.byType(ProjectCard)).height, closeTo(cardRect.height, 0.5));
+
+      // While proactiveGenerating is true, spinner shows and taps are ignored without expanding.
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(
+          project: idleProj,
+          density: ProjectDensity.full,
+          now: _t0,
+          onTriggerProactive: () => taps++,
+          proactiveGenerating: true,
+          proactiveBusy: true,
+        ),
+        width: 220,
+      ));
+      await tester.pump();
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('minerva-core')), findsOneWidget);
+      await tester.tap(btn);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(taps, 1);
+      expect(find.byKey(ProjectCard.expandedStatusKey), findsNothing);
+
+      // Active worker card also renders lightbulb cleanly within extent and absorbs taps without expanding.
+      await tester.pumpWidget(_cardHarness(
+        ProjectCard(
+          project: activeProj,
+          density: ProjectDensity.full,
+          now: _t0,
+          onTriggerProactive: () => taps++,
+        ),
+        width: 220,
+      ));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final activeH = tester.getSize(find.byType(ProjectCard)).height;
+      expect(activeH, lessThanOrEqualTo(ProjectCard.extent(activeProj, ProjectDensity.full, scaler) + 0.01));
+      await tester.tap(btn);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(taps, 2);
+      expect(find.byKey(ProjectCard.activeNoteKey), findsNothing);
     });
   });
 }

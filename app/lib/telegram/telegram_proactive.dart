@@ -110,6 +110,8 @@ class TelegramProactive {
   static const _maxProjectsInPrompt = 12;
   static const _maxStatusChars = 1000;
   static const _maxReadmeChars = 1000;
+  static const _maxFocusedStatusChars = 3000;
+  static const _maxFocusedReadmeChars = 3000;
 
   final Store store;
   final Projects projects;
@@ -140,14 +142,22 @@ class TelegramProactive {
   Timer? _timer;
   bool _disposed = false;
   final _generating = ValueNotifier<bool>(false);
+  final _generatingProject = ValueNotifier<String?>(null);
   DateTime? _cooldownUntil;
   DateTime? _lastUserActivityAt;
 
   /// Whether proactive suggestions are currently being generated (for UI loading indicators).
   ValueListenable<bool> get generating => _generating;
 
+  /// Canonical project name currently generating suggestions when triggered for a single project,
+  /// or null when idle or generating globally across all projects.
+  ValueListenable<String?> get generatingProject => _generatingProject;
+
   /// Whether a proactive suggestion generation cycle is currently running.
   bool get isGenerating => _generating.value;
+
+  /// Canonical project name currently generating suggestions, or null.
+  String? get activeGeneratingProject => _generatingProject.value;
 
   /// Starts periodic cheap 0-token checks.
   void start() {
@@ -222,17 +232,34 @@ class TelegramProactive {
   /// eligibility gates (idle threshold, quiet hours, `lastSentProactive`, weekly limits, running
   /// workers, assistant busy, settings toggle, and Telegram reachability).
   ///
+  /// When [project] is provided (non-empty), inspects ONLY that project (`README.md`, `STATUS.md`,
+  /// status, stats, and project to-dos) and strictly generates up to [maxSuggestions] proposals
+  /// exclusively for that project.
+  ///
   /// Persists the new proposals so Minerva displays centered cards immediately, and also sends
   /// them to Telegram when reachable. Concurrent calls while already generating are ignored.
-  Future<ProactiveCheckResult> triggerNow() {
+  Future<ProactiveCheckResult> triggerNow({String? project}) {
     if (_disposed) {
       return Future.value(const ProactiveCheckResult(blockedBy: ProactiveBlockReason.disabled));
     }
     recordUserActivity();
-    return _run(manual: true);
+    return _run(manual: true, project: project);
   }
 
-  Future<ProactiveCheckResult> _run({required bool manual}) async {
+  String? _resolveCanonicalProject(String? project) {
+    final trimmed = project?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    for (final p in projects.list()) {
+      if (p.name.toLowerCase() == lower) return p.name;
+    }
+    for (final p in projectsBoard(limit: 200)) {
+      if (p.name.toLowerCase() == lower) return p.name;
+    }
+    return null;
+  }
+
+  Future<ProactiveCheckResult> _run({required bool manual, String? project}) async {
     if (_disposed || _generating.value) {
       return const ProactiveCheckResult(blockedBy: ProactiveBlockReason.assistantBusy);
     }
@@ -241,23 +268,38 @@ class TelegramProactive {
       if (blocked != null) return ProactiveCheckResult(blockedBy: blocked);
     }
 
-    final context = buildContext();
+    final requested = project?.trim();
+    final hasRequestedProject = requested != null && requested.isNotEmpty;
+    final targetProject = hasRequestedProject ? _resolveCanonicalProject(requested) : null;
+    if (hasRequestedProject && targetProject == null) {
+      return const ProactiveCheckResult(skippedNoContext: true);
+    }
+
+    final context = buildContext(project: targetProject);
     if (context == null) {
       return const ProactiveCheckResult(skippedNoContext: true);
     }
 
+    _generatingProject.value = targetProject;
     _generating.value = true;
     try {
       final langName = speechLanguages[_language()] ?? 'Spanish';
-      final raw = await generate(_systemPrompt(langName, maxSuggestions), context);
+      final raw = await generate(_systemPrompt(langName, maxSuggestions, project: targetProject), context);
       if (_disposed) return const ProactiveCheckResult(blockedBy: ProactiveBlockReason.disabled);
       if (raw == null || raw.trim().isEmpty) {
         if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
         return const ProactiveCheckResult();
       }
 
-      final knownProjects = [for (final p in projects.list()) p.name];
-      final suggestions = parseSuggestions(raw, knownProjects: knownProjects, max: maxSuggestions);
+      final knownProjects = targetProject != null
+          ? [targetProject]
+          : [for (final p in projects.list()) p.name];
+      final suggestions = parseSuggestions(
+        raw,
+        knownProjects: knownProjects,
+        max: maxSuggestions,
+        requiredProject: targetProject,
+      );
       if (suggestions.isEmpty) {
         if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
         return const ProactiveCheckResult();
@@ -306,6 +348,7 @@ class TelegramProactive {
       return const ProactiveCheckResult(failed: true);
     } finally {
       if (!_disposed) {
+        _generatingProject.value = null;
         _generating.value = false;
       }
     }
@@ -439,9 +482,17 @@ class TelegramProactive {
   }
 
   /// Builds a compact context prompt from active projects (`STATUS.md`, `README.md`, status, stats,
-  /// open project to-dos), generic open to-dos, and recent proactive proposals. Returns null when
-  /// there are no projects and no open to-dos.
-  String? buildContext() {
+  /// open project to-dos), generic open to-dos, and recent proactive proposals.
+  ///
+  /// When [project] is provided (non-empty), includes ONLY that project's metadata, docs, open
+  /// to-dos, and recent proposals (omitting all other projects and generic to-dos). Returns null
+  /// when the requested project cannot be resolved or there is no context to inspect.
+  String? buildContext({String? project}) {
+    final requested = project?.trim();
+    if (requested != null && requested.isNotEmpty) {
+      return _buildProjectContext(requested);
+    }
+
     final board = projectsBoard(limit: 40);
     final genericTodos = todos.openGeneric();
     if (board.isEmpty && genericTodos.isEmpty) return null;
@@ -473,36 +524,14 @@ class TelegramProactive {
     if (selected.isNotEmpty) {
       b.writeln('## Active projects');
       for (final p in selected) {
-        b.writeln('### ${p.name}');
-        if (p.status.trim().isNotEmpty) b.writeln('Status: ${p.status.trim()}');
-        if (p.hasStats) b.writeln('Stats: ${p.stats!.trim()}');
-        if (p.worker != null) {
-          final w = p.worker!;
-          final latest = w.latest;
-          b.writeln(
-            'Last worker: "${w.title}" (${w.status})${latest == null || latest.isEmpty ? '' : ' — $latest'}',
-          );
-        }
-        if (p.todos.isNotEmpty) {
-          b.writeln('Open to-dos:');
-          for (final t in p.todos) {
-            b.writeln('- ${t.text}');
-          }
-        }
-        final folder = projects.resolve(p.name);
-        if (folder != null) {
-          final statusDoc = _readExcerpt('$folder/STATUS.md', _maxStatusChars);
-          if (statusDoc != null) {
-            b.writeln('STATUS.md:');
-            b.writeln(statusDoc);
-          }
-          final mainDoc = Projects.mainDoc(folder);
-          if (mainDoc != null && mainDoc.text.trim().isNotEmpty) {
-            b.writeln('${mainDoc.name}:');
-            b.writeln(_clip(mainDoc.text.trim(), _maxReadmeChars));
-          }
-        }
-        b.writeln();
+        _writeProjectSection(
+          b,
+          name: p.name,
+          info: p,
+          projectTodos: p.todos,
+          maxStatusChars: _maxStatusChars,
+          maxReadmeChars: _maxReadmeChars,
+        );
       }
     }
 
@@ -516,6 +545,83 @@ class TelegramProactive {
     }
 
     return b.toString().trim();
+  }
+
+  String? _buildProjectContext(String requested) {
+    final canonical = _resolveCanonicalProject(requested);
+    if (canonical == null) return null;
+    final lower = canonical.toLowerCase();
+    final info = projectsBoard(limit: 200).where((p) => p.name.toLowerCase() == lower).firstOrNull;
+    final projectTodos = info != null && info.todos.isNotEmpty ? info.todos : todos.openForProject(canonical);
+
+    final b = StringBuffer();
+    b.writeln('Current local time: ${_clock().toIso8601String()}');
+    b.writeln();
+    b.writeln('## Target project');
+    _writeProjectSection(
+      b,
+      name: canonical,
+      info: info,
+      projectTodos: projectTodos,
+      maxStatusChars: _maxFocusedStatusChars,
+      maxReadmeChars: _maxFocusedReadmeChars,
+    );
+
+    final recent = store
+        .recentProactiveProposals(limit: 20)
+        .where((r) => r.project.toLowerCase() == lower)
+        .take(12)
+        .toList(growable: false);
+    if (recent.isNotEmpty) {
+      b.writeln('## Recently suggested tasks for $canonical (avoid repeating launched or identical ones)');
+      for (final r in recent) {
+        b.writeln('- [${r.status}] (${r.project}) ${r.title}');
+      }
+    }
+
+    return b.toString().trim();
+  }
+
+  void _writeProjectSection(
+    StringBuffer b, {
+    required String name,
+    required ProjectInfo? info,
+    required List<TodoItem> projectTodos,
+    required int maxStatusChars,
+    required int maxReadmeChars,
+  }) {
+    b.writeln('### $name');
+    if (info != null) {
+      if (info.status.trim().isNotEmpty) b.writeln('Status: ${info.status.trim()}');
+      if (info.hasStats) b.writeln('Stats: ${info.stats!.trim()}');
+      if (info.worker != null) {
+        final w = info.worker!;
+        final latest = w.latest;
+        b.writeln(
+          'Last worker: "${w.title}" (${w.status})${latest == null || latest.isEmpty ? '' : ' — $latest'}',
+        );
+      }
+    }
+    if (projectTodos.isNotEmpty) {
+      b.writeln('Open to-dos:');
+      for (final t in projectTodos) {
+        b.writeln('- ${t.text}');
+      }
+    }
+    final folder = projects.resolve(name);
+    if (folder != null) {
+      final statusDoc = _readExcerpt('$folder/STATUS.md', maxStatusChars);
+      if (statusDoc != null) {
+        b.writeln('STATUS.md:');
+        b.writeln(statusDoc);
+      }
+      final mainDoc = Projects.mainDoc(folder);
+      if (mainDoc != null && mainDoc.text.trim().isNotEmpty) {
+        b.writeln('${mainDoc.name}:');
+        b.writeln(_clip(mainDoc.text.trim(), maxReadmeChars));
+      }
+    }
+    b.writeln();
   }
 
   static String? _readExcerpt(String path, int maxChars) {
@@ -533,7 +639,27 @@ class TelegramProactive {
   static String _clip(String text, int maxChars) =>
       text.length <= maxChars ? text : '${text.substring(0, maxChars - 1).trimRight()}…';
 
-  static String _systemPrompt(String language, int maxSuggestions) => '''
+  static String _systemPrompt(String language, int maxSuggestions, {String? project}) {
+    if (project != null && project.isNotEmpty) {
+      return '''
+You are Minerva's proactive task planner. Review ONLY the project "$project" (its STATUS.md, README.md, recent status, stats, and open to-dos) and recommend up to $maxSuggestions concrete, high-value tasks exclusively for "$project" that can be executed autonomously by a background worker right now.
+
+Rules:
+- Reply ONLY with a valid JSON array (no markdown fences, no commentary outside JSON).
+- Return at most $maxSuggestions items, or [] if nothing genuinely worthwhile stands out.
+- Every single task MUST belong strictly to "$project" with "project": "$project". Do NOT suggest generic tasks or tasks for any other project.
+- Prefer actionable tasks with clear payoff: pending to-dos, documented next steps in STATUS.md/README.md, unfinished follow-ups, tests/fixes/audits, or high-impact improvements for "$project".
+- Do NOT suggest destructive or irreversible external actions (sending emails/messages, payments, publishing without review) unless framed strictly as preparing a draft/audit.
+- Do NOT repeat tasks already launched or identical to recent proposals.
+- Write "title", "why" and "prompt" in $language.
+- Schema of each object:
+  - "title": short concise title (max 60 chars).
+  - "project": MUST be exactly "$project".
+  - "why": 1–2 concise lines explaining why this is worth doing next for "$project".
+  - "prompt": complete, self-contained instructions ready to launch a background worker in "$project" (goal, context, constraints, and what done looks like).
+''';
+    }
+    return '''
 You are Minerva's proactive task planner. Review the user's active projects (STATUS.md, README.md, recent status) and open to-dos, and recommend up to $maxSuggestions concrete, high-value tasks that can be executed autonomously by a background worker right now.
 
 Rules:
@@ -549,6 +675,7 @@ Rules:
   - "why": 1–2 concise lines explaining why this is worth doing next.
   - "prompt": complete, self-contained instructions ready to launch a background worker (goal, context, constraints, and what done looks like).
 ''';
+  }
 
   /// Formats a single proactive suggestion as concise Telegram Markdown.
   static String formatProposalMessage(ProactiveSuggestion s) {
@@ -580,15 +707,25 @@ Rules:
 
   /// Parses up to [max] valid suggestions from [raw] LLM output, tolerating code fences or
   /// surrounding text and normalizing project names against [knownProjects].
+  ///
+  /// When [requiredProject] is non-empty, strictly keeps ONLY items targeting [requiredProject]
+  /// (case-insensitive) and drops generic items or items targeting any other project.
   static List<ProactiveSuggestion> parseSuggestions(
     String raw, {
     required List<String> knownProjects,
     int max = 4,
+    String? requiredProject,
   }) {
     final decoded = _decodeJsonArray(raw);
     if (decoded == null) return const [];
 
     final canonicalByLower = {for (final p in knownProjects) p.toLowerCase(): p};
+    final requiredClean = requiredProject?.trim();
+    final requiredLower =
+        (requiredClean != null && requiredClean.isNotEmpty) ? requiredClean.toLowerCase() : null;
+    final requiredCanonical =
+        requiredLower == null ? null : (canonicalByLower[requiredLower] ?? requiredClean!);
+
     final out = <ProactiveSuggestion>[];
     final seenTitles = <String>{};
 
@@ -599,9 +736,15 @@ Rules:
       final why = '${item['why'] ?? ''}'.trim();
       final prompt = '${item['prompt'] ?? ''}'.trim();
       if (title.isEmpty || why.isEmpty || prompt.isEmpty) continue;
-      if (!seenTitles.add(title.toLowerCase())) continue;
       final rawProject = '${item['project'] ?? ''}'.trim();
-      final project = rawProject.isEmpty ? '' : (canonicalByLower[rawProject.toLowerCase()] ?? '');
+      final String project;
+      if (requiredLower != null) {
+        if (rawProject.isEmpty || rawProject.toLowerCase() != requiredLower) continue;
+        project = requiredCanonical!;
+      } else {
+        project = rawProject.isEmpty ? '' : (canonicalByLower[rawProject.toLowerCase()] ?? '');
+      }
+      if (!seenTitles.add(title.toLowerCase())) continue;
       out.add(ProactiveSuggestion(
         title: title.length > 80 ? '${title.substring(0, 79).trimRight()}…' : title,
         project: project,
@@ -645,5 +788,6 @@ Rules:
     _timer?.cancel();
     _timer = null;
     _generating.dispose();
+    _generatingProject.dispose();
   }
 }

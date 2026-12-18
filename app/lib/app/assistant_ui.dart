@@ -79,8 +79,13 @@ abstract interface class AssistantUi implements Listenable {
   /// Whether proactive task suggestions are currently being generated on demand or automatically.
   ValueListenable<bool> get generatingProactive;
 
-  /// Manually triggers proactive task suggestion generation immediately on demand.
-  Future<void> triggerProactiveNow();
+  /// Canonical project name currently generating proactive task suggestions, or null when idle or
+  /// generating globally across all projects.
+  ValueListenable<String?> get generatingProactiveProject;
+
+  /// Manually triggers proactive task suggestion generation immediately on demand, optionally
+  /// scoped exclusively to a single [project].
+  Future<void> triggerProactiveNow({String? project});
 }
 
 /// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry

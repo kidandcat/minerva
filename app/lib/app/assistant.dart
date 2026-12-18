@@ -411,6 +411,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @override
   ValueListenable<bool> get generatingProactive => _generatingProactive;
 
+  final _generatingProactiveProject = ValueNotifier<String?>(null);
+
+  @override
+  ValueListenable<String?> get generatingProactiveProject => _generatingProactiveProject;
+
   /// What built the display, so it can move to the phone and back.
   final _displayLog = DisplayLog();
 
@@ -1651,7 +1656,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
       ..onProactiveLaunch = ((id) => unawaited(launchProactiveProposal(id)))
       ..onProactiveDismiss = dismissProactiveProposal
-      ..onProactiveTrigger = (() => unawaited(triggerProactiveNow()))
+      ..onProactiveTrigger = ((project) => unawaited(triggerProactiveNow(project: project)))
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1765,6 +1770,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'foreign': foreignVoice,
       'can_cancel': canCancelListening,
       'proactive_generating': _generatingProactive.value,
+      'proactive_generating_project': _generatingProactiveProject.value,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });
@@ -2667,17 +2673,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _syncProactiveGenerating() {
     if (_disposed) return;
     final next = proactive?.isGenerating ?? false;
-    if (_generatingProactive.value == next) return;
+    final nextProject = next ? proactive?.activeGeneratingProject : null;
+    if (_generatingProactive.value == next && _generatingProactiveProject.value == nextProject) return;
+    _generatingProactiveProject.value = nextProject;
     _generatingProactive.value = next;
     _pushState();
   }
 
   @override
-  Future<void> triggerProactiveNow() async {
+  Future<void> triggerProactiveNow({String? project}) async {
     if (!ready || _disposed) return;
     final p = proactive;
     if (p == null) return;
-    await p.triggerNow();
+    await p.triggerNow(project: project);
   }
 
   /// Runs an isolated, toolless one-shot brain turn to generate up to 4 proactive task proposals
@@ -3248,6 +3256,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     proactive?.dispose();
     _pendingProposals.dispose();
     _generatingProactive.dispose();
+    _generatingProactiveProject.dispose();
     telegram?.dispose();
     window.removeListener(_syncAudio);
     window.removeListener(_syncAway);

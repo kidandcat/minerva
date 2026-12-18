@@ -976,6 +976,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get proactiveTriggerGenerating => 'Generating task suggestions…';
 
   @override
+  String proactiveProjectTriggerTooltip(String project) {
+    return 'Suggest tasks for $project';
+  }
+
+  @override
+  String proactiveProjectTriggerGenerating(String project) {
+    return 'Generating suggestions for $project…';
+  }
+
+  @override
   String get proactiveButtonLaunch => '🚀 Launch';
 
   @override

@@ -103,18 +103,24 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   ValueListenable<bool> get generatingProactive => generatingProactiveNotifier;
 
+  final generatingProactiveProjectNotifier = ValueNotifier<String?>(null);
+  @override
+  ValueListenable<String?> get generatingProactiveProject => generatingProactiveProjectNotifier;
+
   final launchedProposals = <int>[];
   final dismissedProposals = <int>[];
   int triggerProactiveCalls = 0;
+  final triggerProactiveProjects = <String?>[];
   Future<void> Function(int id)? onLaunchProposal;
   void Function(int id)? onDismissProposal;
-  Future<void> Function()? onTriggerProactive;
+  Future<void> Function({String? project})? onTriggerProactive;
 
   @override
-  Future<void> triggerProactiveNow() async {
+  Future<void> triggerProactiveNow({String? project}) async {
     triggerProactiveCalls++;
+    triggerProactiveProjects.add(project);
     if (onTriggerProactive != null) {
-      await onTriggerProactive!();
+      await onTriggerProactive!(project: project);
     }
   }
 
@@ -160,6 +166,7 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   void dispose() {
     pendingProposalsNotifier.dispose();
     generatingProactiveNotifier.dispose();
+    generatingProactiveProjectNotifier.dispose();
     display.dispose();
     presence.dispose();
     super.dispose();
@@ -1358,8 +1365,8 @@ void main() {
       });
       void syncGen() => a.generatingProactiveNotifier.value = proactive.isGenerating;
       proactive.generating.addListener(syncGen);
-      a.onTriggerProactive = () async {
-        await proactive.triggerNow();
+      a.onTriggerProactive = ({String? project}) async {
+        await proactive.triggerNow(project: project);
       };
       addTearDown(() async {
         proactive.generating.removeListener(syncGen);
@@ -1419,6 +1426,143 @@ void main() {
       await tester.pump();
       expect(a.micMuted, isTrue);
       expect(generateCount, 1);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets(
+        'ProjectCard lightbulb in ProjectsPanel triggers project-scoped proposals, shows per-card spinner, and respects Space',
+        (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-project-proactive-ui');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final todos = Todos(store: store, projects: projects);
+      final workers = Workers(
+        store: store,
+        hostTools: const [],
+        projects: projects,
+        notify: (_) {},
+      );
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\nAlpha doc.');
+      store.setProjectStatus(
+        'alpha',
+        'Alpha status con bastante texto para poder expandir la tarjeta si se pulsa fuera del botón.',
+      );
+      File('${projects.dir}/beta/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# beta\nBeta doc.');
+      store.setProjectStatus('beta', 'Beta status.');
+
+      final usage = _FakeUsageSource();
+      final gate = Completer<String?>();
+      final generatedForPrompts = <String>[];
+      final proactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: null,
+        usage: usage,
+        runningWorkersCount: () => 0,
+        isAssistantBusy: () => false,
+        isEnabled: () => false,
+        projectsBoard: ({int limit = 40}) => workers.projectsBoard(limit: limit),
+        generate: (_, userPrompt) {
+          generatedForPrompts.add(userPrompt);
+          return gate.future;
+        },
+        startWorker: (_, _, {cwd, origin}) async => 1,
+      );
+
+      final a = _FakeAssistant();
+      final sub = store.proactiveProposalsChanges.listen((items) {
+        a.pendingProposalsNotifier.value = items;
+      });
+      void syncGen() {
+        a.generatingProactiveProjectNotifier.value = proactive.activeGeneratingProject;
+        a.generatingProactiveNotifier.value = proactive.isGenerating;
+      }
+
+      proactive.generating.addListener(syncGen);
+      a.onTriggerProactive = ({String? project}) async {
+        await proactive.triggerNow(project: project);
+      };
+
+      addTearDown(() async {
+        proactive.generating.removeListener(syncGen);
+        await sub.cancel();
+        proactive.dispose();
+        workers.dispose();
+        todos.dispose();
+        usage.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+
+      await _pump(
+        tester,
+        assistant: a,
+        size: const Size(1280, 800),
+        micKeys: true,
+        board: ProjectsPanel(
+          workers: workers,
+          todos: todos,
+          onTriggerProactive: (project) => unawaited(a.triggerProactiveNow(project: project)),
+          generatingProactive: a.generatingProactive,
+          generatingProactiveProject: a.generatingProactiveProject,
+        ),
+        actions: [ProactiveTriggerButton(assistant: a)],
+      );
+      await tester.pump();
+
+      final alphaBtn = find.byKey(ProjectCard.proactiveButtonKey('alpha'));
+      final betaBtn = find.byKey(ProjectCard.proactiveButtonKey('beta'));
+      expect(alphaBtn, findsOneWidget);
+      expect(betaBtn, findsOneWidget);
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsNothing);
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('beta')), findsNothing);
+
+      // Tap alpha's lightbulb -> triggers scoped generation and shows spinner ONLY on alpha.
+      await tester.tap(alphaBtn);
+      await tester.pump();
+      expect(a.triggerProactiveProjects, ['alpha']);
+      expect(generatedForPrompts, hasLength(1));
+      expect(generatedForPrompts.single, contains('### alpha'));
+      expect(generatedForPrompts.single, isNot(contains('### beta')));
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsOneWidget);
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('beta')), findsNothing);
+      // Status bar also reflects busy/generating state.
+      expect(find.byKey(ProactiveTriggerButton.spinnerKey), findsOneWidget);
+
+      // Tapping beta's lightbulb while alpha is generating is ignored.
+      await tester.tap(betaBtn);
+      await tester.pump();
+      expect(a.triggerProactiveProjects, ['alpha']);
+
+      // Complete generation -> spinners clear and alpha's proposal card appears centered.
+      gate.complete(jsonEncode([
+        {
+          'title': 'Pulir alpha',
+          'project': 'alpha',
+          'why': 'Tarea específica de alpha.',
+          'prompt': 'Haz mejoras en alpha.',
+        },
+      ]));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(ProjectCard.proactiveSpinnerKey('alpha')), findsNothing);
+      expect(find.byKey(ProactiveTriggerButton.spinnerKey), findsNothing);
+      expect(find.byType(ProactiveProposalCard), findsOneWidget);
+      expect(find.text('Pulir alpha'), findsOneWidget);
+
+      // Space bar toggles mic mute and does NOT re-trigger the card lightbulb (ExcludeFocus).
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      expect(a.triggerProactiveProjects, ['alpha']);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });

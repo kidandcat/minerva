@@ -308,6 +308,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           _hostCanCancel = false;
           _proactiveTriggerAckTimer?.cancel();
           _proactiveTriggerAckTimer = null;
+          _generatingProactiveProject.value = null;
           _generatingProactive.value = false;
           presence
             ..mode = PresenceMode.idle
@@ -358,7 +359,15 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
         if (m.containsKey('proactive_generating')) {
           _proactiveTriggerAckTimer?.cancel();
           _proactiveTriggerAckTimer = null;
-          _generatingProactive.value = m['proactive_generating'] == true;
+          final generating = m['proactive_generating'] == true;
+          if (!generating) {
+            _generatingProactiveProject.value = null;
+          } else if (m.containsKey('proactive_generating_project')) {
+            final raw = m['proactive_generating_project'];
+            _generatingProactiveProject.value =
+                raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+          }
+          _generatingProactive.value = generating;
         }
         _syncListening(claimExclusive: claimExclusive);
         presence.wake = wakeActive;
@@ -609,21 +618,29 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
   }
 
   final _generatingProactive = ValueNotifier<bool>(false);
+  final _generatingProactiveProject = ValueNotifier<String?>(null);
   Timer? _proactiveTriggerAckTimer;
 
   @override
   ValueListenable<bool> get generatingProactive => _generatingProactive;
 
   @override
-  Future<void> triggerProactiveNow() async {
+  ValueListenable<String?> get generatingProactiveProject => _generatingProactiveProject;
+
+  @override
+  Future<void> triggerProactiveNow({String? project}) async {
     if (!_hostReady || _generatingProactive.value) return;
+    final trimmed = project?.trim();
+    final target = (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    _generatingProactiveProject.value = target;
     _generatingProactive.value = true;
     _proactiveTriggerAckTimer?.cancel();
     _proactiveTriggerAckTimer = Timer(const Duration(seconds: 5), () {
       _proactiveTriggerAckTimer = null;
+      _generatingProactiveProject.value = null;
       _generatingProactive.value = false;
     });
-    _send({'t': 'proactive_trigger'});
+    _send({'t': 'proactive_trigger', 'project': ?target});
   }
 
 
@@ -871,6 +888,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _pendingProposals.dispose();
     _proactiveTriggerAckTimer?.cancel();
     _generatingProactive.dispose();
+    _generatingProactiveProject.dispose();
     super.dispose();
   }
 }

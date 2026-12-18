@@ -55,11 +55,18 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
     return Scaffold(
       appBar: AppBar(title: Text(widget.title == null ? l.projectsPage : '${l.projectsPage} · ${widget.title}'), backgroundColor: Theme.of(context).scaffoldBackgroundColor),
       body: ListenableBuilder(
-        listenable: Listenable.merge([a, a.projects]),
+        listenable: Listenable.merge([a, a.projects, a.generatingProactive, a.generatingProactiveProject]),
         builder: (context, _) {
           final t = Theme.of(context).textTheme;
           final b = a.projects;
           final now = DateTime.now();
+          final proactiveGenerating = a.generatingProactive.value;
+          final proactiveProject = a.generatingProactiveProject.value;
+          final proactiveBusy = !a.ready || proactiveGenerating;
+          bool isGeneratingProject(String name) =>
+              proactiveGenerating &&
+              proactiveProject != null &&
+              proactiveProject.toLowerCase() == name.toLowerCase();
           final note = !a.ready ? a.linkNote : (!b.known ? l.projectsUnknown : '');
           final runningProjects = ProjectsPanel.expand(b.runningProjects);
           final runningAdHoc = b.runningAdHoc;
@@ -101,6 +108,9 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     now: now,
                     expansion: _expansion,
                     onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
+                    onTriggerProactive: () => unawaited(a.triggerProactiveNow(project: p.name)),
+                    proactiveGenerating: isGeneratingProject(p.name),
+                    proactiveBusy: proactiveBusy,
                   )),
                 for (final w in runningAdHoc)
                   gap(AdHocWorkerCard(
@@ -145,6 +155,9 @@ class _RemoteProjectsPageState extends State<RemoteProjectsPage> {
                     now: now,
                     expansion: _expansion,
                     onToggleTodo: (todo) => a.setTodoDone(todo.id, done: true),
+                    onTriggerProactive: () => unawaited(a.triggerProactiveNow(project: p.name)),
+                    proactiveGenerating: isGeneratingProject(p.name),
+                    proactiveBusy: proactiveBusy,
                   )),
               ],
             ],

@@ -1724,6 +1724,18 @@ abstract class AppLocalizations {
   /// **'Generating task suggestions…'**
   String get proactiveTriggerGenerating;
 
+  /// Project card lightbulb button tooltip to trigger proactive task suggestions exclusively for this project.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest tasks for {project}'**
+  String proactiveProjectTriggerTooltip(String project);
+
+  /// Project card lightbulb button tooltip while proactive task suggestions are being generated for this project.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating suggestions for {project}…'**
+  String proactiveProjectTriggerGenerating(String project);
+
   /// Telegram inline keyboard button label to launch a proactively suggested worker.
   ///
   /// In en, this message translates to:

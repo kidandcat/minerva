@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
@@ -31,10 +32,26 @@ typedef ProjectsBoardLayout = ({
 /// - a temporary strip above the orb ([AdHocWorkersStrip]) for running or recently finished
 ///   ad-hoc workers that do not belong to a project.
 class ProjectsPanel extends StatefulWidget {
-  const ProjectsPanel({super.key, required this.workers, this.todos});
+  const ProjectsPanel({
+    super.key,
+    required this.workers,
+    this.todos,
+    this.onTriggerProactive,
+    this.generatingProactive,
+    this.generatingProactiveProject,
+  });
 
   final Workers workers;
   final Todos? todos;
+
+  /// Optional callback to generate proactive task suggestions exclusively for a single project.
+  final ValueChanged<String>? onTriggerProactive;
+
+  /// Whether proactive task suggestions are currently being generated (globally or for a project).
+  final ValueListenable<bool>? generatingProactive;
+
+  /// Canonical name of the project currently generating proactive suggestions, or null.
+  final ValueListenable<String?>? generatingProactiveProject;
 
   static const _steps = <(ProjectDensity, int)>[
     (ProjectDensity.full, ProjectCard.collapsedMaxLines),
@@ -260,6 +277,8 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
     _load();
     widget.workers.addListener(_changed);
     widget.todos?.addListener(_changed);
+    widget.generatingProactive?.addListener(_onProactiveChanged);
+    widget.generatingProactiveProject?.addListener(_onProactiveChanged);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (++_ticks % _reload == 0) {
         _changed();
@@ -285,6 +304,14 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
       widget.todos?.addListener(_changed);
       reload = true;
     }
+    if (old.generatingProactive != widget.generatingProactive) {
+      old.generatingProactive?.removeListener(_onProactiveChanged);
+      widget.generatingProactive?.addListener(_onProactiveChanged);
+    }
+    if (old.generatingProactiveProject != widget.generatingProactiveProject) {
+      old.generatingProactiveProject?.removeListener(_onProactiveChanged);
+      widget.generatingProactiveProject?.addListener(_onProactiveChanged);
+    }
     if (reload) _load();
   }
 
@@ -292,10 +319,16 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
   void dispose() {
     widget.workers.removeListener(_changed);
     widget.todos?.removeListener(_changed);
+    widget.generatingProactive?.removeListener(_onProactiveChanged);
+    widget.generatingProactiveProject?.removeListener(_onProactiveChanged);
     _tick?.cancel();
     _fadeOut?.cancel();
     _expansion.dispose();
     super.dispose();
+  }
+
+  void _onProactiveChanged() {
+    if (mounted) setState(() {});
   }
 
   List<WorkerInfo> _fetchAdHoc() => widget.workers.adHocBoard(limit: _mostAdHoc);
@@ -384,6 +417,11 @@ class _ProjectsPanelState extends State<ProjectsPanel> {
                   now: now,
                   expansion: _expansion,
                   onToggleTodo: _toggleTodo,
+                  onTriggerProactive:
+                      widget.onTriggerProactive == null ? null : () => widget.onTriggerProactive!(p.name),
+                  proactiveGenerating: (widget.generatingProactive?.value ?? false) &&
+                      (widget.generatingProactiveProject?.value?.toLowerCase() == p.name.toLowerCase()),
+                  proactiveBusy: widget.generatingProactive?.value ?? false,
                 ),
               ],
               if (overflow > 0) ...[
@@ -500,6 +538,9 @@ class ProjectCard extends StatefulWidget {
     this.statusMaxLines,
     this.expansion,
     this.onToggleTodo,
+    this.onTriggerProactive,
+    this.proactiveGenerating = false,
+    this.proactiveBusy = false,
   });
 
   /// Widget keys for the compact stats, full status and to-dos blocks inside an expanded card.
@@ -511,6 +552,14 @@ class ProjectCard extends StatefulWidget {
 
   /// Key for the numeric to-do badge pill on a project card's header.
   static ValueKey<String> todoBadgeKey(String projectName) => ValueKey('project-todo-badge-$projectName');
+
+  /// Key for the discrete per-project proactive lightbulb button on a project card's header.
+  static ValueKey<String> proactiveButtonKey(String projectName) =>
+      ValueKey('project-proactive-button-$projectName');
+
+  /// Key for the spinner inside this project card's lightbulb button while generating suggestions.
+  static ValueKey<String> proactiveSpinnerKey(String projectName) =>
+      ValueKey('project-proactive-spinner-$projectName');
 
   final ProjectInfo project;
   final ProjectDensity density;
@@ -524,6 +573,16 @@ class ProjectCard extends StatefulWidget {
 
   /// Called when the user toggles a to-do checkbox inside this expanded card.
   final ValueChanged<TodoItem>? onToggleTodo;
+
+  /// Optional callback to generate proactive task suggestions exclusively for this project.
+  /// When non-null, a discrete lightbulb button is shown at the top-right of the header.
+  final VoidCallback? onTriggerProactive;
+
+  /// Whether proactive task suggestions are currently being generated specifically for this project.
+  final bool proactiveGenerating;
+
+  /// Whether any proactive task suggestion generation is currently in flight (disables clicks).
+  final bool proactiveBusy;
 
   // The text sizes and line heights, fixed so a card's height can be told before it is laid out.
   static const _nameSize = 14.0, _nameHeight = 1.25;
@@ -716,9 +775,15 @@ class _ProjectCardState extends State<ProjectCard> {
     final openTodos = [for (final t in p.todos) if (!t.done) t];
     final todoTextStyle = small?.copyWith(color: Colors.white.withValues(alpha: 0.9));
 
+    final hasProactiveButton = widget.onTriggerProactive != null;
+
     Widget buildHeader(Widget titleWidget) => LayoutBuilder(
           builder: (context, hc) {
-            final maxWhen = hc.maxWidth.isFinite ? math.max(56.0, hc.maxWidth * 0.45) : double.infinity;
+            final maxWhen = hc.maxWidth.isFinite
+                ? (hasProactiveButton
+                    ? math.max(36.0, (hc.maxWidth - 24.0) * 0.38)
+                    : math.max(56.0, hc.maxWidth * 0.45))
+                : double.infinity;
             return Row(
               children: [
                 projectIcon,
@@ -737,7 +802,7 @@ class _ProjectCardState extends State<ProjectCard> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 if (statusWidget != null) ...[statusWidget, const SizedBox(width: 5)],
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxWhen),
@@ -748,6 +813,16 @@ class _ProjectCardState extends State<ProjectCard> {
                     style: small?.copyWith(color: statusColor),
                   ),
                 ),
+                if (hasProactiveButton) ...[
+                  const SizedBox(width: 4),
+                  _ProjectProactiveButton(
+                    key: ProjectCard.proactiveButtonKey(p.name),
+                    projectName: p.name,
+                    generating: widget.proactiveGenerating,
+                    busy: widget.proactiveBusy,
+                    onTap: widget.onTriggerProactive!,
+                  ),
+                ],
               ],
             );
           },
@@ -1095,6 +1170,94 @@ class _ProjectCardState extends State<ProjectCard> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Discrete header lightbulb button on a [ProjectCard] to trigger proactive suggestions
+/// exclusively for that project. Excluded from keyboard focus (never interferes with Space) and
+/// absorbs taps so clicking it never expands or collapses the enclosing card.
+class _ProjectProactiveButton extends StatefulWidget {
+  const _ProjectProactiveButton({
+    super.key,
+    required this.projectName,
+    required this.generating,
+    required this.busy,
+    required this.onTap,
+  });
+
+  final String projectName;
+  final bool generating;
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  State<_ProjectProactiveButton> createState() => _ProjectProactiveButtonState();
+}
+
+class _ProjectProactiveButtonState extends State<_ProjectProactiveButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final enabled = !widget.generating && !widget.busy;
+    final tooltip = widget.generating
+        ? l.proactiveProjectTriggerGenerating(widget.projectName)
+        : (widget.busy ? l.proactiveTriggerGenerating : l.proactiveProjectTriggerTooltip(widget.projectName));
+
+    return ExcludeFocus(
+      child: Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 500),
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // Absorb taps even while busy so clicks never toggle card expand/collapse.
+            onTap: enabled ? widget.onTap : () {},
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: 20,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: enabled && _hovered ? kAccent.withValues(alpha: 0.16) : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: widget.generating
+                  ? SizedBox.square(
+                      dimension: 16,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox.square(
+                            dimension: 15,
+                            child: CircularProgressIndicator(
+                              key: ProjectCard.proactiveSpinnerKey(widget.projectName),
+                              strokeWidth: 1.5,
+                              color: kAccent,
+                            ),
+                          ),
+                          const Icon(
+                            Icons.tips_and_updates_outlined,
+                            size: 9,
+                            color: kAccent,
+                          ),
+                        ],
+                      ),
+                    )
+                  : Icon(
+                      Icons.tips_and_updates_outlined,
+                      size: 13,
+                      color: enabled ? (_hovered ? kAccent : Colors.white38) : Colors.white24,
+                    ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

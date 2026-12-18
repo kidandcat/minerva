@@ -271,6 +271,8 @@
   "proactiveTelegramHelp": "Sugerir hasta 4 tareas por Telegram tras 1 h sin actividad si los límites semanales están en verde",
   "proactiveTriggerTooltip": "Sugerir tareas ahora",
   "proactiveTriggerGenerating": "Generando sugerencias de tareas…",
+  "proactiveProjectTriggerTooltip": "Sugerir tareas para {project}",
+  "proactiveProjectTriggerGenerating": "Generando sugerencias para {project}…",
   "proactiveButtonLaunch": "🚀 Lanzar",
   "proactiveButtonLaunched": "✅ Lanzada",
   "proactiveLaunchedToast": "Worker #{id} lanzado",
