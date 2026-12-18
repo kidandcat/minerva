@@ -1239,5 +1239,21 @@
   "proactiveLaunchFailed": "Could not launch the worker",
   "@proactiveLaunchFailed": {
     "description": "Telegram callback query alert when starting the worker for a proactive proposal fails."
+  },
+  "proactiveCardLaunch": "Launch",
+  "@proactiveCardLaunch": {
+    "description": "Action button label on a proactive suggestion card in Minerva's main screen."
+  },
+  "proactiveCardLaunchTooltip": "Launch background worker",
+  "@proactiveCardLaunchTooltip": {
+    "description": "Tooltip for the launch button on a proactive suggestion card."
+  },
+  "proactiveCardDismissTooltip": "Dismiss suggestion",
+  "@proactiveCardDismissTooltip": {
+    "description": "Tooltip for the dismiss (×) button on a proactive suggestion card."
+  },
+  "proactiveCardGenericProject": "General",
+  "@proactiveCardGenericProject": {
+    "description": "Header label on a proactive suggestion card that does not belong to a specific project."
   }
 }

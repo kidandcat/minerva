@@ -1765,6 +1765,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not launch the worker'**
   String get proactiveLaunchFailed;
+
+  /// Action button label on a proactive suggestion card in Minerva's main screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch'**
+  String get proactiveCardLaunch;
+
+  /// Tooltip for the launch button on a proactive suggestion card.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch background worker'**
+  String get proactiveCardLaunchTooltip;
+
+  /// Tooltip for the dismiss (×) button on a proactive suggestion card.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss suggestion'**
+  String get proactiveCardDismissTooltip;
+
+  /// Header label on a proactive suggestion card that does not belong to a specific project.
+  ///
+  /// In en, this message translates to:
+  /// **'General'**
+  String get proactiveCardGenericProject;
 }
 
 class _AppLocalizationsDelegate

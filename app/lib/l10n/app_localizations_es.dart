@@ -1004,4 +1004,16 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get proactiveLaunchFailed => 'No se pudo lanzar el worker';
+
+  @override
+  String get proactiveCardLaunch => 'Lanzar';
+
+  @override
+  String get proactiveCardLaunchTooltip => 'Lanzar worker en segundo plano';
+
+  @override
+  String get proactiveCardDismissTooltip => 'Descartar sugerencia';
+
+  @override
+  String get proactiveCardGenericProject => 'General';
 }

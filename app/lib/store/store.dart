@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:sqlite3/sqlite3.dart';
@@ -29,7 +30,21 @@ class Store {
     return s;
   }
 
-  void close() => db.close();
+  final _proactiveChanges = StreamController<List<ProactiveProposal>>.broadcast();
+
+  /// Emits the latest pending proactive proposals whenever the table changes.
+  Stream<List<ProactiveProposal>> get proactiveProposalsChanges => _proactiveChanges.stream;
+
+  void _notifyProactiveProposals() {
+    if (!_proactiveChanges.isClosed && _proactiveChanges.hasListener) {
+      _proactiveChanges.add(listPendingProactiveProposals());
+    }
+  }
+
+  void close() {
+    if (!_proactiveChanges.isClosed) unawaited(_proactiveChanges.close());
+    db.close();
+  }
 
   void _migrate() {
     db.execute('PRAGMA journal_mode = WAL');
@@ -575,7 +590,7 @@ class Store {
         launchedAt: r['launched_at'] is int ? DateTime.fromMillisecondsSinceEpoch(r['launched_at'] as int) : null,
       );
 
-  /// Inserts a pending proactive Telegram proposal and returns its row id.
+  /// Inserts a pending proactive proposal and returns its row id.
   int addProactiveProposal({
     required String title,
     String project = '',
@@ -587,12 +602,15 @@ class Store {
       "INSERT INTO proactive_proposals(title, project, why, prompt, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
       [title.trim(), project.trim(), why.trim(), prompt.trim(), createdAt ?? now()],
     );
-    return db.lastInsertRowId;
+    final id = db.lastInsertRowId;
+    _notifyProactiveProposals();
+    return id;
   }
 
   /// Links [telegramMessageId] to proactive proposal [id] after sending it to Telegram.
   void setProactiveProposalMessageId(int id, int telegramMessageId) {
     db.execute('UPDATE proactive_proposals SET telegram_message_id = ? WHERE id = ?', [telegramMessageId, id]);
+    if (db.updatedRows > 0) _notifyProactiveProposals();
   }
 
   /// Returns proactive proposal [id], or null if missing.
@@ -603,6 +621,16 @@ class Store {
       [id],
     );
     return rows.isEmpty ? null : _proposalFromRow(rows.first);
+  }
+
+  /// Pending proactive proposals ready for display, newest batch first (at most [limit]).
+  List<ProactiveProposal> listPendingProactiveProposals({int limit = 4}) {
+    final rows = db.select(
+      'SELECT id, title, project, why, prompt, status, telegram_message_id, worker_id, created_at, launched_at '
+      "FROM proactive_proposals WHERE status = 'pending' ORDER BY created_at DESC, id ASC LIMIT ?",
+      [limit],
+    );
+    return [for (final r in rows) _proposalFromRow(r)];
   }
 
   /// Latest proactive proposals, newest first.
@@ -618,7 +646,9 @@ class Store {
   /// Atomically transitions proposal [id] from `'pending'` to `'launching'` to prevent double launches.
   bool claimProactiveProposal(int id) {
     db.execute("UPDATE proactive_proposals SET status = 'launching' WHERE id = ? AND status = 'pending'", [id]);
-    return db.updatedRows > 0;
+    final changed = db.updatedRows > 0;
+    if (changed) _notifyProactiveProposals();
+    return changed;
   }
 
   /// Marks proposal [id] as `'launched'` with its spawned [workerId].
@@ -627,11 +657,21 @@ class Store {
       "UPDATE proactive_proposals SET status = 'launched', worker_id = ?, launched_at = ? WHERE id = ?",
       [workerId, launchedAt ?? now(), id],
     );
+    if (db.updatedRows > 0) _notifyProactiveProposals();
   }
 
   /// Reverts proposal [id] from `'launching'` back to `'pending'` if worker start failed.
   void revertProactiveProposalPending(int id) {
     db.execute("UPDATE proactive_proposals SET status = 'pending' WHERE id = ? AND status = 'launching'", [id]);
+    if (db.updatedRows > 0) _notifyProactiveProposals();
+  }
+
+  /// Marks pending proposal [id] as `'dismissed'` so it disappears from Minerva's UI without launching.
+  bool dismissProactiveProposal(int id) {
+    db.execute("UPDATE proactive_proposals SET status = 'dismissed' WHERE id = ? AND status = 'pending'", [id]);
+    final changed = db.updatedRows > 0;
+    if (changed) _notifyProactiveProposals();
+    return changed;
   }
 
   /// Turns free text into an FTS5 query: every word as a prefix term, joined with OR, so a
@@ -691,7 +731,7 @@ class ProactiveProposal {
   final String why;
   final String prompt;
 
-  /// `'pending'`, `'launching'`, or `'launched'`.
+  /// `'pending'`, `'launching'`, `'launched'`, or `'dismissed'`.
   final String status;
   final int? telegramMessageId;
   final int? workerId;
@@ -700,4 +740,5 @@ class ProactiveProposal {
 
   bool get isLaunched => status == 'launched';
   bool get isPending => status == 'pending';
+  bool get isDismissed => status == 'dismissed';
 }

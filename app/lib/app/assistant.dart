@@ -401,6 +401,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Proactive Telegram suggestions with one-tap worker launch buttons.
   TelegramProactive? proactive;
 
+  final _pendingProposals = ValueNotifier<List<ProactiveProposal>>(const []);
+
+  @override
+  ValueListenable<List<ProactiveProposal>> get pendingProposals => _pendingProposals;
+
   /// What built the display, so it can move to the phone and back.
   final _displayLog = DisplayLog();
 
@@ -704,6 +709,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final dataDir = DevEnv.get('MINERVA_DATA_DIR') ??
           (await getApplicationSupportDirectory()).path;
       store = await Store.open(dataDir);
+      _pendingProposals.value = List<ProactiveProposal>.unmodifiable(store.listPendingProactiveProposals());
+      _subs.add(store.proactiveProposalsChanges.listen((items) {
+        if (_disposed) return;
+        _pendingProposals.value = List<ProactiveProposal>.unmodifiable(items);
+        _pushProjectsSoon();
+      }));
       // Minerva's data and log are the user's alone, whatever a backup or a copy does to ~/Library.
       unawaited(FileModes.tighten(dataDir));
       _logRotation ??= FileModes.keepLogSmall();
@@ -1634,6 +1645,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onCancelListening = cancelListening
       ..onMicMute = setMicMuted
       ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
+      ..onProactiveLaunch = ((id) => unawaited(launchProactiveProposal(id)))
+      ..onProactiveDismiss = dismissProactiveProposal
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1800,6 +1813,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         workers.projectsBoard(limit: 60),
         workers.adHocBoard(recent: const Duration(minutes: 30), limit: 12),
         todos: todos.openGeneric(),
+        proposals: _pendingProposals.value,
       ));
     } catch (e) {
       debugPrint('could not send the projects to the phone: $e');
@@ -2601,6 +2615,49 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     await proactive?.handleCallbackQuery(query);
   }
 
+  @override
+  Future<void> launchProactiveProposal(int id) async {
+    if (!ready || _disposed) return;
+    final p = proactive;
+    if (p != null) {
+      await p.launchProposal(id, origin: 'Minerva UI proactive proposal #$id');
+      return;
+    }
+    final proposal = store.proactiveProposalById(id);
+    if (proposal == null || !store.claimProactiveProposal(id)) return;
+    String? cwd;
+    if (proposal.project.isNotEmpty) {
+      cwd = projects.resolve(proposal.project);
+      if (cwd == null) {
+        store.revertProactiveProposalPending(id);
+        return;
+      }
+    }
+    try {
+      final wid = await workers.start(
+        proposal.title,
+        proposal.prompt,
+        cwd: cwd,
+        origin: 'Minerva UI proactive proposal #$id',
+      );
+      store.markProactiveProposalLaunched(id, workerId: wid, launchedAt: _clock().millisecondsSinceEpoch);
+    } catch (e) {
+      debugPrint('proactive: failed to launch worker for proposal $id: $e');
+      store.revertProactiveProposalPending(id);
+    }
+  }
+
+  @override
+  void dismissProactiveProposal(int id) {
+    if (!ready || _disposed) return;
+    final p = proactive;
+    if (p != null) {
+      p.dismissProposal(id);
+    } else {
+      store.dismissProactiveProposal(id);
+    }
+  }
+
   /// Runs an isolated, toolless one-shot brain turn to generate up to 4 proactive task proposals
   /// without polluting the user's main conversation history.
   Future<String?> _generateProactiveSuggestions(String systemPrompt, String userPrompt) async {
@@ -3166,6 +3223,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _endPinEntry(null);
     _typingTimer?.cancel();
     proactive?.dispose();
+    _pendingProposals.dispose();
     telegram?.dispose();
     window.removeListener(_syncAudio);
     window.removeListener(_syncAway);

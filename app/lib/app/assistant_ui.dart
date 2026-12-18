@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart' show GlobalKey;
 
 import '../display/display.dart';
 import '../presence/presence.dart';
+import '../store/store.dart';
 
 /// What the main screen needs from an assistant: the desktop [Assistant] that does all the
 /// processing, or the phone's [RemoteAssistant] that only shows and plays what it is sent.
@@ -65,6 +66,15 @@ abstract interface class AssistantUi implements Listenable {
   /// The user tapped the home button under a view: the view goes away and the idle screen is
   /// back, as with the clear tool (the brain is not told; get_state shows the display empty).
   void goHome();
+
+  /// Pending proactive task suggestions (up to 4) shown on the idle screen.
+  ValueListenable<List<ProactiveProposal>> get pendingProposals;
+
+  /// Atomically claims and launches the background worker for pending proposal [id].
+  Future<void> launchProactiveProposal(int id);
+
+  /// Marks pending proposal [id] as dismissed and removes it from the UI immediately.
+  void dismissProactiveProposal(int id);
 }
 
 /// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry

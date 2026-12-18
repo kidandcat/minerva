@@ -1,11 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant_ui.dart';
 import 'package:minerva/app/main_view.dart';
 import 'package:minerva/app/model_picker.dart';
+import 'package:minerva/app/proactive_proposals_panel.dart';
 import 'package:minerva/app/projects_panel.dart';
 import 'package:minerva/app/settings.dart';
 import 'package:minerva/app/wake_settings.dart';
@@ -20,6 +25,10 @@ import 'package:minerva/presence/presence.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/store/store.dart';
+import 'package:minerva/telegram/telegram.dart';
+import 'package:minerva/telegram/telegram_proactive.dart';
+import 'package:minerva/todos/todos.dart';
+import 'package:minerva/usage/usage.dart';
 import 'package:minerva/workers/workers.dart';
 
 /// The main screen's needs, with a real display; going home clears it as the desktop does.
@@ -85,6 +94,41 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
 
   int homes = 0;
 
+  final pendingProposalsNotifier = ValueNotifier<List<ProactiveProposal>>(const []);
+  @override
+  ValueListenable<List<ProactiveProposal>> get pendingProposals => pendingProposalsNotifier;
+
+  final launchedProposals = <int>[];
+  final dismissedProposals = <int>[];
+  Future<void> Function(int id)? onLaunchProposal;
+  void Function(int id)? onDismissProposal;
+
+  @override
+  Future<void> launchProactiveProposal(int id) async {
+    launchedProposals.add(id);
+    if (onLaunchProposal != null) {
+      await onLaunchProposal!(id);
+      return;
+    }
+    pendingProposalsNotifier.value = [
+      for (final p in pendingProposalsNotifier.value)
+        if (p.id != id) p,
+    ];
+  }
+
+  @override
+  void dismissProactiveProposal(int id) {
+    dismissedProposals.add(id);
+    if (onDismissProposal != null) {
+      onDismissProposal!(id);
+      return;
+    }
+    pendingProposalsNotifier.value = [
+      for (final p in pendingProposalsNotifier.value)
+        if (p.id != id) p,
+    ];
+  }
+
   @override
   void toggleMicMute() {
     micMuted = !micMuted;
@@ -99,10 +143,16 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
 
   @override
   void dispose() {
+    pendingProposalsNotifier.dispose();
     display.dispose();
     presence.dispose();
     super.dispose();
   }
+}
+
+class _FakeUsageSource extends ChangeNotifier implements UsageSource {
+  @override
+  List<ProviderUsage> shown = const [];
 }
 
 Future<_FakeAssistant> _pump(
@@ -114,6 +164,7 @@ Future<_FakeAssistant> _pump(
   bool orbTap = false,
   Widget? leading = const SizedBox(width: 120, height: 34),
   Widget? board,
+  bool reserveTopForWorkers = false,
   List<Widget>? actions,
 }) async {
   tester.view.physicalSize = size;
@@ -136,6 +187,7 @@ Future<_FakeAssistant> _pump(
             orbTap: orbTap,
             leading: leading,
             board: board,
+            reserveTopForWorkers: reserveTopForWorkers,
             actions: actions ?? [IconButton(onPressed: () {}, icon: const Icon(Icons.tune))],
           ),
         ),
@@ -914,5 +966,323 @@ void main() {
     await tester.tap(find.byKey(MainView.cancelListeningKey));
     await tester.pump();
     expect(a.cancelListeningCalls, 2);
+  });
+
+  group('centered proactive proposal cards in MainView', () {
+    ProactiveProposal makeProposal(int id, {String project = 'alpha', String? title, String? why}) =>
+        ProactiveProposal(
+          id: id,
+          title: title ?? 'Sugerencia $id',
+          project: project,
+          why: why ?? 'Motivo breve de la tarea $id para avanzar el proyecto.',
+          prompt: 'Ejecuta la tarea $id.',
+          status: 'pending',
+          createdAt: DateTime(2026, 12, 18, 9, id),
+        );
+
+    testWidgets('shows up to 4 centered cards without overlapping project columns or center orb; hides under show',
+        (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('minerva-proactive-ui-board');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final workers = Workers(store: store, hostTools: const [], projects: projects, notify: (_) {});
+      addTearDown(() {
+        workers.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+      for (var i = 0; i < 10; i++) {
+        File('${tmp.path}/projects/proj-${i.toString().padLeft(2, '0')}/README.md')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('Estado $i.\n');
+      }
+
+      final a = await _pump(
+        tester,
+        size: const Size(1512, 850),
+        micKeys: true,
+        board: ProjectsPanel(workers: workers),
+      );
+      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsNothing);
+
+      // Push 5 pending proposals: UI caps cleanly at 4.
+      a.pendingProposalsNotifier.value = [
+        for (var i = 1; i <= 5; i++) makeProposal(i, project: i == 3 ? '' : 'proj-0$i'),
+      ];
+      await tester.pump();
+
+      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsOneWidget);
+      expect(find.byType(ProactiveProposalCard), findsNWidgets(4));
+      expect(find.text('Sugerencia 1'), findsOneWidget);
+      expect(find.text('Sugerencia 4'), findsOneWidget);
+      expect(find.text('Sugerencia 5'), findsNothing);
+      expect(find.text('General'), findsOneWidget);
+
+      // Verify zero overlap with the center orb circle and with the left/right project columns.
+      final screen = const Size(1512, 850 - StatusBar.height);
+      final layout = OrbLayout.of(screen);
+      final orbTop = layout.topRoom;
+      final orbBottom = screen.height - layout.topRoom;
+      for (var i = 1; i <= 4; i++) {
+        final rect = tester.getRect(find.byKey(ProactiveProposalCard.cardKey(i)));
+        expect(rect.left, greaterThanOrEqualTo(layout.columnWidth), reason: 'card $i clears left column');
+        expect(rect.right, lessThanOrEqualTo(screen.width - layout.columnWidth), reason: 'card $i clears right column');
+        final completelyAbove = rect.bottom <= orbTop + 0.5;
+        final completelyBelow = rect.top >= orbBottom - 0.5;
+        expect(completelyAbove || completelyBelow, isTrue, reason: 'card $i ($rect) must not cover the orb [$orbTop, $orbBottom]');
+      }
+
+      // Clicking the center orb still toggles micMuted.
+      await tester.tapAt(Offset(screen.width / 2, screen.height / 2));
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+
+      // Showing a display view hides the proactive tray; tapping Home brings it back.
+      expect(a.display.callTool('show', views['show']!), startsWith('ok'));
+      await _settle(tester);
+      expect(find.byType(ProactiveProposalCard), findsNothing);
+
+      await tester.tap(_home);
+      await _settle(tester);
+      expect(find.byType(ProactiveProposalCard), findsNWidgets(4));
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('Launch button starts worker, updates Telegram button, removes card; Dismiss removes without launching',
+        (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-proactive-ui-actions');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final todos = Todos(store: store, projects: projects);
+      final usage = _FakeUsageSource();
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\n');
+
+      final tgEdits = <Map<String, dynamic>>[];
+      final launched = <({String title, String task, String? cwd, String? origin})>[];
+      final client = MockClient((req) async {
+        final method = req.url.pathSegments.last;
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        if (method == 'editMessageReplyMarkup') tgEdits.add(body);
+        return http.Response(jsonEncode({'ok': true, 'result': true}), 200);
+      });
+      final telegram = Telegram(
+        token: () => 'TEST-TOKEN',
+        chatId: () => 42,
+        dir: '${tmp.path}/telegram',
+        onMessage: (_) {},
+        api: 'https://api.test',
+        client: () => client,
+      );
+      final proactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: telegram,
+        usage: usage,
+        runningWorkersCount: () => 0,
+        isAssistantBusy: () => false,
+        isEnabled: () => true,
+        projectsBoard: ({int limit = 30}) => const [],
+        generate: (_, _) async => null,
+        startWorker: (title, task, {cwd, origin}) async {
+          launched.add((title: title, task: task, cwd: cwd, origin: origin));
+          return launched.length;
+        },
+        clock: () => DateTime(2026, 12, 18, 11, 0),
+      );
+
+      final id1 = store.addProactiveProposal(
+        title: 'Añadir tests unitarios',
+        project: 'alpha',
+        why: 'Cubre el flujo de pagos.',
+        prompt: 'Escribe tests para pagos.',
+        createdAt: 1000,
+      );
+      store.setProactiveProposalMessageId(id1, 501);
+      final id2 = store.addProactiveProposal(
+        title: 'Revisar documentación',
+        project: '',
+        why: 'Falta documentar el nuevo endpoint.',
+        prompt: 'Actualiza docs.',
+        createdAt: 1000,
+      );
+      store.setProactiveProposalMessageId(id2, 502);
+
+      final a = await _pump(tester, size: const Size(1280, 800), micKeys: true);
+      a.pendingProposalsNotifier.value = store.listPendingProactiveProposals();
+      final sub = store.proactiveProposalsChanges.listen((items) {
+        a.pendingProposalsNotifier.value = items;
+      });
+      a.onLaunchProposal = (id) async {
+        await proactive.launchProposal(id);
+      };
+      a.onDismissProposal = (id) {
+        proactive.dismissProposal(id);
+      };
+      addTearDown(() async {
+        await sub.cancel();
+        proactive.dispose();
+        await telegram.close();
+        usage.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+      await tester.pump();
+
+      expect(find.byType(ProactiveProposalCard), findsNWidgets(2));
+      expect(find.text('Añadir tests unitarios'), findsOneWidget);
+      expect(find.text('Revisar documentación'), findsOneWidget);
+
+      // Tap Launch on proposal #1 -> starts worker, updates Telegram button, removes card #1.
+      await tester.tap(find.byKey(ProactiveProposalCard.launchKey(id1)));
+      await tester.pumpAndSettle();
+
+      expect(launched, hasLength(1));
+      expect(launched.single.title, 'Añadir tests unitarios');
+      expect(launched.single.cwd, '${projects.dir}/alpha');
+      expect(store.proactiveProposalById(id1)!.isLaunched, isTrue);
+      expect(tgEdits, hasLength(1));
+      expect(tgEdits.single['message_id'], 501);
+      expect(find.byKey(ProactiveProposalCard.cardKey(id1)), findsNothing);
+      expect(find.byKey(ProactiveProposalCard.cardKey(id2)), findsOneWidget);
+
+      // Tap Dismiss (×) on proposal #2 -> marks dismissed, removes card #2, does NOT launch a worker.
+      await tester.tap(find.byKey(ProactiveProposalCard.dismissKey(id2)));
+      await tester.pumpAndSettle();
+
+      expect(launched, hasLength(1), reason: 'dismissing must never launch a worker');
+      expect(store.proactiveProposalById(id2)!.isDismissed, isTrue);
+      expect(find.byType(ProactiveProposalCard), findsNothing);
+      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsNothing, reason: 'idle center restored cleanly');
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('launching a proposal from Telegram removes its card automatically in MainView', (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-proactive-tg-sync');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final todos = Todos(store: store, projects: projects);
+      final usage = _FakeUsageSource();
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\n');
+
+      final client = MockClient((_) async => http.Response(jsonEncode({'ok': true, 'result': true}), 200));
+      final telegram = Telegram(
+        token: () => 'TEST-TOKEN',
+        chatId: () => 42,
+        dir: '${tmp.path}/telegram',
+        onMessage: (_) {},
+        api: 'https://api.test',
+        client: () => client,
+      );
+      final proactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: telegram,
+        usage: usage,
+        runningWorkersCount: () => 0,
+        isAssistantBusy: () => false,
+        isEnabled: () => true,
+        projectsBoard: ({int limit = 30}) => const [],
+        generate: (_, _) async => null,
+        startWorker: (_, _, {cwd, origin}) async => 99,
+        clock: () => DateTime(2026, 12, 18, 12, 0),
+      );
+
+      final id = store.addProactiveProposal(
+        title: 'Corregir warning de build',
+        project: 'alpha',
+        why: 'Elimina ruido en CI.',
+        prompt: 'Arregla el warning.',
+        createdAt: 1000,
+      );
+      store.setProactiveProposalMessageId(id, 601);
+
+      final a = await _pump(tester, size: const Size(1280, 800));
+      a.pendingProposalsNotifier.value = store.listPendingProactiveProposals();
+      final sub = store.proactiveProposalsChanges.listen((items) {
+        a.pendingProposalsNotifier.value = items;
+      });
+      addTearDown(() async {
+        await sub.cancel();
+        proactive.dispose();
+        await telegram.close();
+        usage.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+      await tester.pump();
+      expect(find.byKey(ProactiveProposalCard.cardKey(id)), findsOneWidget);
+
+      // User taps Launch inside Telegram -> card disappears automatically in Minerva UI.
+      await proactive.handleCallbackQuery(
+        TelegramCallbackQuery(id: 'cb-tg', data: 'proactive:launch:$id', messageId: 601),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(ProactiveProposalCard.cardKey(id)), findsNothing);
+      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('narrow phone viewport renders cards cleanly below the orb with no overflow', (tester) async {
+      final a = await _pump(tester, size: const Size(360, 740), orbTap: true, leading: null);
+      a.pendingProposalsNotifier.value = [
+        for (var i = 1; i <= 4; i++) makeProposal(i, project: 'app'),
+      ];
+      await tester.pump();
+
+      expect(find.byKey(ProactiveProposalsOverlay.trayKey), findsOneWidget);
+      expect(find.byType(ProactiveProposalCard), findsNWidgets(4));
+
+      // Orb remains clickable and above the cards.
+      final orbRect = tester.getRect(_orbTap);
+      final firstCardRect = tester.getRect(find.byKey(ProactiveProposalCard.cardKey(1)));
+      expect(firstCardRect.top, greaterThanOrEqualTo(orbRect.bottom - 0.5));
+      await tester.tap(_orbTap);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+
+      // Tapping Dismiss on card #1 works smoothly on narrow screen too.
+      await tester.tap(find.byKey(ProactiveProposalCard.dismissKey(1)));
+      await tester.pump();
+      expect(a.dismissedProposals, [1]);
+      expect(find.byKey(ProactiveProposalCard.cardKey(1)), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('when reserveTopForWorkers is true, all 4 cards stay below the orb without touching top strip',
+        (tester) async {
+      final a = await _pump(
+        tester,
+        size: const Size(1280, 800),
+        board: const SizedBox.expand(),
+        reserveTopForWorkers: true,
+      );
+      a.pendingProposalsNotifier.value = [
+        for (var i = 1; i <= 4; i++) makeProposal(i, project: 'alpha'),
+      ];
+      await tester.pump();
+
+      final screen = const Size(1280, 800 - StatusBar.height);
+      final layout = OrbLayout.of(screen);
+      final orbBottom = screen.height - layout.topRoom;
+      for (var i = 1; i <= 4; i++) {
+        final rect = tester.getRect(find.byKey(ProactiveProposalCard.cardKey(i)));
+        expect(rect.top, greaterThanOrEqualTo(orbBottom - 0.5), reason: 'card $i stays below orb when top is reserved');
+      }
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
   });
 }

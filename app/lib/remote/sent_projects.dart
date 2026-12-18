@@ -22,15 +22,21 @@ class SentProjects extends ChangeNotifier {
   /// Open generic to-dos (`project == ''`), in insertion order.
   List<TodoItem> genericTodos = const [];
 
-  /// The `projects` message for [projects], [adHoc], and generic [todos], from the desktop.
+  /// Pending proactive task suggestions (up to 4) synced from the desktop.
+  List<ProactiveProposal> proposals = const [];
+
+  /// The `projects` message for [projects], [adHoc], generic [todos], and pending [proposals],
+  /// from the desktop.
   static Map<String, Object?> message(
     List<ProjectInfo> projects,
     List<WorkerInfo> adHoc, {
     List<TodoItem> todos = const [],
+    List<ProactiveProposal> proposals = const [],
   }) => {
         'projects': [for (final p in projects) projectToJson(p)],
         'workers': [for (final w in adHoc) workerToJson(w)],
         if (todos.isNotEmpty) 'todos': [for (final t in todos) todoToJson(t)],
+        if (proposals.isNotEmpty) 'proposals': [for (final p in proposals) proposalToJson(p)],
       };
 
   /// The board in a `projects` message.
@@ -48,6 +54,22 @@ class SentProjects extends ChangeNotifier {
       for (final t in m['todos'] is List ? m['todos'] as List : const [])
         ?todoFromJson(t, project: ''),
     ];
+    proposals = [
+      for (final p in m['proposals'] is List ? m['proposals'] as List : const [])
+        ?proposalFromJson(p),
+    ];
+    notifyListeners();
+  }
+
+  /// Optimistically removes proactive proposal [id] when the user launches or dismisses it on
+  /// the phone, before the desktop pushes back the authoritative board.
+  void removeProposalLocal(int id) {
+    final next = [
+      for (final p in proposals)
+        if (p.id != id) p,
+    ];
+    if (next.length == proposals.length) return;
+    proposals = next;
     notifyListeners();
   }
 
@@ -92,11 +114,12 @@ class SentProjects extends ChangeNotifier {
 
   /// Forgets the board (the desktop left).
   void clear() {
-    if (!known && projects.isEmpty && adHoc.isEmpty && genericTodos.isEmpty) return;
+    if (!known && projects.isEmpty && adHoc.isEmpty && genericTodos.isEmpty && proposals.isEmpty) return;
     known = false;
     projects = const [];
     adHoc = const [];
     genericTodos = const [];
+    proposals = const [];
     notifyListeners();
   }
 
@@ -123,6 +146,7 @@ class SentProjects extends ChangeNotifier {
   static const maxStatsChars = 1000;
   static const maxSummaryChars = 1000;
   static const maxTodoChars = 1000;
+  static const maxProposalWhyChars = 600;
 
   static String? _cut(String? s, int most) {
     if (s == null) return null;
@@ -223,6 +247,30 @@ class SentProjects extends ChangeNotifier {
         project: project,
         text: text,
         done: false,
+        createdAt: created is num ? DateTime.fromMillisecondsSinceEpoch(created.toInt()) : DateTime.fromMillisecondsSinceEpoch(0),
+      );
+    }
+    return null;
+  }
+
+  static Map<String, Object?> proposalToJson(ProactiveProposal p) => {
+        'id': p.id,
+        'title': _cut(p.title, maxTitleChars),
+        'project': p.project,
+        'why': _cut(p.why, maxProposalWhyChars),
+        'created_at': p.createdAt.millisecondsSinceEpoch,
+      };
+
+  static ProactiveProposal? proposalFromJson(Object? j) {
+    if (j case {'id': final num id, 'title': final String title, 'why': final String why}) {
+      final created = j['created_at'];
+      return ProactiveProposal(
+        id: id.toInt(),
+        title: title,
+        project: j['project'] is String ? j['project'] as String : '',
+        why: why,
+        prompt: '',
+        status: 'pending',
         createdAt: created is num ? DateTime.fromMillisecondsSinceEpoch(created.toInt()) : DateTime.fromMillisecondsSinceEpoch(0),
       );
     }

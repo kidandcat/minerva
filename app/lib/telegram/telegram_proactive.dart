@@ -277,6 +277,56 @@ class TelegramProactive {
     }
   }
 
+  /// Atomically claims and launches proposal [id] from Minerva's UI (macOS or phone), updating
+  /// its Telegram inline button to `✅ Lanzada` if the proposal was also sent to Telegram.
+  /// Returns the launched worker id, or null if the proposal was unavailable or failed to start.
+  Future<int?> launchProposal(int id, {String? origin}) async {
+    recordUserActivity();
+    final proposal = store.proactiveProposalById(id);
+    if (proposal == null) return null;
+    if (!store.claimProactiveProposal(proposal.id)) return null;
+
+    String? cwd;
+    if (proposal.project.isNotEmpty) {
+      cwd = projects.resolve(proposal.project);
+      if (cwd == null) {
+        store.revertProactiveProposalPending(proposal.id);
+        return null;
+      }
+    }
+
+    try {
+      final wid = await startWorker(
+        proposal.title,
+        proposal.prompt,
+        cwd: cwd,
+        origin: origin ?? 'Minerva proactive proposal #${proposal.id}',
+      );
+      store.markProactiveProposalLaunched(
+        proposal.id,
+        workerId: wid,
+        launchedAt: _clock().millisecondsSinceEpoch,
+      );
+      if (proposal.telegramMessageId != null) {
+        await telegram.editMessageReplyMarkup(
+          proposal.telegramMessageId!,
+          replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
+        );
+      }
+      return wid;
+    } catch (e) {
+      debugPrint('telegram proactive: failed to launch worker for proposal ${proposal.id}: $e');
+      store.revertProactiveProposalPending(proposal.id);
+      return null;
+    }
+  }
+
+  /// Marks pending proposal [id] as dismissed so it disappears from Minerva's UI without launching.
+  bool dismissProposal(int id) {
+    recordUserActivity();
+    return store.dismissProactiveProposal(id);
+  }
+
   /// Handles Telegram inline keyboard clicks for proactive launch buttons. Returns true if the
   /// callback query belonged to this feature.
   Future<bool> handleCallbackQuery(TelegramCallbackQuery query) async {
@@ -297,6 +347,14 @@ class TelegramProactive {
 
     final messageId = query.messageId ?? proposal.telegramMessageId;
     if (!store.claimProactiveProposal(proposal.id)) {
+      final current = store.proactiveProposalById(proposal.id);
+      if (current != null && current.isDismissed) {
+        await telegram.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
+        if (messageId != null) {
+          await telegram.editMessageReplyMarkup(messageId);
+        }
+        return true;
+      }
       await telegram.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
       if (messageId != null) {
         await telegram.editMessageReplyMarkup(

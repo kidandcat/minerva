@@ -277,5 +277,9 @@
   "proactiveAlreadyLaunched": "Ya lanzada",
   "proactiveNotFound": "Esta propuesta ya no está disponible",
   "proactiveProjectMissing": "La carpeta del proyecto ya no existe",
-  "proactiveLaunchFailed": "No se pudo lanzar el worker"
+  "proactiveLaunchFailed": "No se pudo lanzar el worker",
+  "proactiveCardLaunch": "Lanzar",
+  "proactiveCardLaunchTooltip": "Lanzar worker en segundo plano",
+  "proactiveCardDismissTooltip": "Descartar sugerencia",
+  "proactiveCardGenericProject": "General"
 }

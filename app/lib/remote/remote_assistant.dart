@@ -15,6 +15,7 @@ import '../display/display.dart';
 import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
 import '../presence/presence.dart';
+import '../store/store.dart';
 import '../usage/usage.dart';
 import '../voice/biometrics.dart';
 import '../voice/wake_word.dart';
@@ -53,6 +54,7 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
       onMuteMic: _onForceMicMute,
     );
     _floor.addListener(_onFloorChange);
+    projects.addListener(_syncProposals);
   }
 
   final String relay;
@@ -571,10 +573,31 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
   }
 
+  final _pendingProposals = ValueNotifier<List<ProactiveProposal>>(const []);
+
+  @override
+  ValueListenable<List<ProactiveProposal>> get pendingProposals => _pendingProposals;
+
+  void _syncProposals() {
+    _pendingProposals.value = List<ProactiveProposal>.unmodifiable(projects.proposals);
+  }
+
   /// Marks to-do [id] done (or reopens it) on the desktop and updates the local board immediately.
   void setTodoDone(int id, {bool done = true}) {
     projects.setTodoDoneLocal(id, done: done);
     _send({'t': 'todo_done', 'id': id, 'done': done});
+  }
+
+  @override
+  Future<void> launchProactiveProposal(int id) async {
+    projects.removeProposalLocal(id);
+    _send({'t': 'proactive_launch', 'id': id});
+  }
+
+  @override
+  void dismissProactiveProposal(int id) {
+    projects.removeProposalLocal(id);
+    _send({'t': 'proactive_dismiss', 'id': id});
   }
 
 
@@ -817,7 +840,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     presence.dispose();
     display.dispose();
     usage.dispose();
+    projects.removeListener(_syncProposals);
     projects.dispose();
+    _pendingProposals.dispose();
     super.dispose();
   }
 }

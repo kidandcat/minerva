@@ -8,7 +8,10 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minerva/brain/models.dart';
 import 'package:minerva/l10n/l10n.dart';
+import 'package:minerva/display/display_runner.dart';
 import 'package:minerva/projects/projects.dart';
+import 'package:minerva/remote/phone_host.dart';
+import 'package:minerva/remote/sent_projects.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/telegram/telegram.dart';
 import 'package:minerva/telegram/telegram_proactive.dart';
@@ -666,6 +669,200 @@ Aquí tienes las recomendaciones:
     test('returns empty list on malformed output', () {
       expect(TelegramProactive.parseSuggestions('not json at all', knownProjects: const []), isEmpty);
       expect(TelegramProactive.parseSuggestions('[]', knownProjects: const []), isEmpty);
+    });
+  });
+
+  group('Store pending/dismiss & reactive stream', () {
+    test('listPendingProactiveProposals caps at 4, excludes launched/dismissed, and emits changes', () async {
+      final emitted = <List<int>>[];
+      final sub = store.proactiveProposalsChanges.listen((items) {
+        emitted.add([for (final p in items) p.id]);
+      });
+      addTearDown(sub.cancel);
+
+      final ids = <int>[];
+      for (var i = 1; i <= 5; i++) {
+        ids.add(store.addProactiveProposal(
+          title: 'Task $i',
+          project: i.isEven ? 'alpha' : '',
+          why: 'Reason $i',
+          prompt: 'Prompt $i',
+          createdAt: 1000,
+        ));
+      }
+
+      // Limit 4 preserves batch order.
+      final pending = store.listPendingProactiveProposals();
+      expect(pending.map((p) => p.id).toList(), ids.take(4).toList());
+
+      // Dismiss #2 -> immediately excluded and replaced by #5 in the top-4 window.
+      expect(store.dismissProactiveProposal(ids[1]), isTrue);
+      expect(store.dismissProactiveProposal(ids[1]), isFalse, reason: 'already dismissed');
+      expect(store.proactiveProposalById(ids[1])!.isDismissed, isTrue);
+      expect(store.listPendingProactiveProposals().map((p) => p.id).toList(), [ids[0], ids[2], ids[3], ids[4]]);
+
+      // Claim & launch #1 -> excluded from pending.
+      expect(store.claimProactiveProposal(ids[0]), isTrue);
+      expect(store.listPendingProactiveProposals().map((p) => p.id).toList(), [ids[2], ids[3], ids[4]]);
+      store.markProactiveProposalLaunched(ids[0], workerId: 55, launchedAt: 2000);
+      expect(store.dismissProactiveProposal(ids[0]), isFalse, reason: 'launched cannot be dismissed');
+
+      // Claim & revert #3 -> disappears during launching and reappears on revert.
+      expect(store.claimProactiveProposal(ids[2]), isTrue);
+      expect(store.listPendingProactiveProposals().map((p) => p.id).toList(), [ids[3], ids[4]]);
+      store.revertProactiveProposalPending(ids[2]);
+      expect(store.listPendingProactiveProposals().map((p) => p.id).toList(), [ids[2], ids[3], ids[4]]);
+
+      await Future<void>.delayed(Duration.zero);
+      expect(emitted.length, greaterThanOrEqualTo(9));
+      expect(emitted.last, [ids[2], ids[3], ids[4]]);
+    });
+  });
+
+  group('UI launchProposal and dismissProposal sync with Telegram', () {
+    test('launchProposal launches worker, marks launched, edits Telegram button, and prevents double launch', () async {
+      addProject('alpha');
+      final id = store.addProactiveProposal(
+        title: 'Auditar caché',
+        project: 'alpha',
+        why: 'Evita fugas en sesiones largas.',
+        prompt: 'Revisa el ciclo de vida de la caché en alpha.',
+        createdAt: now.millisecondsSinceEpoch,
+      );
+      store.setProactiveProposalMessageId(id, 777);
+
+      final wid = await proactive.launchProposal(id);
+      expect(wid, 701);
+      expect(launchedWorkers, hasLength(1));
+      expect(launchedWorkers.single.title, 'Auditar caché');
+      expect(launchedWorkers.single.cwd, '${projects.dir}/alpha');
+      expect(store.proactiveProposalById(id)!.isLaunched, isTrue);
+      expect(store.listPendingProactiveProposals(), isEmpty);
+
+      final edits = [for (final (m, b) in tgCalls) if (m == 'editMessageReplyMarkup') b];
+      expect(edits, hasLength(1));
+      expect(edits.single['message_id'], 777);
+      final btn = (((edits.single['reply_markup'] as Map)['inline_keyboard'] as List).first as List).first as Map;
+      expect(btn['text'], '✅ Lanzada');
+
+      // Second launch attempt is a no-op.
+      expect(await proactive.launchProposal(id), isNull);
+      expect(launchedWorkers, hasLength(1));
+    });
+
+    test('launchProposal reverts to pending when project folder is missing or worker throws', () async {
+      final missingId = store.addProactiveProposal(
+        title: 'Proyecto borrado',
+        project: 'gone',
+        why: 'No existe.',
+        prompt: 'Haz algo.',
+        createdAt: now.millisecondsSinceEpoch,
+      );
+      expect(await proactive.launchProposal(missingId), isNull);
+      expect(store.proactiveProposalById(missingId)!.isPending, isTrue);
+
+      addProject('alpha');
+      final errId = store.addProactiveProposal(
+        title: 'Falla al arrancar',
+        project: 'alpha',
+        why: 'Error simulado.',
+        prompt: 'Ejecuta.',
+        createdAt: now.millisecondsSinceEpoch,
+      );
+      startWorkerImpl = (_, _, {cwd, origin}) async => throw StateError('boom');
+      expect(await proactive.launchProposal(errId), isNull);
+      expect(store.proactiveProposalById(errId)!.isPending, isTrue);
+    });
+
+    test('dismissProposal marks dismissed without launching; stale Telegram click clears keyboard instead of launching', () async {
+      addProject('alpha');
+      final id = store.addProactiveProposal(
+        title: 'Tarea descartada',
+        project: 'alpha',
+        why: 'Ya no hace falta.',
+        prompt: 'No debería ejecutarse.',
+        createdAt: now.millisecondsSinceEpoch,
+      );
+      store.setProactiveProposalMessageId(id, 888);
+
+      expect(proactive.dismissProposal(id), isTrue);
+      expect(store.proactiveProposalById(id)!.isDismissed, isTrue);
+      expect(store.listPendingProactiveProposals(), isEmpty);
+      expect(launchedWorkers, isEmpty);
+
+      // If user later taps the stale Telegram inline button, it must NOT launch or claim "✅ Lanzada".
+      final handled = await proactive.handleCallbackQuery(
+        TelegramCallbackQuery(id: 'cb-stale', data: 'proactive:launch:$id', messageId: 888),
+      );
+      expect(handled, isTrue);
+      expect(launchedWorkers, isEmpty);
+      final answer = tgCalls.firstWhere((c) => c.$1 == 'answerCallbackQuery').$2;
+      expect(answer['text'], strings.proactiveNotFound);
+      final edit = tgCalls.firstWhere((c) => c.$1 == 'editMessageReplyMarkup').$2;
+      expect((edit['reply_markup'] as Map)['inline_keyboard'], isEmpty);
+    });
+  });
+
+  group('Remote sync (SentProjects & PhoneHost)', () {
+    test('SentProjects round-trips proposals and supports optimistic local removal', () {
+      final p1 = ProactiveProposal(
+        id: 10,
+        title: 'Añadir cobertura',
+        project: 'alpha',
+        why: 'Faltan tests en módulo de red.',
+        prompt: 'Prompt completo que no hace falta enviar al móvil.',
+        status: 'pending',
+        createdAt: DateTime(2026, 12, 18, 9, 0),
+      );
+      final p2 = ProactiveProposal(
+        id: 11,
+        title: 'Limpiar docs',
+        project: '',
+        why: 'Hay secciones obsoletas.',
+        prompt: 'Revisa README.',
+        status: 'pending',
+        createdAt: DateTime(2026, 12, 18, 9, 1),
+      );
+
+      final wire = jsonDecode(jsonEncode(
+        SentProjects.message(const [], const [], proposals: [p1, p2]),
+      )) as Map<String, dynamic>;
+      expect((wire['proposals'] as List), hasLength(2));
+
+      final sent = SentProjects()..apply(wire);
+      expect(sent.proposals, hasLength(2));
+      expect(sent.proposals.first.id, 10);
+      expect(sent.proposals.first.project, 'alpha');
+      expect(sent.proposals.first.why, 'Faltan tests en módulo de red.');
+      expect(sent.proposals.last.project, '');
+
+      sent.removeProposalLocal(10);
+      expect(sent.proposals.map((p) => p.id).toList(), [11]);
+
+      sent.clear();
+      expect(sent.proposals, isEmpty);
+    });
+
+    test('PhoneHost dispatches proactive_launch and proactive_dismiss messages', () async {
+      final host = PhoneHost(
+        relay: 'wss://example.invalid',
+        key: 'k' * 43,
+        playRate: 24000,
+        log: DisplayLog(),
+      );
+      addTearDown(host.close);
+      final launched = <int>[];
+      final dismissed = <int>[];
+      host
+        ..onProactiveLaunch = launched.add
+        ..onProactiveDismiss = dismissed.add;
+
+      host.handleMessage({'t': 'hello', 'w': 390, 'h': 844, 'platform': 'android'});
+      host.handleMessage({'t': 'proactive_launch', 'id': 42});
+      host.handleMessage({'t': 'proactive_dismiss', 'id': 43});
+
+      expect(launched, [42]);
+      expect(dismissed, [43]);
     });
   });
 }

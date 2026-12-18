@@ -124,6 +124,7 @@ class HomePage extends StatelessWidget {
                 // Not in a narrow window, where the bar is full of buttons.
                 leading: a.ready && MediaQuery.sizeOf(context).width >= 600 ? UsageRings(monitor: a.usage) : null,
                 board: a.ready ? ProjectsPanel(workers: a.workers, todos: a.todos) : null,
+                reserveTopForWorkers: a.ready && a.workers.adHocBoard(limit: 1).isNotEmpty,
                 actions: [
                   if (a.ready && a.phoneCallAvailable) _IncomingCallsButton(assistant: a),
                   if (a.ready && (a.telegram?.configured ?? false)) _TelegramProactiveButton(assistant: a),

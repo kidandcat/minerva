@@ -54,7 +54,8 @@ import 'dart:typed_data';
 ///                                           todos?: [{id, text, created_at}], modified, worker?,
 ///                                           running?: [worker]}],
 ///                               workers: [worker],
-///                               todos?: [{id, text, created_at}]}
+///                               todos?: [{id, text, created_at}],
+///                               proposals?: [{id, title, project, why, created_at}]}
 ///                                                     the desktop's projects board, when it
 ///                                                     changes: its projects with their one-line
 ///                                                     status, latest worker and running ones, and
@@ -93,6 +94,8 @@ import 'dart:typed_data';
 ///                                                     unmutes the microphone (the desktop's space-bar
 ///                                                     mute; it also gates the phone's mic)
 ///                     todo_done {id, done?}           the user toggled a to-do checkbox on the phone
+///                     proactive_launch {id}           the user tapped Launch on a proactive card on the phone
+///                     proactive_dismiss {id}          the user dismissed a proactive card on the phone
 ///                     set {brain?, workers?, computer?, brain_fallbacks?, worker_fallbacks?,
 ///                          computer_fallbacks?, language?, voice?, assistant_name?, wake_aliases?,
 ///                          wake_mode?, telegram_proactive?}

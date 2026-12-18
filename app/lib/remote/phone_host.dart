@@ -72,6 +72,12 @@ class PhoneHost extends ChangeNotifier {
   /// The user toggled a to-do checkbox on the phone.
   void Function(int id, bool done)? onTodoDone;
 
+  /// The user tapped Launch on a proactive proposal card on the phone.
+  void Function(int id)? onProactiveLaunch;
+
+  /// The user dismissed a proactive proposal card on the phone.
+  void Function(int id)? onProactiveDismiss;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -163,6 +169,12 @@ class PhoneHost extends ChangeNotifier {
       case 'todo_done':
         final id = (m['id'] as num?)?.toInt();
         if (active && id != null) onTodoDone?.call(id, m['done'] != false);
+      case 'proactive_launch':
+        final id = (m['id'] as num?)?.toInt();
+        if (active && id != null) onProactiveLaunch?.call(id);
+      case 'proactive_dismiss':
+        final id = (m['id'] as num?)?.toInt();
+        if (active && id != null) onProactiveDismiss?.call(id);
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }

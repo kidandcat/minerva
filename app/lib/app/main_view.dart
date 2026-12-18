@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../presence/presence.dart';
 import 'assistant_ui.dart';
 import 'pin_pad.dart';
+import 'proactive_proposals_panel.dart';
 
 const kBackground = Color(0xFF07050A);
 const kAccent = Color(0xFFA87CFF);
@@ -79,6 +80,7 @@ class MainView extends StatelessWidget {
     this.actions = const [],
     this.leading,
     this.board,
+    this.reserveTopForWorkers = false,
     this.compactOrb = 180,
     this.showDisplay = true,
     this.micKeys = false,
@@ -97,6 +99,10 @@ class MainView extends StatelessWidget {
   /// What floats around the orb while nothing is shown on the display (projects in up to two
   /// side columns, plus temporary ad-hoc workers at the top).
   final Widget? board;
+
+  /// True while [board] occupies the top band above the orb (temporary ad-hoc workers strip),
+  /// so proactive proposal cards stay below the orb without overlapping it.
+  final bool reserveTopForWorkers;
 
   /// Size of the corner orb while something is on screen.
   final double compactOrb;
@@ -203,6 +209,19 @@ class MainView extends StatelessWidget {
                   ),
                 // Floating around the orb, over the presence, which stays in the middle.
                 if (showBoard) Positioned.fill(child: board!),
+                // Pending proactive suggestion cards centered around/below the idle orb.
+                if (!showing && a.ready)
+                  Positioned.fill(
+                    child: ProactiveProposalsOverlay(
+                      proposals: a.pendingProposals,
+                      screen: screen,
+                      orbLayout: layout,
+                      sideInset: showBoard && layout.showSides ? layout.columnWidth : 0,
+                      topOccupied: showBoard && reserveTopForWorkers,
+                      onLaunch: a.launchProactiveProposal,
+                      onDismiss: a.dismissProactiveProposal,
+                    ),
+                  ),
                 // Blue-mode fingerprint & red cancel buttons under the orb.
                 if ((showConfirmOwner || showCancelListening) && !showing)
                   Positioned(
