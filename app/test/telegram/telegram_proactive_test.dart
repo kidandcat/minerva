@@ -11,6 +11,7 @@ import 'package:minerva/l10n/l10n.dart';
 import 'package:minerva/display/display_runner.dart';
 import 'package:minerva/projects/projects.dart';
 import 'package:minerva/remote/phone_host.dart';
+import 'package:minerva/remote/remote_assistant.dart';
 import 'package:minerva/remote/sent_projects.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/telegram/telegram.dart';
@@ -412,6 +413,131 @@ void main() {
       expect(res.sent, isEmpty);
       expect(tgCalls, isEmpty);
       expect(telegram.lastSentProactive, isFalse);
+    });
+  });
+
+  group('manual triggerNow()', () {
+    test('fires immediately ignoring toggle, quiet hours, idle wait, lastSentProactive, busy/workers, limits and cooldown',
+        () async {
+      addProject('alpha', status: 'Next: ship feature.');
+      addProject('beta', readme: '# Beta\nSecond project.');
+
+      // Activate EVERY automatic block simultaneously.
+      enabled = false;
+      now = DateTime(2026, 12, 18, 3, 30); // Quiet hours (00:00-08:00).
+      await telegram.sendInteractive('💡 **Previous proactive**', proactive: true);
+      expect(telegram.lastSentProactive, isTrue);
+      tgCalls.clear();
+      runningWorkers = 2;
+      assistantBusy = true;
+      insertFinishedWorker(now.subtract(const Duration(minutes: 5)));
+      store.addMessage('user', 'just talked', ts: now.subtract(const Duration(minutes: 2)).millisecondsSinceEpoch);
+      usage.shown = const []; // Weekly limits not green.
+
+      // Automatic check must stay blocked at 0 tokens.
+      expect((await proactive.checkAndSuggest()).blockedBy, ProactiveBlockReason.disabled);
+      expect(generateCalls, isEmpty);
+
+      // Manual triggerNow() bypasses all automatic gates, persists proposals, and sends to Telegram.
+      final emitted = <List<ProactiveProposal>>[];
+      final sub = store.proactiveProposalsChanges.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      final res = await proactive.triggerNow();
+      expect(res.blockedBy, isNull);
+      expect(res.didSend, isTrue);
+      expect(res.sent, hasLength(2));
+      expect(generateCalls, hasLength(1));
+      expect(store.listPendingProactiveProposals(), hasLength(2));
+
+      final sentMsgs = [for (final (m, b) in tgCalls) if (m == 'sendMessage') b];
+      expect(sentMsgs, hasLength(2));
+      expect(res.sent[0].telegramMessageId, isNotNull);
+      expect(res.sent[1].telegramMessageId, isNotNull);
+      await Future<void>.delayed(Duration.zero);
+      expect(emitted.last, hasLength(2));
+    });
+
+    test('persists proposals for Minerva UI even when Telegram is unconfigured or null', () async {
+      addProject('alpha', status: 'Pending task.');
+      final offlineTg = Telegram(
+        token: () => null,
+        chatId: () => null,
+        dir: '${tmp.path}/telegram-off',
+        onMessage: (_) {},
+      );
+      addTearDown(offlineTg.close);
+
+      for (final tg in [offlineTg, null]) {
+        var calls = 0;
+        final p = TelegramProactive(
+          store: store,
+          projects: projects,
+          todos: todos,
+          telegram: tg,
+          usage: usage,
+          runningWorkersCount: () => 0,
+          isAssistantBusy: () => false,
+          isEnabled: () => false,
+          projectsBoard: fakeBoard,
+          generate: (_, _) async {
+            calls++;
+            return jsonEncode([
+              {
+                'title': tg == null ? 'Sin Telegram' : 'Telegram sin token',
+                'project': 'alpha',
+                'why': 'Sigue funcionando en la UI.',
+                'prompt': 'Haz la tarea.',
+              },
+            ]);
+          },
+          startWorker: (_, _, {cwd, origin}) async => 1,
+          clock: () => now,
+        );
+        addTearDown(p.dispose);
+
+        final res = await p.triggerNow();
+        expect(calls, 1);
+        expect(res.didSend, isTrue);
+        expect(res.sent, hasLength(1));
+        expect(res.sent.single.telegramMessageId, isNull);
+      }
+      expect(store.listPendingProactiveProposals(), hasLength(2));
+    });
+
+    test('updates generating notifier and prevents concurrent double-trigger', () async {
+      addProject('alpha', status: 'Work to do.');
+      final gate = Completer<String?>();
+      generateImpl = (_, _) => gate.future;
+
+      final states = <bool>[];
+      proactive.generating.addListener(() => states.add(proactive.isGenerating));
+
+      final first = proactive.triggerNow();
+      expect(proactive.isGenerating, isTrue);
+      expect(states, [true]);
+
+      // Second concurrent trigger is ignored while generating.
+      final second = await proactive.triggerNow();
+      expect(second.blockedBy, ProactiveBlockReason.assistantBusy);
+      expect(generateCalls, hasLength(1));
+
+      gate.complete(jsonEncode([
+        {'title': 'Una sola vez', 'project': 'alpha', 'why': 'Evita duplicados.', 'prompt': 'Hazlo.'},
+      ]));
+      final res = await first;
+      expect(res.didSend, isTrue);
+      expect(proactive.isGenerating, isFalse);
+      expect(states, [true, false]);
+      expect(generateCalls, hasLength(1));
+    });
+
+    test('skips at 0 tokens when there are no projects and no open to-dos', () async {
+      final res = await proactive.triggerNow();
+      expect(res.skippedNoContext, isTrue);
+      expect(res.sent, isEmpty);
+      expect(generateCalls, isEmpty);
+      expect(proactive.isGenerating, isFalse);
     });
   });
 
@@ -843,7 +969,7 @@ Aquí tienes las recomendaciones:
       expect(sent.proposals, isEmpty);
     });
 
-    test('PhoneHost dispatches proactive_launch and proactive_dismiss messages', () async {
+    test('PhoneHost dispatches proactive_launch, proactive_dismiss, and proactive_trigger messages', () async {
       final host = PhoneHost(
         relay: 'wss://example.invalid',
         key: 'k' * 43,
@@ -853,16 +979,47 @@ Aquí tienes las recomendaciones:
       addTearDown(host.close);
       final launched = <int>[];
       final dismissed = <int>[];
+      var triggered = 0;
       host
         ..onProactiveLaunch = launched.add
-        ..onProactiveDismiss = dismissed.add;
+        ..onProactiveDismiss = dismissed.add
+        ..onProactiveTrigger = (() => triggered++);
 
       host.handleMessage({'t': 'hello', 'w': 390, 'h': 844, 'platform': 'android'});
       host.handleMessage({'t': 'proactive_launch', 'id': 42});
       host.handleMessage({'t': 'proactive_dismiss', 'id': 43});
+      host.handleMessage({'t': 'proactive_trigger'});
 
       expect(launched, [42]);
       expect(dismissed, [43]);
+      expect(triggered, 1);
+    });
+
+    test('RemoteAssistant sends proactive_trigger, prevents double triggers, and syncs proactive_generating', () async {
+      final remote = RemoteAssistant(relay: 'wss://example.invalid', key: 'r' * 43);
+      addTearDown(remote.dispose);
+      final sent = <Map<String, Object?>>[];
+      remote.onSendForTest = sent.add;
+
+      // Before host ready: ignored.
+      await remote.triggerProactiveNow();
+      expect(sent, isEmpty);
+      expect(remote.generatingProactive.value, isFalse);
+
+      remote.handleMessage({'t': 'hello'});
+      await remote.triggerProactiveNow();
+      expect(remote.generatingProactive.value, isTrue);
+      expect(sent, [{'t': 'proactive_trigger'}]);
+
+      // Duplicate tap while generating is ignored.
+      await remote.triggerProactiveNow();
+      expect(sent, hasLength(1));
+
+      // Desktop confirms generating -> false when finished.
+      remote.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': true});
+      expect(remote.generatingProactive.value, isTrue);
+      remote.handleMessage({'t': 'state', 'mode': 'idle', 'proactive_generating': false});
+      expect(remote.generatingProactive.value, isFalse);
     });
   });
 }

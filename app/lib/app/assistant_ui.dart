@@ -75,6 +75,12 @@ abstract interface class AssistantUi implements Listenable {
 
   /// Marks pending proposal [id] as dismissed and removes it from the UI immediately.
   void dismissProactiveProposal(int id);
+
+  /// Whether proactive task suggestions are currently being generated on demand or automatically.
+  ValueListenable<bool> get generatingProactive;
+
+  /// Manually triggers proactive task suggestion generation immediately on demand.
+  Future<void> triggerProactiveNow();
 }
 
 /// A PIN asked for on screen ([AssistantUi.pinPrompt]); [seq] grows with every new one (a retry

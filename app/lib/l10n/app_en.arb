@@ -1199,13 +1199,13 @@
   "@proactiveTelegramHelp": {
     "description": "Settings switch subtitle explaining when proactive Telegram suggestions are sent."
   },
-  "proactiveTelegramOn": "Telegram proactivity: ON",
-  "@proactiveTelegramOn": {
-    "description": "Desktop status bar tooltip when Telegram proactivity is enabled."
+  "proactiveTriggerTooltip": "Suggest tasks now",
+  "@proactiveTriggerTooltip": {
+    "description": "Status bar lightbulb button tooltip to trigger proactive task suggestions on demand."
   },
-  "proactiveTelegramOff": "Telegram proactivity: OFF",
-  "@proactiveTelegramOff": {
-    "description": "Desktop status bar tooltip when Telegram proactivity is disabled."
+  "proactiveTriggerGenerating": "Generating task suggestions…",
+  "@proactiveTriggerGenerating": {
+    "description": "Status bar lightbulb button tooltip while proactive task suggestions are being generated."
   },
   "proactiveButtonLaunch": "🚀 Launch",
   "@proactiveButtonLaunch": {

@@ -306,6 +306,9 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
           wakeActive = false;
           foreignVoice = false;
           _hostCanCancel = false;
+          _proactiveTriggerAckTimer?.cancel();
+          _proactiveTriggerAckTimer = null;
+          _generatingProactive.value = false;
           presence
             ..mode = PresenceMode.idle
             ..wake = false
@@ -352,6 +355,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
             ? m['foreign'] == true
             : (wakeActive && wakeMode == WakeMode.auto);
         _hostCanCancel = m['can_cancel'] == true;
+        if (m.containsKey('proactive_generating')) {
+          _proactiveTriggerAckTimer?.cancel();
+          _proactiveTriggerAckTimer = null;
+          _generatingProactive.value = m['proactive_generating'] == true;
+        }
         _syncListening(claimExclusive: claimExclusive);
         presence.wake = wakeActive;
         // The orb's voice gauge, for each new utterance the desktop judged (not the one it had
@@ -600,6 +608,24 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     _send({'t': 'proactive_dismiss', 'id': id});
   }
 
+  final _generatingProactive = ValueNotifier<bool>(false);
+  Timer? _proactiveTriggerAckTimer;
+
+  @override
+  ValueListenable<bool> get generatingProactive => _generatingProactive;
+
+  @override
+  Future<void> triggerProactiveNow() async {
+    if (!_hostReady || _generatingProactive.value) return;
+    _generatingProactive.value = true;
+    _proactiveTriggerAckTimer?.cancel();
+    _proactiveTriggerAckTimer = Timer(const Duration(seconds: 5), () {
+      _proactiveTriggerAckTimer = null;
+      _generatingProactive.value = false;
+    });
+    _send({'t': 'proactive_trigger'});
+  }
+
 
   /// Asks for the phone's fingerprint (replaced in tests).
   @visibleForTesting
@@ -843,6 +869,8 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     projects.removeListener(_syncProposals);
     projects.dispose();
     _pendingProposals.dispose();
+    _proactiveTriggerAckTimer?.cancel();
+    _generatingProactive.dispose();
     super.dispose();
   }
 }

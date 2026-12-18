@@ -114,7 +114,7 @@ class TelegramProactive {
   final Store store;
   final Projects projects;
   final Todos todos;
-  final Telegram telegram;
+  final Telegram? telegram;
   final UsageSource usage;
   final int Function() runningWorkersCount;
   final bool Function() isAssistantBusy;
@@ -139,9 +139,15 @@ class TelegramProactive {
 
   Timer? _timer;
   bool _disposed = false;
-  bool _generating = false;
+  final _generating = ValueNotifier<bool>(false);
   DateTime? _cooldownUntil;
   DateTime? _lastUserActivityAt;
+
+  /// Whether proactive suggestions are currently being generated (for UI loading indicators).
+  ValueListenable<bool> get generating => _generating;
+
+  /// Whether a proactive suggestion generation cycle is currently running.
+  bool get isGenerating => _generating.value;
 
   /// Starts periodic cheap 0-token checks.
   void start() {
@@ -180,9 +186,10 @@ class TelegramProactive {
   ProactiveBlockReason? checkEligibility({DateTime? at, bool ignoreCooldown = false}) {
     final now = at ?? _clock();
     if (!isEnabled()) return ProactiveBlockReason.disabled;
-    if (!telegram.reachable) return ProactiveBlockReason.telegramUnreachable;
+    final tg = telegram;
+    if (tg == null || !tg.reachable) return ProactiveBlockReason.telegramUnreachable;
     if (isQuietHours(now)) return ProactiveBlockReason.quietHours;
-    if (telegram.lastSentProactive) return ProactiveBlockReason.lastMessageProactive;
+    if (tg.lastSentProactive) return ProactiveBlockReason.lastMessageProactive;
     if (runningWorkersCount() > 0) return ProactiveBlockReason.workerRunning;
     if (isAssistantBusy()) return ProactiveBlockReason.assistantBusy;
 
@@ -207,46 +214,69 @@ class TelegramProactive {
     return null;
   }
 
-  /// Runs one full check-and-suggest cycle. Spends 0 tokens whenever [checkEligibility] blocks or
-  /// there are no projects / open to-dos to inspect.
-  Future<ProactiveCheckResult> checkAndSuggest() async {
-    if (_disposed || _generating) {
+  /// Runs one full automatic check-and-suggest cycle. Spends 0 tokens whenever [checkEligibility]
+  /// blocks or there are no projects / open to-dos to inspect.
+  Future<ProactiveCheckResult> checkAndSuggest() => _run(manual: false);
+
+  /// Manually triggers proactive task suggestion generation on demand, ignoring automatic
+  /// eligibility gates (idle threshold, quiet hours, `lastSentProactive`, weekly limits, running
+  /// workers, assistant busy, settings toggle, and Telegram reachability).
+  ///
+  /// Persists the new proposals so Minerva displays centered cards immediately, and also sends
+  /// them to Telegram when reachable. Concurrent calls while already generating are ignored.
+  Future<ProactiveCheckResult> triggerNow() {
+    if (_disposed) {
+      return Future.value(const ProactiveCheckResult(blockedBy: ProactiveBlockReason.disabled));
+    }
+    recordUserActivity();
+    return _run(manual: true);
+  }
+
+  Future<ProactiveCheckResult> _run({required bool manual}) async {
+    if (_disposed || _generating.value) {
       return const ProactiveCheckResult(blockedBy: ProactiveBlockReason.assistantBusy);
     }
-    final blocked = checkEligibility();
-    if (blocked != null) return ProactiveCheckResult(blockedBy: blocked);
+    if (!manual) {
+      final blocked = checkEligibility();
+      if (blocked != null) return ProactiveCheckResult(blockedBy: blocked);
+    }
 
     final context = buildContext();
     if (context == null) {
       return const ProactiveCheckResult(skippedNoContext: true);
     }
 
-    _generating = true;
+    _generating.value = true;
     try {
       final langName = speechLanguages[_language()] ?? 'Spanish';
       final raw = await generate(_systemPrompt(langName, maxSuggestions), context);
       if (_disposed) return const ProactiveCheckResult(blockedBy: ProactiveBlockReason.disabled);
       if (raw == null || raw.trim().isEmpty) {
-        _cooldownUntil = _clock().add(emptyCooldown);
+        if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
         return const ProactiveCheckResult();
       }
 
       final knownProjects = [for (final p in projects.list()) p.name];
       final suggestions = parseSuggestions(raw, knownProjects: knownProjects, max: maxSuggestions);
       if (suggestions.isEmpty) {
-        _cooldownUntil = _clock().add(emptyCooldown);
+        if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
         return const ProactiveCheckResult();
       }
 
-      // Re-verify gates after LLM generation in case the user interacted or a worker started meanwhile.
-      final blockedAfter = checkEligibility(at: _clock(), ignoreCooldown: true);
-      if (blockedAfter != null) {
-        return ProactiveCheckResult(blockedBy: blockedAfter);
+      // Automatic runs re-verify gates after LLM generation in case the user interacted or a
+      // worker started meanwhile. Manual triggers always deliver what the user asked for.
+      if (!manual) {
+        final blockedAfter = checkEligibility(at: _clock(), ignoreCooldown: true);
+        if (blockedAfter != null) {
+          return ProactiveCheckResult(blockedBy: blockedAfter);
+        }
       }
 
       final sent = <ProactiveProposal>[];
       final nowMs = _clock().millisecondsSinceEpoch;
       final launchLabel = strings.proactiveButtonLaunch;
+      final tg = telegram;
+      final canSendTelegram = tg != null && tg.reachable;
       for (final s in suggestions) {
         final id = store.addProactiveProposal(
           title: s.title,
@@ -255,13 +285,15 @@ class TelegramProactive {
           prompt: s.prompt,
           createdAt: nowMs,
         );
-        final msgId = await telegram.sendInteractive(
-          formatProposalMessage(s),
-          replyMarkup: launchMarkup(id, label: launchLabel),
-          proactive: true,
-        );
-        if (msgId != null) {
-          store.setProactiveProposalMessageId(id, msgId);
+        if (canSendTelegram) {
+          final msgId = await tg.sendInteractive(
+            formatProposalMessage(s),
+            replyMarkup: launchMarkup(id, label: launchLabel),
+            proactive: true,
+          );
+          if (msgId != null) {
+            store.setProactiveProposalMessageId(id, msgId);
+          }
         }
         final stored = store.proactiveProposalById(id);
         if (stored != null) sent.add(stored);
@@ -270,10 +302,12 @@ class TelegramProactive {
       return ProactiveCheckResult(sent: sent);
     } catch (e) {
       debugPrint('telegram proactive: generation failed: $e');
-      _cooldownUntil = _clock().add(emptyCooldown);
+      if (!manual) _cooldownUntil = _clock().add(emptyCooldown);
       return const ProactiveCheckResult(failed: true);
     } finally {
-      _generating = false;
+      if (!_disposed) {
+        _generating.value = false;
+      }
     }
   }
 
@@ -307,8 +341,8 @@ class TelegramProactive {
         workerId: wid,
         launchedAt: _clock().millisecondsSinceEpoch,
       );
-      if (proposal.telegramMessageId != null) {
-        await telegram.editMessageReplyMarkup(
+      if (proposal.telegramMessageId != null && telegram != null) {
+        await telegram!.editMessageReplyMarkup(
           proposal.telegramMessageId!,
           replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
         );
@@ -330,9 +364,11 @@ class TelegramProactive {
   /// Handles Telegram inline keyboard clicks for proactive launch buttons. Returns true if the
   /// callback query belonged to this feature.
   Future<bool> handleCallbackQuery(TelegramCallbackQuery query) async {
+    final tg = telegram;
+    if (tg == null) return false;
     final data = query.data.trim();
     if (data.startsWith(donePrefix)) {
-      await telegram.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
+      await tg.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
       return true;
     }
     if (!data.startsWith(launchPrefix)) return false;
@@ -341,7 +377,7 @@ class TelegramProactive {
     final id = int.tryParse(data.substring(launchPrefix.length));
     final proposal = id == null ? null : store.proactiveProposalById(id);
     if (proposal == null) {
-      await telegram.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
+      await tg.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
       return true;
     }
 
@@ -349,15 +385,15 @@ class TelegramProactive {
     if (!store.claimProactiveProposal(proposal.id)) {
       final current = store.proactiveProposalById(proposal.id);
       if (current != null && current.isDismissed) {
-        await telegram.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
+        await tg.answerCallbackQuery(query.id, text: strings.proactiveNotFound);
         if (messageId != null) {
-          await telegram.editMessageReplyMarkup(messageId);
+          await tg.editMessageReplyMarkup(messageId);
         }
         return true;
       }
-      await telegram.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
+      await tg.answerCallbackQuery(query.id, text: strings.proactiveAlreadyLaunched);
       if (messageId != null) {
-        await telegram.editMessageReplyMarkup(
+        await tg.editMessageReplyMarkup(
           messageId,
           replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
         );
@@ -370,7 +406,7 @@ class TelegramProactive {
       cwd = projects.resolve(proposal.project);
       if (cwd == null) {
         store.revertProactiveProposalPending(proposal.id);
-        await telegram.answerCallbackQuery(query.id, text: strings.proactiveProjectMissing, showAlert: true);
+        await tg.answerCallbackQuery(query.id, text: strings.proactiveProjectMissing, showAlert: true);
         return true;
       }
     }
@@ -387,9 +423,9 @@ class TelegramProactive {
         workerId: wid,
         launchedAt: _clock().millisecondsSinceEpoch,
       );
-      await telegram.answerCallbackQuery(query.id, text: strings.proactiveLaunchedToast(wid));
+      await tg.answerCallbackQuery(query.id, text: strings.proactiveLaunchedToast(wid));
       if (messageId != null) {
-        await telegram.editMessageReplyMarkup(
+        await tg.editMessageReplyMarkup(
           messageId,
           replyMarkup: launchedMarkup(proposal.id, label: strings.proactiveButtonLaunched),
         );
@@ -397,7 +433,7 @@ class TelegramProactive {
     } catch (e) {
       debugPrint('telegram proactive: failed to launch worker for proposal ${proposal.id}: $e');
       store.revertProactiveProposalPending(proposal.id);
-      await telegram.answerCallbackQuery(query.id, text: strings.proactiveLaunchFailed, showAlert: true);
+      await tg.answerCallbackQuery(query.id, text: strings.proactiveLaunchFailed, showAlert: true);
     }
     return true;
   }
@@ -608,5 +644,6 @@ Rules:
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _generating.dispose();
   }
 }

@@ -1712,17 +1712,17 @@ abstract class AppLocalizations {
   /// **'Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green'**
   String get proactiveTelegramHelp;
 
-  /// Desktop status bar tooltip when Telegram proactivity is enabled.
+  /// Status bar lightbulb button tooltip to trigger proactive task suggestions on demand.
   ///
   /// In en, this message translates to:
-  /// **'Telegram proactivity: ON'**
-  String get proactiveTelegramOn;
+  /// **'Suggest tasks now'**
+  String get proactiveTriggerTooltip;
 
-  /// Desktop status bar tooltip when Telegram proactivity is disabled.
+  /// Status bar lightbulb button tooltip while proactive task suggestions are being generated.
   ///
   /// In en, this message translates to:
-  /// **'Telegram proactivity: OFF'**
-  String get proactiveTelegramOff;
+  /// **'Generating task suggestions…'**
+  String get proactiveTriggerGenerating;
 
   /// Telegram inline keyboard button label to launch a proactively suggested worker.
   ///

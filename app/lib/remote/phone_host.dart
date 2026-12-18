@@ -78,6 +78,9 @@ class PhoneHost extends ChangeNotifier {
   /// The user dismissed a proactive proposal card on the phone.
   void Function(int id)? onProactiveDismiss;
 
+  /// The user tapped the proactive suggestions lightbulb button on the phone.
+  void Function()? onProactiveTrigger;
+
 
   /// The phone's app can take a new device key ([PhoneRekey]), from its hello.
   bool canRekey = false;
@@ -175,6 +178,8 @@ class PhoneHost extends ChangeNotifier {
       case 'proactive_dismiss':
         final id = (m['id'] as num?)?.toInt();
         if (active && id != null) onProactiveDismiss?.call(id);
+      case 'proactive_trigger':
+        if (active) onProactiveTrigger?.call();
       case 'rekey_ok':
         if (active) onRekeyed?.call();
     }

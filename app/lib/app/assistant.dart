@@ -398,13 +398,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// The written channel: the user's chat with a Telegram bot (token in the vault).
   Telegram? telegram;
 
-  /// Proactive Telegram suggestions with one-tap worker launch buttons.
+  /// Proactive task suggestions with centered UI cards and optional Telegram launch buttons.
   TelegramProactive? proactive;
 
   final _pendingProposals = ValueNotifier<List<ProactiveProposal>>(const []);
 
   @override
   ValueListenable<List<ProactiveProposal>> get pendingProposals => _pendingProposals;
+
+  final _generatingProactive = ValueNotifier<bool>(false);
+
+  @override
+  ValueListenable<bool> get generatingProactive => _generatingProactive;
 
   /// What built the display, so it can move to the phone and back.
   final _displayLog = DisplayLog();
@@ -953,22 +958,21 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _updatePresence();
       routines.start();
       telegram?.start();
-      if (telegram case final tg?) {
-        proactive = TelegramProactive(
-          store: store,
-          projects: projects,
-          todos: todos,
-          telegram: tg,
-          usage: usage,
-          runningWorkersCount: () => workers.runningCount,
-          isAssistantBusy: () => busy || _userSpeaking,
-          isEnabled: () => telegramProactive,
-          projectsBoard: ({int limit = 30}) => workers.projectsBoard(limit: limit),
-          generate: _generateProactiveSuggestions,
-          startWorker: (title, task, {cwd, origin}) => workers.start(title, task, cwd: cwd, origin: origin),
-          clock: _clock,
-        )..start();
-      }
+      proactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: telegram,
+        usage: usage,
+        runningWorkersCount: () => workers.runningCount,
+        isAssistantBusy: () => busy || _userSpeaking,
+        isEnabled: () => telegramProactive,
+        projectsBoard: ({int limit = 30}) => workers.projectsBoard(limit: limit),
+        generate: _generateProactiveSuggestions,
+        startWorker: (title, task, {cwd, origin}) => workers.start(title, task, cwd: cwd, origin: origin),
+        clock: _clock,
+      )..start();
+      proactive!.generating.addListener(_syncProactiveGenerating);
       if (_phoneCallAvailable && Platform.environment['MINERVA_NO_INCOMING_CALLS'] == null) {
         vault.addListener(workers.refreshIncomingCallListener);
         if (incomingCallsEnabled) unawaited(workers.setIncomingCallsEnabled(true));
@@ -1647,6 +1651,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       ..onTodoDone = ((id, done) => todos.setDone(id, done: done))
       ..onProactiveLaunch = ((id) => unawaited(launchProactiveProposal(id)))
       ..onProactiveDismiss = dismissProactiveProposal
+      ..onProactiveTrigger = (() => unawaited(triggerProactiveNow()))
 
       ..onIdle = _onAudioIdle
       ..onRekeyed = (() => unawaited(_phoneRekeyed()))
@@ -1759,6 +1764,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'wake': wakeActive,
       'foreign': foreignVoice,
       'can_cancel': canCancelListening,
+      'proactive_generating': _generatingProactive.value,
       // How sure the last judged utterance was the owner's, for the orb's gauge (n: shown again).
       'voice': {'c': presence.voiceConfidence, 'n': presence.voiceSeq},
     });
@@ -2658,6 +2664,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
   }
 
+  void _syncProactiveGenerating() {
+    if (_disposed) return;
+    final next = proactive?.isGenerating ?? false;
+    if (_generatingProactive.value == next) return;
+    _generatingProactive.value = next;
+    _pushState();
+  }
+
+  @override
+  Future<void> triggerProactiveNow() async {
+    if (!ready || _disposed) return;
+    final p = proactive;
+    if (p == null) return;
+    await p.triggerNow();
+  }
+
   /// Runs an isolated, toolless one-shot brain turn to generate up to 4 proactive task proposals
   /// without polluting the user's main conversation history.
   Future<String?> _generateProactiveSuggestions(String systemPrompt, String userPrompt) async {
@@ -3222,8 +3244,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _logRotation?.cancel();
     _endPinEntry(null);
     _typingTimer?.cancel();
+    proactive?.generating.removeListener(_syncProactiveGenerating);
     proactive?.dispose();
     _pendingProposals.dispose();
+    _generatingProactive.dispose();
     telegram?.dispose();
     window.removeListener(_syncAudio);
     window.removeListener(_syncAway);

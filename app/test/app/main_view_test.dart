@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -98,10 +99,24 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   ValueListenable<List<ProactiveProposal>> get pendingProposals => pendingProposalsNotifier;
 
+  final generatingProactiveNotifier = ValueNotifier<bool>(false);
+  @override
+  ValueListenable<bool> get generatingProactive => generatingProactiveNotifier;
+
   final launchedProposals = <int>[];
   final dismissedProposals = <int>[];
+  int triggerProactiveCalls = 0;
   Future<void> Function(int id)? onLaunchProposal;
   void Function(int id)? onDismissProposal;
+  Future<void> Function()? onTriggerProactive;
+
+  @override
+  Future<void> triggerProactiveNow() async {
+    triggerProactiveCalls++;
+    if (onTriggerProactive != null) {
+      await onTriggerProactive!();
+    }
+  }
 
   @override
   Future<void> launchProactiveProposal(int id) async {
@@ -144,6 +159,7 @@ class _FakeAssistant extends ChangeNotifier implements AssistantUi {
   @override
   void dispose() {
     pendingProposalsNotifier.dispose();
+    generatingProactiveNotifier.dispose();
     display.dispose();
     presence.dispose();
     super.dispose();
@@ -157,6 +173,7 @@ class _FakeUsageSource extends ChangeNotifier implements UsageSource {
 
 Future<_FakeAssistant> _pump(
   WidgetTester tester, {
+  _FakeAssistant? assistant,
   Size size = const Size(1280, 800),
   double compactOrb = 180,
   bool showDisplay = true,
@@ -170,7 +187,7 @@ Future<_FakeAssistant> _pump(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final a = _FakeAssistant();
+  final a = assistant ?? _FakeAssistant();
   await tester.pumpWidget(
     MaterialApp(
       locale: const Locale('es'),
@@ -1281,6 +1298,127 @@ void main() {
         final rect = tester.getRect(find.byKey(ProactiveProposalCard.cardKey(i)));
         expect(rect.top, greaterThanOrEqualTo(orbBottom - 0.5), reason: 'card $i stays below orb when top is reserved');
       }
+      expect(tester.takeException(), isNull);
+      await _tearDown(tester, a);
+    });
+
+    testWidgets('ProactiveTriggerButton triggers generation on demand, prevents double clicks with spinner, and shows cards',
+        (tester) async {
+      languageSetting.value = 'es';
+      final tmp = Directory.systemTemp.createTempSync('minerva-proactive-trigger-ui');
+      final store = Store.memory(tmp.path);
+      final projects = Projects('${tmp.path}/projects', home: tmp.path);
+      final todos = Todos(store: store, projects: projects);
+      final usage = _FakeUsageSource();
+      File('${projects.dir}/alpha/README.md')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('# alpha\nDemo app.');
+
+      var generateCount = 0;
+      final gate = Completer<String?>();
+      final proactive = TelegramProactive(
+        store: store,
+        projects: projects,
+        todos: todos,
+        telegram: null,
+        usage: usage,
+        runningWorkersCount: () => 1,
+        isAssistantBusy: () => true,
+        isEnabled: () => false,
+        projectsBoard: ({int limit = 30}) => [
+          ProjectInfo(
+            name: 'alpha',
+            summary: 'Demo app.',
+            status: 'Active',
+            modified: DateTime(2026, 12, 18, 3, 30),
+          ),
+        ],
+        generate: (_, _) {
+          generateCount++;
+          return gate.future;
+        },
+        startWorker: (_, _, {cwd, origin}) async => 1,
+        // Quiet hours (03:30) and recent user message to confirm manual trigger bypasses all gates.
+        clock: () => DateTime(2026, 12, 18, 3, 30),
+      );
+      store.addMessage('user', 'acabo de hablar', ts: DateTime(2026, 12, 18, 3, 29).millisecondsSinceEpoch);
+
+      final a = _FakeAssistant();
+      await _pump(
+        tester,
+        assistant: a,
+        size: const Size(1280, 800),
+        micKeys: true,
+        actions: [
+          ProactiveTriggerButton(assistant: a),
+        ],
+      );
+      final sub = store.proactiveProposalsChanges.listen((items) {
+        a.pendingProposalsNotifier.value = items;
+      });
+      void syncGen() => a.generatingProactiveNotifier.value = proactive.isGenerating;
+      proactive.generating.addListener(syncGen);
+      a.onTriggerProactive = () async {
+        await proactive.triggerNow();
+      };
+      addTearDown(() async {
+        proactive.generating.removeListener(syncGen);
+        await sub.cancel();
+        proactive.dispose();
+        usage.dispose();
+        store.close();
+        tmp.deleteSync(recursive: true);
+      });
+      await tester.pump();
+
+      final button = find.byKey(ProactiveTriggerButton.buttonKey);
+      expect(button, findsOneWidget);
+      expect(find.byKey(ProactiveTriggerButton.spinnerKey), findsNothing);
+      expect(find.byType(ProactiveProposalCard), findsNothing);
+
+      // Tap lightbulb -> starts generation immediately and shows spinner.
+      await tester.tap(button);
+      await tester.pump();
+      expect(generateCount, 1);
+      expect(a.triggerProactiveCalls, 1);
+      expect(find.byKey(ProactiveTriggerButton.spinnerKey), findsOneWidget);
+      expect(tester.widget<IconButton>(button).onPressed, isNull);
+
+      // Rapid second tap while generating is ignored (no duplicate LLM call).
+      await tester.tap(button, warnIfMissed: false);
+      await tester.pump();
+      expect(generateCount, 1);
+      expect(a.triggerProactiveCalls, 1);
+
+      // Finish generation -> spinner disappears and new centered proposal cards appear.
+      gate.complete(jsonEncode([
+        {
+          'title': 'Añadir test de humo',
+          'project': 'alpha',
+          'why': 'Valida el flujo principal.',
+          'prompt': 'Crea un test de humo para alpha.',
+        },
+        {
+          'title': 'Revisar dependencias',
+          'project': '',
+          'why': 'Hay actualizaciones pendientes.',
+          'prompt': 'Revisa dependencias.',
+        },
+      ]));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(ProactiveTriggerButton.spinnerKey), findsNothing);
+      expect(tester.widget<IconButton>(button).onPressed, isNotNull);
+      expect(find.byType(ProactiveProposalCard), findsNWidgets(2));
+      expect(find.text('Añadir test de humo'), findsOneWidget);
+      expect(find.text('Revisar dependencias'), findsOneWidget);
+
+      // Space bar mutes mic and never re-triggers the lightbulb button (ExcludeFocus).
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(a.micMuted, isTrue);
+      expect(generateCount, 1);
       expect(tester.takeException(), isNull);
       await _tearDown(tester, a);
     });

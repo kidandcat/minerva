@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -5,7 +6,61 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../store/store.dart';
+import 'assistant_ui.dart';
 import 'main_view.dart';
+
+/// Status bar lightbulb button that triggers on-demand proactive task suggestion generation,
+/// showing a subtle spinner ring around the icon while generating and ignoring duplicate clicks.
+class ProactiveTriggerButton extends StatelessWidget {
+  const ProactiveTriggerButton({super.key, required this.assistant});
+
+  static const buttonKey = ValueKey('proactive-trigger-button');
+  static const spinnerKey = ValueKey('proactive-trigger-spinner');
+
+  final AssistantUi assistant;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: assistant.generatingProactive,
+        builder: (context, generating, _) {
+          final l = AppLocalizations.of(context);
+          final enabled = assistant.ready && !generating;
+          return ExcludeFocus(
+            child: IconButton(
+              key: buttonKey,
+              tooltip: generating ? l.proactiveTriggerGenerating : l.proactiveTriggerTooltip,
+              onPressed: enabled ? () => unawaited(assistant.triggerProactiveNow()) : null,
+              icon: generating
+                  ? const SizedBox.square(
+                      dimension: 24,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox.square(
+                            dimension: 22,
+                            child: CircularProgressIndicator(
+                              key: spinnerKey,
+                              strokeWidth: 1.8,
+                              color: kAccent,
+                            ),
+                          ),
+                          Icon(
+                            Icons.tips_and_updates_outlined,
+                            size: 13,
+                            color: kAccent,
+                          ),
+                        ],
+                      ),
+                    )
+                  : const Icon(
+                      Icons.tips_and_updates_outlined,
+                      color: kAccent,
+                    ),
+            ),
+          );
+        },
+      );
+}
 
 /// How [ProactiveProposalsOverlay] arranges pending cards around the centered orb.
 enum ProactiveTrayMode {

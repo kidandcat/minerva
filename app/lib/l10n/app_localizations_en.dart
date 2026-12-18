@@ -970,10 +970,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Suggest up to 4 tasks on Telegram after 1 h idle when weekly limits are green';
 
   @override
-  String get proactiveTelegramOn => 'Telegram proactivity: ON';
+  String get proactiveTriggerTooltip => 'Suggest tasks now';
 
   @override
-  String get proactiveTelegramOff => 'Telegram proactivity: OFF';
+  String get proactiveTriggerGenerating => 'Generating task suggestions…';
 
   @override
   String get proactiveButtonLaunch => '🚀 Launch';
