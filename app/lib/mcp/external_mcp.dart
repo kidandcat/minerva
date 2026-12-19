@@ -363,7 +363,7 @@ class ExternalMcp extends ChangeNotifier {
         environment: env,
         includeParentEnvironment: false,
         stderrMode: ProcessStartMode.normal,
-        workingDirectory: s.cwd == null ? Platform.environment['HOME'] : fill(s.cwd!),
+        workingDirectory: s.cwd == null ? HostPlatform.homeDir() : fill(s.cwd!),
         restartOnUnexpectedExit: false,
       ));
     }

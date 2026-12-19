@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/computer/computer.dart';
 import 'package:minerva/computer/computer_tools.dart';
 import 'package:minerva/mcp/display_mcp_server.dart';
@@ -12,9 +13,9 @@ import 'package:minerva/tools/command_tools.dart';
 import 'package:minerva/vault/vault.dart';
 import 'package:minerva/vault/vault_tools.dart';
 
-const _secret = 'S3cr3t-Test-123';
+import '../support/file_mode.dart';
 
-String _mode(String path) => Process.runSync('/usr/bin/stat', ['-f', '%Lp', path]).stdout.toString().trim();
+const _secret = 'S3cr3t-Test-123';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -51,14 +52,14 @@ void main() {
       final key = File('$dir/key');
       final data = File('$dir/vault.bin');
       expect(key.lengthSync(), 32);
-      expect(_mode(dir), '700');
-      expect(_mode(key.path), '600');
-      expect(_mode(data.path), '600');
+      expectPosixMode(dir, '700');
+      expectPosixMode(key.path, '600');
+      expectPosixMode(data.path, '600');
       // No plaintext on disk, and no temp files left over.
       final bytes = data.readAsBytesSync();
       expect(latin1.decode(bytes).contains(_secret), isFalse);
       expect(latin1.decode(bytes).contains('username'), isFalse);
-      expect(Directory(dir).listSync().map((e) => e.path.split('/').last).toSet(), {'key', 'vault.bin'});
+      expect(Directory(dir).listSync().map((e) => HostPlatform.baseName(e.path)).toSet(), {'key', 'vault.bin'});
 
       final again = await Vault.open(dir);
       expect(again.loadError, isNull);
@@ -166,6 +167,24 @@ void main() {
     test('run_command: the value reaches the command, not its text, and is scrubbed', () async {
       final v = await github();
       final tools = CommandTools(home: tmp.path, vault: v);
+      const pw = '{{' 'vault:github.password}}';
+      const pin = '{{' 'vault:github.pin}}';
+      if (Platform.isWindows) {
+        var r = await tools.call('run_command', {'command': 'Write-Output ($pw).Length'});
+        expect(r.isError, isFalse, reason: r.text);
+        expect(r.text.trim().split(RegExp(r'\s+')).last, '${_secret.length}');
+
+        r = await tools.call('run_command', {
+          'command': 'Write-Output $pw; Write-Output "x$pw"; Write-Output (\'$pw\')',
+        });
+        expect(r.text.contains(_secret), isFalse);
+        expect(pw.allMatches(r.text).length, 3, reason: r.text);
+
+        r = await tools.call('run_command', {'command': 'echo $pin'});
+        expect(r.isError, isTrue);
+        expect(r.text, contains(pin));
+        return;
+      }
       var r = await tools.call('run_command', {'command': 'printf %s {{vault:github.password}} | wc -c'});
       expect(r.isError, isFalse, reason: r.text);
       expect(r.text.trim().split(RegExp(r'\s+')).last, '${_secret.length}');

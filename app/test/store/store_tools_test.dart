@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:minerva/projects/projects.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/routines/routines.dart';
 import 'package:minerva/store/store.dart';
 import 'package:minerva/tools/history_tools.dart';
@@ -156,7 +157,7 @@ void main() {
       expect(
         missed,
         startsWith(
-          '[routine missed: Minerva was closed or the Mac was asleep when these were due; '
+          '[routine missed: Minerva was closed or the ${HostPlatform.deviceLabel()} was asleep when these were due; '
           'it is now 2026-11-23 10:00 (Mon)]',
         ),
       );

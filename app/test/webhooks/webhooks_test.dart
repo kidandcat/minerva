@@ -2,11 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/webhooks/signing.dart';
 import 'package:minerva/webhooks/webhook_tools.dart';
 import 'package:minerva/webhooks/webhooks.dart';
 
-String _mode(String path) => Process.runSync('/usr/bin/stat', ['-f', '%Lp', path]).stdout.toString().trim();
+import '../support/file_mode.dart';
 
 void main() {
   test('a webhook becomes a [webhook <name>] message for the brain', () {
@@ -91,7 +92,7 @@ void main() {
       expect((await tools.call('webhook', {'action': 'create', 'name': 'no spaces'})).isError, isTrue);
 
       // Saved for the helper, private, and read back the same.
-      expect(_mode(file.path), '600');
+      expectPosixMode(file.path, '600');
       final saved = (jsonDecode(file.readAsStringSync())['webhooks'] as List).map((j) => j['name']).toList();
       expect(saved, ['default', 'github', 'stripe']);
       final again = Webhooks(relay: 'wss://minerva.example', dir: tmp.path, onWebhook: (_) {})..loadRegistry();
@@ -122,7 +123,7 @@ void main() {
       expect((await tools.call('webhook', {'action': 'delete', 'name': 'stripe'})).isError, isFalse);
       expect((await tools.call('webhook', {'action': 'delete', 'name': 'stripe'})).isError, isTrue);
       expect(file.readAsStringSync(), isNot(contains('stripe')));
-      expect(tmp.listSync().map((e) => e.path.split('/').last), ['hooks.json']);
+      expect(tmp.listSync().map((e) => HostPlatform.baseName(e.path)), ['hooks.json']);
     });
   });
 

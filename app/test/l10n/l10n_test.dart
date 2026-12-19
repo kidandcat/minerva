@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/brain/system_prompt.dart';
 import 'package:minerva/display/theme.dart';
 import 'package:minerva/l10n/l10n.dart';
@@ -43,12 +44,17 @@ void main() {
     );
     expect(customLang, contains("Atenea's language is Spanish"));
 
+    final device = HostPlatform.deviceLabel();
     final defaultBuilt = buildSystemPrompt([en]);
-    expect(defaultBuilt, startsWith("You are Minerva, a voice assistant on the user's Mac."));
+    expect(defaultBuilt, startsWith("You are Minerva, a voice assistant on the user's $device."));
     expect(defaultBuilt, isNot(contains('configured by the user in this Minerva instance')));
 
     final customBuilt = buildSystemPrompt([customLang], assistantName: 'Atenea');
-    expect(customBuilt, startsWith("You are Atenea, a voice assistant on the user's Mac (running in the Minerva app)."));
+    expect(customBuilt, startsWith("You are Atenea, a voice assistant on the user's $device (running in the Minerva app)."));
+
+    expect(buildSystemPrompt([en], os: HostOs.macos), startsWith("You are Minerva, a voice assistant on the user's Mac."));
+    expect(buildSystemPrompt([en], os: HostOs.linux), startsWith("You are Minerva, a voice assistant on the user's Linux PC."));
+    expect(buildSystemPrompt([en], os: HostOs.windows), startsWith("You are Minerva, a voice assistant on the user's Windows PC."));
     expect(customBuilt, contains('Your name and wake word is Atenea'));
     expect(customBuilt, contains('minerva_window'));
   });

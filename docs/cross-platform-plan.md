@@ -83,12 +83,12 @@ Before writing native Windows/Linux runner code, four design calls should be con
 - Generated `app/windows/` and `app/linux/` Flutter CMake runners.
 - Unit & widget tests in `app/test/app/host_platform_test.dart`.
 
-### Phase 1 — Linux & Windows Builds, CI, WebView & Prompts *(~3–5 days)*
-- Update the 5 POSIX-stat test helpers (`file_modes_test`, `vault_test`, `voice_pin_test`, `webhooks_test`, `webhook_filter_test`) to support GNU `stat -c %a` on Linux and skip POSIX mode assertions on Windows; guard `sips` in `command_tools_test`.
-- Add `ubuntu-latest` and `windows-latest` jobs to `.github/workflows/ci.yml` (`flutter analyze`, `flutter test`, `flutter build linux --release`, `flutter build windows --release`) plus cross-compiling `relay/cmd/minerva-webhooks` for `linux/amd64` and `windows/amd64`.
-- Wire `DisplayHtml` / `DisplayGraph` to WebView2 (Windows) and WebKitGTK (Linux), and add Linux video playback (`media_kit` or fallback).
-- Parameterize OS-specific hints in `lib/brain/system_prompt.dart`, `lib/tools/command_tools.dart`, and `lib/workers/workers.dart` (verifying `test/mcp/tool_budget_test.dart`).
-- Add Windows ACL hardening (`icacls`) inside `HostPlatform.restrictFile` / `tightenTree`.
+### Phase 1 — Linux & Windows Builds, CI, WebView & Prompts *(In progress)*
+- [x] Update the POSIX-stat test helpers (`file_modes_test`, `vault_test`, `voice_pin_test`, `webhooks_test`, `webhook_filter_test`, plus `external_mcp_test` and `voice_profile_test`) via shared `test/support/file_mode.dart` to support GNU `stat -c %a` on Linux and skip POSIX mode assertions on Windows; guard `sips` in `command_tools_test` and make `echo_server`, `silent_routines_test`, `workers_test` and `antigravity_session_test` portable on Windows.
+- [x] Add `ubuntu-latest` (`app-linux`) and `windows-latest` (`app-windows`) jobs to `.github/workflows/ci.yml` (`flutter analyze`, `flutter test`, `flutter build linux --release`, `flutter build windows --release`, plus bundled `minerva-webhooks` builds) and cross-compile `relay/cmd/minerva-webhooks` for `linux/amd64` and `windows/amd64` in the `relay` job. Disabled unused `find_package(JNI)` in `linux/CMakeLists.txt` and `windows/CMakeLists.txt` to avoid the transitive `jni` 1.2.1 desktop build issue.
+- [ ] Wire `DisplayHtml` / `DisplayGraph` to WebView2 (Windows) and WebKitGTK (Linux), and add Linux video playback (`media_kit` or fallback).
+- [x] Parameterize OS-specific hints in `lib/brain/system_prompt.dart`, `lib/tools/command_tools.dart`, `lib/workers/workers.dart`, `lib/routines/routines.dart`, and `lib/brain/antigravity_session.dart` via `HostPlatform` descriptors (keeping macOS copy verbatim and verifying `test/mcp/tool_budget_test.dart` for macOS, Linux and Windows).
+- [x] Add Windows ACL hardening (`icacls.exe`, preferring `%SystemRoot%\System32\` and resolving user SID via `whoami.exe`) inside `HostPlatform.restrictFile` / `restrictDirs` / `chmod` / `chmodStrict` / `tightenTree`.
 
 ### Phase 2 — Native Full-Duplex Echo-Cancelled Audio (`minerva/audio`) *(~1–2 weeks)*
 - Implement `minerva/audio` (`start`, `shutdown`, `play`, `pause`, `resume`, `stop`, `setMicMuted`) and `minerva/audio_events` (`mic`, `out`, `idle`, `interrupted`) in C++ for Windows and Linux.

@@ -20,8 +20,9 @@ import 'tool_provider.dart';
 /// can't be read or written with these tools, and a command that names them is refused. A
 /// determined command can still get around that; it stops the one-line cases.
 class CommandTools extends ToolProvider {
-  CommandTools({String? home, this.vault, this.protect = const []})
-      : home = home ?? HostPlatform.homeDir();
+  CommandTools({String? home, this.vault, this.protect = const [], HostOs? os})
+      : home = home ?? HostPlatform.homeDir(),
+        tools = toolsFor(os);
 
   final String home;
   final Vault? vault;
@@ -33,11 +34,16 @@ class CommandTools extends ToolProvider {
   static const _minScrubMargin = 512;
   static const _maxExactLineCountBytes = 2 << 20;
 
-  @override
-  final List<McpTool> tools = const [
+  /// Tool definitions parameterized for [os].
+  static List<McpTool> toolsFor([HostOs? os]) {
+    final target = os ?? HostPlatform.currentOs;
+    final shell = HostPlatform.shellLabel(target);
+    final device = HostPlatform.deviceLabel(target);
+    final shellNote = target == HostOs.windows ? 'cwd home by default' : 'login shell, cwd home by default';
+    return [
     McpTool(
       'run_command',
-      'Run a zsh command on the Mac (login shell, cwd home by default): exit code and output '
+      'Run a $shell command on the $device ($shellNote): exit code and output '
           '(truncated). Not for servers. {{vault:name.field}} placeholders are filled in.',
       {
         'type': 'object',
@@ -87,7 +93,11 @@ class CommandTools extends ToolProvider {
         },
       },
     ),
-  ];
+    ];
+  }
+
+  @override
+  final List<McpTool> tools;
 
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {

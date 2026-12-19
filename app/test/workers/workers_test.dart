@@ -105,6 +105,23 @@ void main() {
 
   /// Sets when [path] last changed (a folder's time can't be set from dart:io).
   void touch(String path, DateTime at) {
+    if (Platform.isWindows) {
+      if (FileSystemEntity.isFileSync(path)) {
+        File(path).setLastModifiedSync(at);
+        return;
+      }
+      final escaped = path.replaceAll("'", "''");
+      Process.runSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "(Get-Item -LiteralPath '$escaped').LastWriteTime = [DateTime]::Parse('${at.toIso8601String()}')",
+        ],
+      );
+      return;
+    }
     final f = at.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
     Process.runSync('touch', ['-t', '${f.year}${two(f.month)}${two(f.day)}${two(f.hour)}${two(f.minute)}', path]);

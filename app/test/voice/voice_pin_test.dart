@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/voice/voice_pin.dart';
 
+import '../support/file_mode.dart';
+
 void main() {
   late Directory tmp;
   setUp(() => tmp = Directory.systemTemp.createTempSync('minerva-pin-test'));
@@ -36,8 +38,7 @@ void main() {
     expect(m['iterations'], 1000);
     expect(base64Decode(m['salt'] as String), hasLength(16));
     expect(base64Decode(m['hash'] as String), hasLength(32));
-    final mode = Process.runSync('/usr/bin/stat', ['-f', '%Lp', path]).stdout.toString().trim();
-    expect(mode, '600');
+    expectPosixMode(path, '600');
     expect(File('$path.tmp').existsSync(), isFalse);
 
     // Read back from disk, as at the next start.

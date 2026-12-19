@@ -18,7 +18,8 @@ void main() {
 
   test('commands that change things run at once', () async {
     File('${tmp.path}/old.txt').writeAsStringSync('x');
-    final r = await tools.call('run_command', {'command': 'rm old.txt && echo gone'});
+    final cmd = Platform.isWindows ? 'Remove-Item old.txt; Write-Output gone' : 'rm old.txt && echo gone';
+    final r = await tools.call('run_command', {'command': cmd});
     expect(r.isError, isFalse);
     expect(r.text, contains('gone'));
     expect(File('${tmp.path}/old.txt').existsSync(), isFalse);
@@ -33,13 +34,31 @@ void main() {
   });
 
   test('read_file shows an image as PNG', () async {
-    // A JPEG, made by sips from a 1x1 PNG.
     final png = File('${tmp.path}/dot.png')
       ..writeAsBytesSync(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='));
-    Process.runSync('/usr/bin/sips', ['-s', 'format', 'jpeg', png.path, '--out', '${tmp.path}/dot.jpg']);
-    final r = await tools.call('read_file', {'path': 'dot.jpg'});
-    expect(r.isError, isFalse, reason: r.text);
-    expect(r.png!.sublist(1, 4), 'PNG'.codeUnits);
+    if (Platform.isMacOS) {
+      // A JPEG, made by sips from a 1x1 PNG.
+      Process.runSync('/usr/bin/sips', ['-s', 'format', 'jpeg', png.path, '--out', '${tmp.path}/dot.jpg']);
+      final r = await tools.call('read_file', {'path': 'dot.jpg'});
+      expect(r.isError, isFalse, reason: r.text);
+      expect(r.png!.sublist(1, 4), 'PNG'.codeUnits);
+      return;
+    }
+    final pngRes = await tools.call('read_file', {'path': 'dot.png'});
+    expect(pngRes.isError, isFalse, reason: pngRes.text);
+    expect(pngRes.png!.sublist(1, 4), 'PNG'.codeUnits);
+
+    // 1x1 JPEG fixture: converted to PNG when ImageMagick/ffmpeg is available, else JPEG fallback.
+    File('${tmp.path}/dot.jpg').writeAsBytesSync(base64Decode(
+      '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+    ));
+    final jpgRes = await tools.call('read_file', {'path': 'dot.jpg'});
+    expect(jpgRes.isError, isFalse, reason: jpgRes.text);
+    if (jpgRes.png != null) {
+      expect(jpgRes.png!.sublist(1, 4), 'PNG'.codeUnits);
+    } else {
+      expect(jpgRes.jpeg!.sublist(0, 2), [0xFF, 0xD8]);
+    }
   });
 
   test('no tool has a risky flag', () {
@@ -53,9 +72,19 @@ void main() {
     Directory('${data.path}/vault').createSync();
     File('${data.path}/vault/key').writeAsStringSync('k');
     File('${data.path}/voice_pin.json').writeAsStringSync('{}');
-    Link('${tmp.path}/sneaky').createSync('${data.path}/vault');
+    var hasSymlink = true;
+    try {
+      Link('${tmp.path}/sneaky').createSync('${data.path}/vault');
+    } on FileSystemException catch (e) {
+      if (Platform.isWindows && e.osError?.errorCode == 1314) {
+        hasSymlink = false;
+      } else {
+        rethrow;
+      }
+    }
     final guarded = CommandTools(home: tmp.path, protect: ['${data.path}/vault', '${data.path}/voice_pin.json']);
-    for (final path in ['${data.path}/vault/key', 'sneaky/key', '${data.path}/voice_pin.json']) {
+    final targets = ['${data.path}/vault/key', if (hasSymlink) 'sneaky/key', '${data.path}/voice_pin.json'];
+    for (final path in targets) {
       final r = await guarded.call('read_file', {'path': path});
       expect(r.isError, isTrue, reason: path);
       expect(r.text, contains("Minerva's own secrets"));
@@ -149,8 +178,11 @@ void main() {
       }
       final guarded = CommandTools(home: tmp.path, vault: v);
       final sw = Stopwatch()..start();
+      final cmd = Platform.isWindows
+          ? 'Write-Output "HEAD-$sec"; \$l = "X" * 4095; 1..600 | ForEach-Object { \$l }; Write-Output "TAIL-$sec"'
+          : "python3 -c 'print(\"HEAD-$sec\"); print((\"X\"*4095+\"\\n\")*600); print(\"TAIL-$sec\")'";
       final r = await guarded.call('run_command', {
-        'command': "python3 -c 'print(\"HEAD-$sec\"); print((\"X\"*4095+\"\\n\")*600); print(\"TAIL-$sec\")'",
+        'command': cmd,
       });
       sw.stop();
 
@@ -171,9 +203,14 @@ void main() {
       final pidFile = '${tmp.path}/child.pid';
 
       final sw = Stopwatch()..start();
+      final escapedPid = pidFile.replaceAll("'", "''");
+      final cmd = Platform.isWindows
+          ? "Set-Content -Path '$escapedPid' -Value \$PID; Write-Output 'start-$sec'; "
+              "while (\$true) { Write-Output 'spam-line-0123456789' }"
+          : "sh -c 'echo \$\$ > $pidFile; echo start-$sec; exec yes spam-line-0123456789'";
       final r = await guarded.call('run_command', {
         'timeout_s': 1,
-        'command': "sh -c 'echo \$\$ > $pidFile; echo start-$sec; exec yes spam-line-0123456789'",
+        'command': cmd,
       });
       sw.stop();
 
@@ -185,8 +222,12 @@ void main() {
 
       final childPid = int.parse(File(pidFile).readAsStringSync().trim());
       var dead = false;
+      final psBin = File('/bin/ps').existsSync() ? '/bin/ps' : 'ps';
       for (var i = 0; i < 10; i++) {
-        if (Process.runSync('/bin/ps', ['-p', '$childPid']).exitCode != 0) {
+        final alive = Platform.isWindows
+            ? Process.runSync('tasklist', ['/FI', 'PID eq $childPid', '/NH']).stdout.toString().contains('$childPid')
+            : Process.runSync(psBin, ['-p', '$childPid']).exitCode == 0;
+        if (!alive) {
           dead = true;
           break;
         }
@@ -196,7 +237,10 @@ void main() {
     });
 
     test('handles non-UTF-8 bytes in command output without throwing', () async {
-      final r = await tools.call('run_command', {'command': r"printf '\xff\xfeok\n'"});
+      final cmd = Platform.isWindows
+          ? '[Console]::OpenStandardOutput().Write([byte[]]@(0xff,0xfe,0x6f,0x6b,0x0a),0,5)'
+          : r"printf '\xff\xfeok\n'";
+      final r = await tools.call('run_command', {'command': cmd});
       expect(r.isError, isFalse, reason: r.text);
       expect(r.text, contains('ok'));
     });

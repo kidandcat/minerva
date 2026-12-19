@@ -55,6 +55,11 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
+# jni is pulled in transitively by path_provider_android; Minerva does not use JNI on desktop.
+# Disabling find_package(JNI) avoids linking an unused host JDK on Linux and avoids an upstream
+# jni 1.2.1 CMake bug on Windows when JAVA_HOME is present on the runner.
+set(CMAKE_DISABLE_FIND_PACKAGE_JNI TRUE)
+
 include(flutter/generated_plugins.cmake)
 
 

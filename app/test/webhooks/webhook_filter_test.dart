@@ -22,7 +22,7 @@ import 'package:minerva/webhooks/webhook_tools.dart';
 import 'package:minerva/webhooks/webhooks.dart';
 import 'package:minerva/workers/workers.dart';
 
-String _mode(String path) => Process.runSync('/usr/bin/stat', ['-f', '%Lp', path]).stdout.toString().trim();
+import '../support/file_mode.dart';
 
 class _FakeSession implements BrainSession {
   _FakeSession(this.systemPrompt, this.mcpUrl);
@@ -363,7 +363,7 @@ void main() {
       expect(hooks.filteredCount('github'), 1);
       final logFile = File(hooks.filteredLogPath);
       expect(logFile.existsSync(), isTrue);
-      expect(_mode(logFile.path), '600');
+      expectPosixMode(logFile.path, '600');
       final entry = jsonDecode(logFile.readAsLinesSync().single) as Map<String, dynamic>;
       expect(entry['webhook'], 'github');
       expect(entry['reason'], contains('/action == "opened"'));

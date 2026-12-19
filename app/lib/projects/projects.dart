@@ -1,11 +1,13 @@
 import 'dart:io';
 
+import '../app/host_platform.dart';
+
 /// Projects: plain folders under `<data>/projects`, each with a README.md that says what it is
 /// (its notes and files sit next to it). The brain reads and writes them with the file tools;
 /// only the index goes in its system prompt, and a worker started on a project runs inside the
 /// folder with its main doc as context.
 class Projects {
-  Projects(this.dir, {String? home}) : home = home ?? Platform.environment['HOME'] ?? '/';
+  Projects(this.dir, {String? home}) : home = home ?? HostPlatform.homeDir();
 
   final String dir;
   final String home;
@@ -15,6 +17,8 @@ class Projects {
 
   /// How much of a main doc a worker gets in its prompt.
   static const docLimit = 20000;
+
+  static String _norm(String p) => p.replaceAll(r'\', '/').replaceFirst(RegExp(r'/+$'), '');
 
   /// Projects with a main doc, sorted by name, each with the first line of its doc.
   List<({String name, String summary})> list() {
@@ -42,8 +46,8 @@ class Projects {
   /// or null when [cwd] is not inside a known project folder.
   String? projectName(String? cwd) {
     if (cwd == null) return null;
-    final cleanDir = dir.replaceFirst(RegExp(r'/+$'), '');
-    final clean = cwd.trim().replaceFirst(RegExp(r'/+$'), '');
+    final cleanDir = _norm(dir);
+    final clean = _norm(cwd.trim());
     if (!clean.startsWith('$cleanDir/')) return null;
     final rest = clean.substring(cleanDir.length + 1);
     if (rest.isEmpty) return null;
@@ -60,9 +64,9 @@ class Projects {
   String? resolve(String project) {
     final p = project.trim();
     if (p.isEmpty) return null;
-    if (p.startsWith('/') || p.startsWith('~')) {
-      final path = p == '~' ? home : (p.startsWith('~/') ? '$home/${p.substring(2)}' : p);
-      return Directory(path).existsSync() ? path.replaceFirst(RegExp(r'/+$'), '') : null;
+    if (p == '~' || p.startsWith('~/') || p.startsWith(r'~\') || HostPlatform.isAbsolutePath(p)) {
+      final path = HostPlatform.resolvePath(p, home: home);
+      return Directory(path).existsSync() ? path.replaceFirst(RegExp(r'[/\\]+$'), '') : null;
     }
     // The folder's own spelling (the Mac's disk ignores case, so an exists check alone would not).
     for (final e in list()) {
@@ -73,9 +77,12 @@ class Projects {
 
   /// How the folder at [path] is named to the user: a project's name, else its path from `~`.
   String label(String path) {
-    if (path.startsWith('$dir/')) return path.substring(dir.length + 1);
-    if (path == home) return '~';
-    return path.startsWith('$home/') ? '~/${path.substring(home.length + 1)}' : path;
+    final normDir = _norm(dir);
+    final normHome = _norm(home);
+    final normPath = _norm(path);
+    if (normPath.startsWith('$normDir/')) return normPath.substring(normDir.length + 1);
+    if (normPath == normHome) return '~';
+    return normPath.startsWith('$normHome/') ? '~/${normPath.substring(normHome.length + 1)}' : path;
   }
 
   /// The main doc of the folder at [path], or null when it has none.
@@ -133,7 +140,7 @@ class Projects {
     return [
       'Project: your working folder is $path.',
       if (doc != null) 'Its ${doc.name}:\n<project_doc>\n$text\n</project_doc>',
-      if (path.startsWith('$dir/'))
+      if (_norm(path).startsWith('${_norm(dir)}/'))
         'Keep the project\'s docs there up to date with what you learn, decide or change. '
         'Use project_view only for genuine open decisions or complex results—always end its body with a `buttons` node offering '
         'concrete actions the user can tap to decide or launch the next step—and check project_view (list) before finishing to dismiss any resolved or obsolete views.',

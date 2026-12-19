@@ -33,6 +33,49 @@ abstract final class HostPlatform {
   /// True on POSIX hosts where `chmod` and `:` PATH separators apply.
   static bool isPosix([HostOs? os]) => (os ?? currentOs) != HostOs.windows;
 
+  /// Human-readable device label used in prompts and tool descriptions.
+  static String deviceLabel([HostOs? os]) => switch (os ?? currentOs) {
+        HostOs.macos => 'Mac',
+        HostOs.linux => 'Linux PC',
+        HostOs.windows => 'Windows PC',
+        _ => 'computer',
+      };
+
+  /// Human-readable shell label used in prompts and tool descriptions.
+  static String shellLabel([HostOs? os]) => switch (os ?? currentOs) {
+        HostOs.macos => 'zsh',
+        HostOs.linux => 'bash',
+        HostOs.windows => 'PowerShell',
+        _ => 'shell',
+      };
+
+  /// Example command hint for opening URLs or apps from `run_command`.
+  static String openCommandHint([HostOs? os]) => switch (os ?? currentOs) {
+        HostOs.macos => 'open URL, open -a App',
+        HostOs.linux => 'xdg-open URL, gtk-launch App',
+        HostOs.windows => 'Start-Process URL, Start-Process App',
+        _ => 'open URL',
+      };
+
+  /// Example command hint for muting desktop audio output from `run_command`.
+  static String muteVolumeHint([HostOs? os]) => switch (os ?? currentOs) {
+        HostOs.macos => "osascript -e 'set volume output volume 0'",
+        HostOs.linux => 'pactl set-sink-mute @DEFAULT_SINK@ 1',
+        HostOs.windows => '(New-Object -ComObject WScript.Shell).SendKeys([char]173)',
+        _ => 'mute audio output',
+      };
+
+  /// Concise shell examples for computer-use prompts.
+  static String computerShellHint([HostOs? os]) => switch (os ?? currentOs) {
+        HostOs.macos => 'open -a, osascript',
+        HostOs.linux => 'xdg-open, pactl',
+        HostOs.windows => 'Start-Process',
+        _ => 'open',
+      };
+
+  /// Primary shortcut modifier key name for desktop keyboard hints.
+  static String primaryModifier([HostOs? os]) => (os ?? currentOs) == HostOs.macos ? 'cmd' : 'ctrl';
+
   /// Separator between directories in `PATH` (`;` on Windows, `:` on POSIX).
   static String pathListSeparator([HostOs? os]) => (os ?? currentOs) == HostOs.windows ? ';' : ':';
 
@@ -229,34 +272,182 @@ abstract final class HostPlatform {
     return name;
   }
 
-  /// Applies POSIX `chmod` to [paths] (no-op returning true on Windows where ACLs are inherited).
+  static String _windowsSystemBin(
+    String name, {
+    Map<String, String>? env,
+    bool Function(String)? fileExists,
+  }) {
+    final e = env ?? Platform.environment;
+    final exists = fileExists ?? (String p) => File(p).existsSync();
+    final root = (e['SystemRoot'] ?? e['SYSTEMROOT'] ?? e['WINDIR'] ?? '').trim();
+    if (root.isNotEmpty) {
+      final cleanRoot = root.replaceFirst(RegExp(r'[/\\]+$'), '');
+      final candidate = '$cleanRoot\\System32\\$name.exe';
+      if (exists(candidate)) return candidate;
+    }
+    return '$name.exe';
+  }
+
+  static String? _cachedWindowsPrincipal;
+  static bool _resolvedWindowsPrincipal = false;
+
+  /// Extracts a Windows user SID from `whoami /user /fo csv /nh` output, or null.
+  static String? parseWhoamiUserSid(String output) =>
+      RegExp(r'S-1-\d+(?:-\d+)+').firstMatch(output)?.group(0);
+
+  /// Formats the Windows owner principal for `icacls` (`*S-1-...` SID preferred, else `DOMAIN\user`).
+  static String? windowsOwnerPrincipal({String? sid, Map<String, String>? env}) {
+    final cleanSid = sid?.trim() ?? '';
+    if (cleanSid.isNotEmpty) {
+      return cleanSid.startsWith('*') ? cleanSid : '*$cleanSid';
+    }
+    final e = env ?? Platform.environment;
+    final user = e['USERNAME']?.trim() ?? '';
+    if (user.isEmpty) return null;
+    final domain = e['USERDOMAIN']?.trim() ?? '';
+    return domain.isNotEmpty ? '$domain\\$user' : user;
+  }
+
+  /// Arguments for `icacls.exe` restricting [path] to [principal] alone.
+  static List<String> windowsRestrictArgs(
+    String path,
+    String principal, {
+    required bool isDirectory,
+  }) =>
+      [path, '/inheritance:r', '/grant:r', '$principal:${isDirectory ? '(OI)(CI)(F)' : '(F)'}'];
+
+  /// Arguments for `icacls.exe` resetting inherited ACLs under [path].
+  static List<String> windowsResetArgs(String path) => [path, '/reset', '/T', '/C', '/Q'];
+
+  static Future<String?> _resolveWindowsPrincipal({
+    Future<ProcessResult> Function(String, List<String>)? runProcess,
+    Map<String, String>? env,
+  }) async {
+    final useCache = runProcess == null && env == null;
+    if (useCache && _resolvedWindowsPrincipal) return _cachedWindowsPrincipal;
+    String? sid;
+    try {
+      final whoami = runProcess == null ? _windowsSystemBin('whoami', env: env) : 'whoami.exe';
+      final run = runProcess ?? (String exe, List<String> args) => Process.run(exe, args);
+      final r = await run(whoami, const ['/user', '/fo', 'csv', '/nh']);
+      if (r.exitCode == 0) {
+        sid = parseWhoamiUserSid('${r.stdout}');
+      }
+    } catch (_) {
+      // Fall back to environment variables below.
+    }
+    final resolved = windowsOwnerPrincipal(sid: sid, env: env);
+    if (useCache) {
+      _cachedWindowsPrincipal = resolved;
+      _resolvedWindowsPrincipal = true;
+    }
+    return resolved;
+  }
+
+  /// Restricts Windows ACLs on [path] to the current user alone using `icacls.exe`.
+  static Future<ProcessResult> restrictWindowsPath(
+    String path, {
+    required bool isDirectory,
+    Future<ProcessResult> Function(String, List<String>)? runProcess,
+    String? principal,
+    Map<String, String>? env,
+  }) async {
+    final who = principal ?? await _resolveWindowsPrincipal(runProcess: runProcess, env: env);
+    if (who == null || who.isEmpty) {
+      return ProcessResult(0, 1, '', 'could not determine Windows user principal for icacls');
+    }
+    final icacls = runProcess == null ? _windowsSystemBin('icacls', env: env) : 'icacls.exe';
+    final run = runProcess ?? (String exe, List<String> args) => Process.run(exe, args);
+    return run(icacls, windowsRestrictArgs(path, who, isDirectory: isDirectory));
+  }
+
+  /// Restricts Windows ACLs on [dir] to the current user and resets direct children to inherit it.
+  static Future<ProcessResult> tightenWindowsTree(
+    String dir, {
+    Future<ProcessResult> Function(String, List<String>)? runProcess,
+    String? principal,
+    Map<String, String>? env,
+    List<String>? children,
+  }) async {
+    final root = await restrictWindowsPath(
+      dir,
+      isDirectory: true,
+      runProcess: runProcess,
+      principal: principal,
+      env: env,
+    );
+    if (root.exitCode != 0) return root;
+    final entries = children ??
+        (Directory(dir).existsSync()
+            ? Directory(dir).listSync(followLinks: false).map((e) => e.path).toList()
+            : const <String>[]);
+    final icacls = runProcess == null ? _windowsSystemBin('icacls', env: env) : 'icacls.exe';
+    final run = runProcess ?? (String exe, List<String> args) => Process.run(exe, args);
+    for (final child in entries) {
+      final r = await run(icacls, windowsResetArgs(child));
+      if (r.exitCode != 0) return r;
+    }
+    return root;
+  }
+
+  /// Applies POSIX `chmod` to [paths], or owner-only `icacls` ACLs on Windows.
   static Future<bool> chmod(String mode, List<String> paths, {bool recursive = false}) async {
-    if (!isPosix() || paths.isEmpty) return true;
+    if (paths.isEmpty) return true;
+    if (!isPosix()) {
+      for (final p in paths) {
+        final isDir = FileSystemEntity.isDirectorySync(p);
+        final r = recursive && isDir
+            ? await tightenWindowsTree(p)
+            : await restrictWindowsPath(p, isDirectory: isDir);
+        if (r.exitCode != 0) return false;
+      }
+      return true;
+    }
     final args = <String>[if (recursive) '-R', mode, ...paths];
     final r = await Process.run(_posixBin('chmod'), args);
     return r.exitCode == 0;
   }
 
-  /// Applies POSIX `chmod` strictly (throws [onError] on non-zero exit); no-op on Windows.
+  /// Applies POSIX `chmod` (or Windows owner-only `icacls` ACLs) strictly, throwing [onError].
   static Future<void> chmodStrict(
     String mode,
     String path, {
     required Exception Function(String stderr) onError,
   }) async {
-    if (!isPosix()) return;
+    if (!isPosix()) {
+      final r = await restrictWindowsPath(path, isDirectory: FileSystemEntity.isDirectorySync(path));
+      if (r.exitCode != 0) {
+        final err = '${r.stderr}'.trim();
+        throw onError(err.isNotEmpty ? err : '${r.stdout}'.trim());
+      }
+      return;
+    }
     final r = await Process.run(_posixBin('chmod'), [mode, path]);
     if (r.exitCode != 0) throw onError('${r.stderr}'.trim());
   }
 
-  /// Sets mode 0600 on [path] on POSIX hosts; no-op on Windows.
-  static Future<bool> restrictFile(String path) => chmod('600', [path]);
+  /// Sets mode 0600 on [path] on POSIX hosts, or owner-only ACLs on Windows.
+  static Future<bool> restrictFile(String path) async {
+    if (!isPosix()) {
+      return (await restrictWindowsPath(path, isDirectory: false)).exitCode == 0;
+    }
+    return chmod('600', [path]);
+  }
 
-  /// Sets mode 0700 on [paths] on POSIX hosts; no-op on Windows.
-  static Future<bool> restrictDirs(List<String> paths) => chmod('700', paths);
+  /// Sets mode 0700 on [paths] on POSIX hosts, or owner-only inheritable ACLs on Windows.
+  static Future<bool> restrictDirs(List<String> paths) async {
+    if (!isPosix()) {
+      for (final p in paths) {
+        if ((await restrictWindowsPath(p, isDirectory: true)).exitCode != 0) return false;
+      }
+      return true;
+    }
+    return chmod('700', paths);
+  }
 
-  /// Removes group and other permissions recursively under [dir] on POSIX hosts; no-op on Windows.
+  /// Removes group and other permissions recursively under [dir] (or hardens ACLs on Windows).
   static Future<ProcessResult?> tightenTree(String dir) async {
-    if (!isPosix()) return null;
+    if (!isPosix()) return tightenWindowsTree(dir);
     return Process.run(_posixBin('chmod'), ['-R', 'go-rwx', dir]);
   }
 

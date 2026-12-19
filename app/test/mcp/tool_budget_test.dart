@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/assistant.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/camera/camera_tools.dart';
 import 'package:minerva/computer/computer_tools.dart';
 import 'package:minerva/mcp/display_mcp_server.dart';
@@ -195,5 +196,72 @@ void main() {
     final names = [for (final t in brain) t.name];
     expect(names.toSet(), hasLength(names.length));
     expect(names, containsAll(['show', 'html', 'start_worker', 'phone_call', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
+  });
+
+  test('tool budgets hold across macOS, Linux and Windows OS-aware descriptions', () async {
+    for (final os in const [HostOs.macos, HostOs.linux, HostOs.windows]) {
+      final osStore = Store.memory(tmp.path);
+      final osVault = await Vault.open('${tmp.path}/vault-${os.name}', keys: MemorySecrets());
+      final osMcp = ExternalMcp('${tmp.path}/mcp-${os.name}.json', fill: osVault.substitute);
+      final osProjects = Projects('${tmp.path}/projects');
+      final osHost = [
+        CommandTools(vault: osVault, os: os),
+        MemoryTools(osStore, readOnly: true),
+        HistoryTools(osStore),
+        SkillTools('${tmp.path}/skills', readOnly: true),
+        VaultTools(osVault, worker: true),
+        McpTools(osMcp, readOnly: true),
+        ProjectViews(store: osStore, projects: osProjects),
+      ];
+      final osWorkers = Workers(
+        store: osStore,
+        hostTools: osHost,
+        projects: osProjects,
+        notify: (_) {},
+        phoneCallAvailable: () => true,
+        os: os,
+      );
+      final osBrain = Assistant.brainTools([
+        CommandTools(vault: osVault, os: os),
+        VaultTools(osVault),
+        McpTools(osMcp),
+        MemoryTools(osStore),
+        HistoryTools(osStore),
+        SkillTools('${tmp.path}/skills'),
+        osWorkers,
+        Routines(store: osStore, notify: (_) {}, projects: osProjects, os: os),
+        Todos(store: osStore, projects: osProjects),
+        ProjectViews(store: osStore, projects: osProjects),
+        WebhookTools(Webhooks(relay: 'wss://example.com', dir: '${tmp.path}/webhooks', onWebhook: (_) {})),
+        TelegramTools(Telegram(token: () => null, chatId: () => null, dir: '${tmp.path}/telegram', onMessage: (_) {})),
+        CameraTools(onPhone: () => false, phone: (_) async => null),
+        VoiceTools(
+          speakers: VoiceSpeakers('${tmp.path}/voice_speakers.json', model: 'm'),
+          levels: VoiceLevels(get: osStore.get, set: osStore.set),
+          owner: VoiceProfile('${tmp.path}/voice_profile.json', model: 'm'),
+          knownTools: () => const {},
+        ),
+      ]);
+      final osWorker = Workers.toolsFor(osHost, const [], computer: false, os: os);
+      final osComputer = Workers.toolsFor(
+        osHost,
+        [ComputerTools(vault: osVault), PhoneTools(phone: () => null)],
+        computer: true,
+        os: os,
+      );
+      final brainTotal = osBrain.fold(0, (a, t) => a + _size(t));
+      final workerTotal = osWorker.fold(0, (a, t) => a + _size(t));
+      final computerTotal = osComputer.fold(0, (a, t) => a + _size(t));
+      final deferred = ToolCatalog.deferredOf(osBrain);
+      final catalog = utf8.encode(ToolCatalog.promptSection(osBrain, DisplayMcpServer.loaderHint)).length;
+      final server = DisplayMcpServer(tools: osBrain, handler: (_, _) => const ToolResult(''), deferred: deferred, loader: true);
+      final upfront = server.listed.fold(0, (a, t) => a + _size(t)) + catalog;
+      expect(brainTotal, lessThanOrEqualTo(totalCap), reason: '${os.name} brain=$brainTotal');
+      expect([for (final t in osBrain) if (_size(t) > toolCap) t.name], isEmpty, reason: os.name);
+      expect(upfront, lessThanOrEqualTo(upfrontCap), reason: '${os.name} upfront=$upfront');
+      expect(workerTotal, lessThanOrEqualTo(totalCap), reason: '${os.name} worker=$workerTotal');
+      expect(computerTotal, lessThanOrEqualTo(10000), reason: '${os.name} computer=$computerTotal');
+      osStore.close();
+    }
   });
 }

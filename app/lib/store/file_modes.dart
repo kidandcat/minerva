@@ -22,7 +22,7 @@ abstract final class FileModes {
   static Future<void> tighten(String dataDir) async {
     try {
       final r = await HostPlatform.tightenTree(dataDir);
-      if (r != null && r.exitCode != 0) stderr.writeln('file modes: chmod $dataDir: ${r.stderr}'.trim());
+      if (r != null && r.exitCode != 0) stderr.writeln('file modes: tighten $dataDir: ${r.stderr}'.trim());
     } catch (e) {
       stderr.writeln('file modes: $e');
     }

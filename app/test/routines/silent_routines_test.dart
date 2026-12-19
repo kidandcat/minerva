@@ -188,15 +188,18 @@ void main() {
     );
 
     // 1. JSON {"wakeAgent": false} skips at 0 tokens.
+    final skipJsonCmd = Platform.isWindows
+        ? "Write-Output '{\"wakeAgent\": false, \"reason\": \"0 errors\"}'"
+        : 'printf \'{"wakeAgent": false, "reason": "0 errors"}\'';
     final created = await r.call('routine', {
       'action': 'create',
       'name': 'Skip JSON',
       'prompt': 'Handle alerts.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': 'printf \'{"wakeAgent": false, "reason": "0 errors"}\'',
+      'check_script': skipJsonCmd,
     });
     expect(created.text, contains('with check_script'));
-    expect((await r.call('list_routines', {})).text, contains('check_script: printf'));
+    expect((await r.call('list_routines', {})).text, contains('check_script: ${Platform.isWindows ? 'Write-Output' : 'printf'}'));
 
     // 2. Empty stdout skips.
     await r.call('routine', {
@@ -204,7 +207,7 @@ void main() {
       'name': 'Skip Empty',
       'prompt': 'Do something.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': 'true',
+      'check_script': Platform.isWindows ? 'exit 0' : 'true',
     });
 
     // 3. Exit 10 skips.
@@ -213,18 +216,21 @@ void main() {
       'name': 'Skip Code 10',
       'prompt': 'Do something.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': 'echo "quiet"; exit 10',
+      'check_script': Platform.isWindows ? 'Write-Output "quiet"; exit 10' : 'echo "quiet"; exit 10',
     });
 
     // 4. Project routine with wakeAgent true + pwd + vault scrubbing.
     final ph = '{{' 'vault:api.token' '}}';
+    final infraCmd = Platform.isWindows
+        ? '@{wakeAgent=\$true; context=((Get-Location).Path + " " + $ph)} | ConvertTo-Json -Compress'
+        : 'printf \'{"wakeAgent": true, "context": "%s %s"}\' "\$(pwd)" "$ph"';
     await r.call('routine', {
       'action': 'create',
       'name': 'Infra Watch',
       'prompt': 'Check failure.',
       'schedule': {'type': 'interval', 'minutes': 15},
       'project': 'Infra',
-      'check_script': 'printf \'{"wakeAgent": true, "context": "%s %s"}\' "\$(pwd)" "$ph"',
+      'check_script': infraCmd,
     });
 
     // 5. Failing check_script wakes the brain with error details.
@@ -233,7 +239,7 @@ void main() {
       'name': 'Failing Check',
       'prompt': 'Report problem.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': 'echo "broken" >&2; exit 2',
+      'check_script': Platform.isWindows ? '[Console]::Error.WriteLine("broken"); exit 2' : 'echo "broken" >&2; exit 2',
     });
 
     // 6. Timeout wakes the brain with timeout error.
@@ -242,7 +248,7 @@ void main() {
       'name': 'Slow Check',
       'prompt': 'Check slow script.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': 'sleep 5',
+      'check_script': Platform.isWindows ? 'Start-Sleep -Seconds 5' : 'sleep 5',
     });
 
     now = DateTime(2026, 12, 6, 8, 15);
@@ -278,7 +284,7 @@ void main() {
 
     // Missed project routine with check_script: logging ran evaluates check_script before launching worker.
     now = DateTime(2026, 12, 6, 9, 0);
-    await r.call('routine', {'action': 'update', 'id': 4, 'check_script': 'printf \'{"wakeAgent": false, "reason": "recovered"}\''});
+    await r.call('routine', {'action': 'update', 'id': 4, 'check_script': Platform.isWindows ? "Write-Output '{\"wakeAgent\": false, \"reason\": \"recovered\"}'" : 'printf \'{"wakeAgent": false, "reason": "recovered"}\''});
     now = DateTime(2026, 12, 6, 10, 0); // missed
     r.tick();
     await r.settled;

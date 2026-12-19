@@ -1,5 +1,6 @@
-# Checks every push and pull request: the app's analyzer and tests (on macOS, like the app), and the
-# relay's tests. Third-party actions are pinned by commit SHA, as in release.yml.
+# Checks every push and pull request: the app's analyzer, tests and desktop builds (macOS, Linux,
+# Windows), plus the relay's tests and minerva-webhooks cross-compiles. Third-party actions are
+# pinned by commit SHA, as in release.yml.
 name: CI
 
 on:
@@ -36,6 +37,83 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
+  app-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libsqlite3-dev
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: Analyze, test and build Linux release
+        working-directory: app
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build linux --release
+      - name: Build minerva-webhooks helper (linux/amd64)
+        working-directory: relay
+        run: |
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local \
+            go build -trimpath -ldflags='-s -w' \
+            -o ../app/build/linux/x64/release/bundle/minerva-webhooks \
+            ./cmd/minerva-webhooks
+          test -x ../app/build/linux/x64/release/bundle/minerva-webhooks
+
+  app-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: Analyze, test and build Windows release
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --release
+      - name: Build minerva-webhooks helper (windows/amd64)
+        working-directory: relay
+        shell: pwsh
+        run: |
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $env:GOTOOLCHAIN = 'local'
+          go build -trimpath -ldflags='-s -w' `
+            -o ../app/build/windows/x64/runner/Release/minerva-webhooks.exe `
+            ./cmd/minerva-webhooks
+          if (-not (Test-Path ../app/build/windows/x64/runner/Release/minerva-webhooks.exe)) {
+            throw 'minerva-webhooks.exe was not created'
+          }
+
   relay:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -50,3 +128,9 @@ jobs:
           cache-dependency-path: relay/go.sum
       - run: go vet ./...
       - run: go test ./...
+      - name: Cross-compile minerva-webhooks (linux/amd64, windows/amd64)
+        run: |
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local \
+            go build -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/minerva-webhooks-linux" ./cmd/minerva-webhooks
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local \
+            go build -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/minerva-webhooks.exe" ./cmd/minerva-webhooks

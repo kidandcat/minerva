@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/brain/antigravity_session.dart';
 import 'package:minerva/brain/brain_session.dart';
 import 'package:minerva/brain/fallback.dart';
@@ -61,15 +62,20 @@ void main() {
         systemPrompt: '',
         mcpUrl: 'http://127.0.0.1:1/mcp',
         workDir: '${dir.path}/work',
-        executable: '${dir.path}/agy',
+        executable: '${dir.path}/${Platform.isWindows ? 'agy.cmd' : 'agy'}',
         builtinTools: builtinTools,
         conversationsDir: '${dir.path}/brain',
       );
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('minerva-agy-test');
-    final agy = File('${dir.path}/agy')..writeAsStringSync(_fakeAgy);
-    Process.runSync('chmod', ['+x', agy.path]);
+    if (Platform.isWindows) {
+      File('${dir.path}/agy.py').writeAsStringSync(_fakeAgy);
+      File('${dir.path}/agy.cmd').writeAsStringSync('@echo off\r\npython "%~dp0agy.py" %*\r\n');
+    } else {
+      final agy = File('${dir.path}/agy')..writeAsStringSync(_fakeAgy);
+      Process.runSync('chmod', ['+x', agy.path]);
+    }
     session = make();
   });
 
@@ -124,7 +130,7 @@ void main() {
 
     test('the brain may read_file the images agy offloaded in its own conversation, nothing else', () async {
       expect(await permission('read_file', media), 'allow');
-      expect(await permission('read_file', 'file://$media'), 'allow');
+      expect(await permission('read_file', Uri.file(media).toString()), 'allow');
       expect(await permission('read_file', photo), 'deny');
       expect(await permission('read_file', '${dir.path}/brain/s1/../../photo.jpg'), 'deny');
       expect(await permission('read_file', '${dir.path}/brain/s1/missing.jpg'), 'deny');
@@ -134,7 +140,15 @@ void main() {
 
     test('a link in the conversation\'s folder to a file outside it is refused', () async {
       final link = '${dir.path}/brain/s1/link.jpg';
-      Link(link).createSync(photo);
+      try {
+        Link(link).createSync(photo);
+      } on FileSystemException catch (e) {
+        if (Platform.isWindows && e.osError?.errorCode == 1314) {
+          markTestSkipped('symlinks require privilege on Windows');
+          return;
+        }
+        rethrow;
+      }
       expect(await permission('read_file', link), 'deny');
     });
 
@@ -160,7 +174,9 @@ void main() {
       expect(brain, contains('open it with mcp_minerva_read_file first, then read_file its offloaded copy'));
       final worker = AntigravitySession.toolsSection(AntigravitySession.fileTools);
       expect(worker, isNot(contains('only for this conversation')));
-      expect(worker, contains('read_file shows any other image on the Mac too'));
+      expect(worker, contains('read_file shows any other image on the ${HostPlatform.deviceLabel()} too'));
+      expect(AntigravitySession.toolsSection(AntigravitySession.fileTools, os: HostOs.linux), contains('on the Linux PC too'));
+      expect(AntigravitySession.toolsSection(AntigravitySession.webTools, os: HostOs.windows), contains('on the Windows PC, open it'));
     });
   });
 

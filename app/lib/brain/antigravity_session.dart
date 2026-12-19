@@ -123,8 +123,15 @@ class AntigravitySession implements BrainSession {
     // The CLI updates itself on its own schedule, not in the middle of a conversation.
     env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
     await Directory(workDir).create(recursive: true);
-    final p = await Process.start(agy, ['acp'], workingDirectory: workDir, environment: env,
-        includeParentEnvironment: false);
+    final lowerAgy = agy.toLowerCase();
+    final p = await Process.start(
+      agy,
+      ['acp'],
+      workingDirectory: workDir,
+      environment: env,
+      includeParentEnvironment: false,
+      runInShell: Platform.isWindows && (lowerAgy.endsWith('.cmd') || lowerAgy.endsWith('.bat')),
+    );
     _proc = p;
     _ready = false;
     p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
@@ -191,14 +198,15 @@ class AntigravitySession implements BrainSession {
   static const notSignedIn = 'Antigravity is not signed in: run agy in a terminal and log in with Google.';
 
   /// What Antigravity is told about its tools, after Minerva's prompt.
-  static String toolsSection(Set<String> builtins) {
+  static String toolsSection(Set<String> builtins, {HostOs? os}) {
+    final device = HostPlatform.deviceLabel(os);
     final anyFile = builtins.contains('read_file');
     final allowed = [...builtins, if (!anyFile) "read_file (only for this conversation's own files, below)"];
     return '''
 Tools in this session:
 - Minerva's tools are the ones named mcp_${server}_<name>: mcp_${server}_show is show, mcp_${server}_run_command is run_command, and so on. Use them for everything Minerva's prompt describes.
 - Of Antigravity's own tools only ${allowed.join(', ')} are allowed; any other is refused. Never use Antigravity's shell, file editing, browser, subagent or scheduling tools: Minerva's tools do that.
-- An image from Minerva's tools (camera, mcp_${server}_read_file, snapshot…) reaches you only as "[Resource offloaded to file:///…/media_0.jpg]". To see it, call read_file with that file's absolute path. ${anyFile ? 'read_file shows any other image on the Mac too.' : 'For another image on the Mac, open it with mcp_${server}_read_file first, then read_file its offloaded copy.'}'''
+- An image from Minerva's tools (camera, mcp_${server}_read_file, snapshot…) reaches you only as "[Resource offloaded to file:///…/media_0.jpg]". To see it, call read_file with that file's absolute path. ${anyFile ? 'read_file shows any other image on the $device too.' : 'For another image on the $device, open it with mcp_${server}_read_file first, then read_file its offloaded copy.'}'''
         .trim();
   }
 

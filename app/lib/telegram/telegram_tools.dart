@@ -1,4 +1,4 @@
-import 'dart:io';
+import '../app/host_platform.dart';
 
 import '../mcp/display_mcp_server.dart';
 import '../tools/tool_provider.dart';
@@ -9,7 +9,7 @@ import '../tools/command_tools.dart';
 /// (the same chat their written messages come from).
 class TelegramTools extends ToolProvider {
   TelegramTools(this.telegram, {String? home, this.protect = const []})
-      : home = home ?? Platform.environment['HOME'] ?? '/';
+      : home = home ?? HostPlatform.homeDir();
 
   final Telegram telegram;
   final String home;
@@ -43,10 +43,7 @@ class TelegramTools extends ToolProvider {
     },
   );
 
-  String _path(String p) {
-    if (p.startsWith('~/')) return '$home/${p.substring(2)}';
-    return p.startsWith('/') ? p : '$home/$p';
-  }
+  String _path(String p) => HostPlatform.resolvePath(p, home: home);
 
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {

@@ -6,6 +6,8 @@ import 'package:minerva/mcp/display_mcp_server.dart';
 import 'package:minerva/mcp/external_mcp.dart';
 import 'package:minerva/mcp/mcp_tools.dart';
 
+import '../support/file_mode.dart';
+
 void main() {
   late Directory dir;
   // Placeholders for the fake vault below (split so no tool fills them in while editing).
@@ -37,7 +39,7 @@ void main() {
     final file = File('${dir.path}/mcp_servers.json');
     final saved = jsonDecode(file.readAsStringSync()) as Map;
     expect(saved['mcpServers']['echo']['env']['MCP_TEST_SECRET'], secret);
-    expect((await Process.run('stat', ['-f', '%Lp', file.path])).stdout.toString().trim(), '600');
+    expectPosixMode(file.path, '600');
 
     final listed = await tools.call('mcp_list', {});
     expect(listed.text, contains('echo — test server: stdio dart run test/mcp/echo_server.dart'));
@@ -76,8 +78,8 @@ void main() {
     final added = await tools.call('mcp_add', {
       'name': 'slow',
       'description': 'test server',
-      'command': 'sh',
-      'args': ['-c', 'sleep 6; exec dart run test/mcp/echo_server.dart'],
+      'command': 'dart',
+      'args': ['run', 'test/mcp/echo_server.dart', '--delay=6'],
       'cwd': Directory.current.path,
     });
     expect(added.isError, isFalse, reason: added.text);

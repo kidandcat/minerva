@@ -37,8 +37,11 @@ class Routines extends ToolProvider {
     this.checkTimeout = const Duration(seconds: 60),
     String? home,
     DateTime Function()? clock,
-  })  : _home = home ?? Platform.environment['HOME'] ?? '/',
-        _clock = clock ?? DateTime.now;
+    HostOs? os,
+  })  : _os = os,
+        _home = home ?? HostPlatform.homeDir(),
+        _clock = clock ?? DateTime.now,
+        tools = toolsFor(os);
 
   final Store store;
 
@@ -68,6 +71,7 @@ class Routines extends ToolProvider {
   /// Maximum duration of a routine's `check_script` before it is killed and woken as failed.
   final Duration checkTimeout;
 
+  final HostOs? _os;
   final String _home;
   final DateTime Function() _clock;
   Timer? _timer;
@@ -116,55 +120,60 @@ class Routines extends ToolProvider {
     'description': 'Project folder: runs a worker there (may call routine_no_update); update "" removes.',
   };
 
-  static const _checkScriptProperty = {
-    'type': 'string',
-    'description': 'Local zsh run before LLM; skips on {"wakeAgent":false}, empty stdout or exit 10, else passes stdout. '
-        'update "" removes.',
-  };
+  /// Tool definitions parameterized for [os].
+  static List<McpTool> toolsFor([HostOs? os]) {
+    final shell = HostPlatform.shellLabel(os);
+    final checkScriptProperty = {
+      'type': 'string',
+      'description': 'Local $shell run before LLM; skips on {"wakeAgent":false}, empty stdout or exit 10, else passes stdout. '
+          'update "" removes.',
+    };
+    return [
+      McpTool(
+        'routine',
+        'Reminders and routines. create: fires as "[routine" (or "[routine missed" if late). project runs a worker '
+            'there; check_script runs local $shell before waking LLM (0 tokens when skipped). update: id + changed fields '
+            '(enabled false pauses). delete: id. log: record run status (required for missed).',
+        {
+          'type': 'object',
+          'properties': {
+            'action': {
+              'type': 'string',
+              'enum': ['create', 'update', 'delete', 'log'],
+            },
+            'id': {'type': 'integer'},
+            'name': {'type': 'string', 'description': 'Short title in user language.'},
+            'prompt': {'type': 'string'},
+            'schedule': _scheduleSchema,
+            'project': _projectProperty,
+            'check_script': checkScriptProperty,
+            'enabled': {'type': 'boolean'},
+            'run': {'type': 'integer'},
+            'status': {
+              'type': 'string',
+              'enum': ['ran', 'skipped', 'no_update'],
+            },
+            'result': {'type': 'string', 'description': 'log: short note.'},
+          },
+          'required': ['action'],
+        },
+      ),
+      const McpTool(
+        'list_routines',
+        'Routines and reminders: schedule, next and last run, missed runs still pending. With id: '
+            'its run history.',
+        {
+          'type': 'object',
+          'properties': {
+            'id': {'type': 'integer'},
+          },
+        },
+      ),
+    ];
+  }
 
   @override
-  final List<McpTool> tools = const [
-    McpTool(
-      'routine',
-      'Reminders and routines. create: fires as "[routine" (or "[routine missed" if late). project runs a worker '
-          'there; check_script runs local zsh before waking LLM (0 tokens when skipped). update: id + changed fields '
-          '(enabled false pauses). delete: id. log: record run status (required for missed).',
-      {
-        'type': 'object',
-        'properties': {
-          'action': {
-            'type': 'string',
-            'enum': ['create', 'update', 'delete', 'log'],
-          },
-          'id': {'type': 'integer'},
-          'name': {'type': 'string', 'description': 'Short title in user language.'},
-          'prompt': {'type': 'string'},
-          'schedule': _scheduleSchema,
-          'project': _projectProperty,
-          'check_script': _checkScriptProperty,
-          'enabled': {'type': 'boolean'},
-          'run': {'type': 'integer'},
-          'status': {
-            'type': 'string',
-            'enum': ['ran', 'skipped', 'no_update'],
-          },
-          'result': {'type': 'string', 'description': 'log: short note.'},
-        },
-        'required': ['action'],
-      },
-    ),
-    McpTool(
-      'list_routines',
-      'Routines and reminders: schedule, next and last run, missed runs still pending. With id: '
-          'its run history.',
-      {
-        'type': 'object',
-        'properties': {
-          'id': {'type': 'integer'},
-        },
-      },
-    ),
-  ];
+  final List<McpTool> tools;
 
   void start() {
     tick();
@@ -729,7 +738,7 @@ class Routines extends ToolProvider {
       }
     }
     if (missed.isEmpty) return;
-    notify('[routine missed: Minerva was closed or the Mac was asleep when ${missed.length == 1 ? 'this was' : 'these were'} '
+    notify('[routine missed: Minerva was closed or the ${HostPlatform.deviceLabel(_os)} was asleep when ${missed.length == 1 ? 'this was' : 'these were'} '
         'due; it is now ${formatStamp(now)}${_levelNote(missedLevel)}]\n'
         'For each one, decide whether it still makes sense now, given its prompt, its time and how late it is '
         '(a morning reminder still does at 10:00, not at 18:00; something tied to a moment that has passed does not). '

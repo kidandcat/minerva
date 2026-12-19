@@ -11,6 +11,8 @@ import 'package:minerva/voice/listener.dart';
 import 'package:minerva/voice/model_store.dart';
 import 'package:minerva/voice/speaker_id.dart';
 import 'package:minerva/voice/voice_profile.dart';
+
+import '../support/file_mode.dart';
 import 'package:minerva/voice/voice_speakers.dart';
 
 /// A voice: [base] plus a little noise, as embeddings of one speaker vary.
@@ -178,7 +180,7 @@ void main() {
       p.hear(voiceLike(owner, r), 2);
     }
     await p.saved;
-    expect((await Process.run('stat', ['-f', '%Lp', path])).stdout.toString().trim(), '600');
+    expectPosixMode(path, '600');
 
     final again = VoiceProfile(path, model: 'm');
     await again.load();

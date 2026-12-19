@@ -5,14 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minerva/app/host_platform.dart';
+import 'package:minerva/brain/models.dart';
+import 'package:minerva/brain/system_prompt.dart';
 import 'package:minerva/camera/camera_tools.dart';
 import 'package:minerva/computer/computer.dart';
 import 'package:minerva/computer/computer_tools.dart';
 import 'package:minerva/display/html_widgets.dart';
 import 'package:minerva/display/video_widgets.dart';
+import 'package:minerva/routines/routines.dart';
 import 'package:minerva/store/secrets.dart';
+import 'package:minerva/tools/command_tools.dart';
 import 'package:minerva/vault/vault.dart';
 import 'package:minerva/workers/phone_call_worker.dart';
+import 'package:minerva/workers/workers.dart';
 
 class _MissingComputer extends Computer {
   @override
@@ -186,6 +191,188 @@ void main() {
         '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
       );
     });
+  });
+
+  group('OS-aware prompt descriptors and tool copy', () {
+    test('returns expected labels and command hints per OS', () {
+      expect(HostPlatform.deviceLabel(HostOs.macos), 'Mac');
+      expect(HostPlatform.deviceLabel(HostOs.linux), 'Linux PC');
+      expect(HostPlatform.deviceLabel(HostOs.windows), 'Windows PC');
+      expect(HostPlatform.shellLabel(HostOs.macos), 'zsh');
+      expect(HostPlatform.shellLabel(HostOs.linux), 'bash');
+      expect(HostPlatform.shellLabel(HostOs.windows), 'PowerShell');
+      expect(HostPlatform.openCommandHint(HostOs.macos), 'open URL, open -a App');
+      expect(HostPlatform.openCommandHint(HostOs.linux), 'xdg-open URL, gtk-launch App');
+      expect(HostPlatform.openCommandHint(HostOs.windows), 'Start-Process URL, Start-Process App');
+      expect(HostPlatform.muteVolumeHint(HostOs.macos), "osascript -e 'set volume output volume 0'");
+      expect(HostPlatform.muteVolumeHint(HostOs.linux), 'pactl set-sink-mute @DEFAULT_SINK@ 1');
+      expect(HostPlatform.muteVolumeHint(HostOs.windows), contains('WScript.Shell'));
+      expect(HostPlatform.computerShellHint(HostOs.macos), 'open -a, osascript');
+      expect(HostPlatform.computerShellHint(HostOs.linux), 'xdg-open, pactl');
+      expect(HostPlatform.computerShellHint(HostOs.windows), 'Start-Process');
+      expect(HostPlatform.primaryModifier(HostOs.macos), 'cmd');
+      expect(HostPlatform.primaryModifier(HostOs.linux), 'ctrl');
+      expect(HostPlatform.primaryModifier(HostOs.windows), 'ctrl');
+    });
+
+    test('parameterizes system, command, worker and routine prompts cleanly', () {
+      final macSys = systemPromptFor(HostOs.macos);
+      expect(macSys, contains("on the user's Mac."));
+      expect(macSys, contains('run_command open (open URL, open -a App)'));
+      expect(macSys, contains("osascript -e 'set volume output volume 0'"));
+
+      final linuxSys = systemPromptFor(HostOs.linux);
+      expect(linuxSys, contains("on the user's Linux PC."));
+      expect(linuxSys, contains('(bash, home dir)'));
+      expect(linuxSys, contains('run_command (xdg-open URL, gtk-launch App)'));
+      expect(linuxSys, contains('pactl set-sink-mute @DEFAULT_SINK@ 1'));
+      expect(linuxSys, isNot(contains('osascript')));
+
+      final winSys = systemPromptFor(HostOs.windows);
+      expect(winSys, contains("on the user's Windows PC."));
+      expect(winSys, contains('(PowerShell, home dir)'));
+      expect(winSys, contains('run_command (Start-Process URL, Start-Process App)'));
+      expect(winSys, contains('WScript.Shell'));
+      expect(winSys, isNot(contains('osascript')));
+
+      expect(CommandTools.toolsFor(HostOs.macos).first.description, contains('zsh command on the Mac (login shell'));
+      expect(CommandTools.toolsFor(HostOs.linux).first.description, contains('bash command on the Linux PC (login shell'));
+      expect(
+        CommandTools.toolsFor(HostOs.windows).first.description,
+        allOf(contains('PowerShell command on the Windows PC (cwd home'), isNot(contains('login shell'))),
+      );
+
+      final linuxWorker = Workers.systemPromptFor(BrainProvider.claude, os: HostOs.linux);
+      expect(linuxWorker, contains("on the user's Linux PC."));
+      expect(linuxWorker, contains('(Linux PC apps,'));
+      final winComputer = Workers.computerPromptFor(BrainProvider.claude, os: HostOs.windows);
+      expect(winComputer, contains('On the Windows PC, read ui_tree first'));
+      expect(winComputer, contains('ctrl+l, ctrl+w'));
+      expect(winComputer, contains('(Start-Process)'));
+      expect(winComputer, isNot(contains('cmd+l')));
+
+      expect(Routines.toolsFor(HostOs.macos).first.description, contains('local zsh'));
+      expect(Routines.toolsFor(HostOs.linux).first.description, contains('local bash'));
+      expect(Routines.toolsFor(HostOs.windows).first.description, contains('local PowerShell'));
+    });
+  });
+
+  group('Windows icacls ACL hardening helpers', () {
+    test('parses whoami SID and builds owner principal and icacls args', () {
+      expect(
+        HostPlatform.parseWhoamiUserSid('"DESKTOP\\alex","S-1-5-21-123456-7890-1111-1001"\r\n'),
+        'S-1-5-21-123456-7890-1111-1001',
+      );
+      expect(HostPlatform.parseWhoamiUserSid('no sid here'), isNull);
+      expect(HostPlatform.windowsOwnerPrincipal(sid: 'S-1-5-21-999-1000'), '*S-1-5-21-999-1000');
+      expect(HostPlatform.windowsOwnerPrincipal(sid: '*S-1-5-21-999-1000'), '*S-1-5-21-999-1000');
+      expect(
+        HostPlatform.windowsOwnerPrincipal(env: {'USERDOMAIN': 'CORP', 'USERNAME': 'alex'}),
+        r'CORP\alex',
+      );
+      expect(HostPlatform.windowsOwnerPrincipal(env: {'USERNAME': 'alex'}), 'alex');
+      expect(HostPlatform.windowsOwnerPrincipal(env: const {}), isNull);
+
+      expect(
+        HostPlatform.windowsRestrictArgs(r'C:\data\secret.bin', '*S-1-5-21-1001', isDirectory: false),
+        [r'C:\data\secret.bin', '/inheritance:r', '/grant:r', '*S-1-5-21-1001:(F)'],
+      );
+      expect(
+        HostPlatform.windowsRestrictArgs(r'C:\data\vault', '*S-1-5-21-1001', isDirectory: true),
+        [r'C:\data\vault', '/inheritance:r', '/grant:r', '*S-1-5-21-1001:(OI)(CI)(F)'],
+      );
+      expect(
+        HostPlatform.windowsResetArgs(r'C:\data\vault\sub'),
+        [r'C:\data\vault\sub', '/reset', '/T', '/C', '/Q'],
+      );
+    });
+
+    test('restrictWindowsPath and tightenWindowsTree invoke expected icacls sequence', () async {
+      final calls = <(String, List<String>)>[];
+      Future<ProcessResult> fakeRun(String exe, List<String> args) async {
+        calls.add((exe, args));
+        if (exe == 'whoami.exe') {
+          return ProcessResult(0, 0, '"PC\\alex","S-1-5-21-1-2-3-1001"\r\n', '');
+        }
+        return ProcessResult(0, 0, 'Successfully processed 1 files', '');
+      }
+
+      final fileRes = await HostPlatform.restrictWindowsPath(
+        r'C:\data\key',
+        isDirectory: false,
+        runProcess: fakeRun,
+      );
+      expect(fileRes.exitCode, 0);
+      expect(calls[0].$1, 'whoami.exe');
+      expect(calls[1].$1, 'icacls.exe');
+      expect(calls[1].$2, [r'C:\data\key', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(F)']);
+
+      calls.clear();
+      final emptyRes = await HostPlatform.tightenWindowsTree(
+        r'C:\data\empty',
+        principal: '*S-1-5-21-1-2-3-1001',
+        children: const [],
+        runProcess: fakeRun,
+      );
+      expect(emptyRes.exitCode, 0);
+      expect(calls, hasLength(1));
+      expect(calls[0].$2, [r'C:\data\empty', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(OI)(CI)(F)']);
+
+      calls.clear();
+      final treeRes = await HostPlatform.tightenWindowsTree(
+        r'C:\data\vault',
+        principal: '*S-1-5-21-1-2-3-1001',
+        children: const [r'C:\data\vault\sub', r'C:\data\vault\vault.bin'],
+        runProcess: fakeRun,
+      );
+      expect(treeRes.exitCode, 0);
+      expect(calls, hasLength(3));
+      expect(calls[0].$2, [r'C:\data\vault', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(OI)(CI)(F)']);
+      expect(calls[1].$2, [r'C:\data\vault\sub', '/reset', '/T', '/C', '/Q']);
+      expect(calls[2].$2, [r'C:\data\vault\vault.bin', '/reset', '/T', '/C', '/Q']);
+
+      // Propagates icacls errors without running further child resets.
+      calls.clear();
+      final failRes = await HostPlatform.tightenWindowsTree(
+        r'C:\data\vault',
+        principal: '*S-1-5-21-1-2-3-1001',
+        children: const [r'C:\data\vault\a', r'C:\data\vault\b'],
+        runProcess: (exe, args) async {
+          calls.add((exe, args));
+          if (args.first == r'C:\data\vault\a') {
+            return ProcessResult(0, 5, '', 'Access is denied');
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      expect(failRes.exitCode, 5);
+      expect(calls, hasLength(2));
+
+      // Missing principal returns a clear non-zero ProcessResult.
+      final missingRes = await HostPlatform.restrictWindowsPath(
+        r'C:\data\key',
+        isDirectory: false,
+        env: const {},
+        runProcess: (exe, args) async => ProcessResult(0, 1, '', 'unavailable'),
+      );
+      expect(missingRes.exitCode, 1);
+      expect('${missingRes.stderr}', contains('Windows user principal'));
+    });
+
+    test('applies live icacls ACLs on Windows', () async {
+      final dir = await Directory.systemTemp.createTemp('minerva-acl-');
+      addTearDown(() => dir.delete(recursive: true));
+      final sub = await Directory('${dir.path}\\nested').create();
+      final file = File('${sub.path}\\secret.txt')..writeAsStringSync('x');
+
+      expect(await HostPlatform.restrictFile(file.path), isTrue);
+      final tree = await HostPlatform.tightenTree(dir.path);
+      expect(tree?.exitCode, 0);
+
+      final inspect = await Process.run('icacls.exe', [dir.path]);
+      expect(inspect.exitCode, 0);
+      expect('${inspect.stdout}', contains('(OI)(CI)(F)'));
+    }, skip: Platform.isWindows ? false : 'Windows only');
   });
 
   group('Cross-platform tool and display fallbacks', () {
