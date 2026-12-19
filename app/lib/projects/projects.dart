@@ -112,7 +112,8 @@ class Projects {
           'turns to a project, read its README.md; read and update its files with the file tools; start_worker '
           'with project runs a worker inside it; project_status updates the status, stats and icon shown on its card; '
           'project_view (or show with project) leaves interactive show views/reports waiting on a project card '
-          '(always end them with a `buttons` node of concrete next-step actions); '
+          '(only for genuine open decisions or complex results; always end them with a `buttons` node of '
+          'concrete next-step actions; dismiss resolved ones via list/dismiss); '
           'todo manages generic on-screen to-dos.',
       for (final p in projects) _promptLine(p, statuses[p.name.toLowerCase()] ?? statuses[p.name]),
     ].join('\n');
@@ -134,9 +135,8 @@ class Projects {
       if (doc != null) 'Its ${doc.name}:\n<project_doc>\n$text\n</project_doc>',
       if (path.startsWith('$dir/'))
         'Keep the project\'s docs there up to date with what you learn, decide or change. '
-        'When you finish a report, metrics summary, or decision waiting for the user, you can leave an interactive '
-        'show view on the project card with project_view—always end its body with a `buttons` node offering '
-        'concrete actions the user can tap to decide or launch the next step.',
+        'Use project_view only for genuine open decisions or complex results—always end its body with a `buttons` node offering '
+        'concrete actions the user can tap to decide or launch the next step—and check project_view (list) before finishing to dismiss any resolved or obsolete views.',
     ].join('\n');
   }
 }

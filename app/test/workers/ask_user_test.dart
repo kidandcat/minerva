@@ -285,4 +285,40 @@ void main() {
     expect(m, contains('│ - Sí\n│ - No'));
     expect(Workers.ask(4, 't', 'q'), isNot(contains('<<<options')));
   });
+
+  test('worker and computer-use prompts enforce defaults precedence, worktree isolation, visual rules, and non-empty reports',
+      () async {
+    final s = await startWorker();
+    expect(s.systemPrompt, contains('these behavioral rules are defaults'));
+    expect(s.systemPrompt, contains('saved user memory always overrides them'));
+    expect(s.systemPrompt, contains('End-to-end execution'));
+    expect(s.systemPrompt, contains('check project_view (action list) and dismiss'));
+    expect(s.systemPrompt, contains('Visual verification'));
+    expect(s.systemPrompt, contains('screenshot or snapshot'));
+    expect(s.systemPrompt, contains('visibly via computer_use'));
+    expect(s.systemPrompt, contains('Git worktree isolation'));
+    expect(s.systemPrompt, contains('uncommitted changes'));
+    expect(s.systemPrompt, contains('ask_user'));
+    expect(s.systemPrompt, contains('`git worktree`'));
+    expect(s.systemPrompt, contains('`main`/`master`'));
+    expect(s.systemPrompt, contains('merge cleanly into the default branch and remove the temporary worktree and branch'));
+    expect(s.systemPrompt, contains('No response requested.'));
+
+    await workers.call('computer_use', {'title': 'Web', 'task': 'Abre la web'});
+    final c = sessions.last;
+    expect(c.systemPrompt, contains('these behavioral rules are defaults'));
+    expect(c.systemPrompt, contains('explicit user instruction or task constraint always overrides them'));
+    expect(c.systemPrompt, contains('Pass visible true'));
+    expect(c.systemPrompt, contains('never bypass visible screen follow-ups silently via CLI'));
+    expect(c.systemPrompt, contains('No response requested.'));
+
+    for (final toolName in ['start_worker', 'message_worker']) {
+      final t = workers.tools.firstWhere((t) => t.name == toolName);
+      final props = t.inputSchema['properties'] as Map<String, dynamic>;
+      final providerDesc = (props['provider'] as Map<String, dynamic>)['description'] as String;
+      final modelDesc = (props['model'] as Map<String, dynamic>)['description'] as String;
+      expect(providerDesc, contains('Omit for default; set only if explicitly asked for this worker'));
+      expect(modelDesc, contains('Omit for default; set only if explicitly asked for this worker (never carry over)'));
+    }
+  });
 }
