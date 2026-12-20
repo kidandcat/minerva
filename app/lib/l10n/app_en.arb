@@ -260,6 +260,10 @@
   "@activityCalling": {
     "description": "What the assistant is doing while placing a phone call."
   },
+  "activityContacts": "Checking contacts…",
+  "@activityContacts": {
+    "description": "What the assistant is doing while reading or updating the contacts directory."
+  },
   "brainError": "Something went wrong with the brain. Please try again.",
   "@brainError": {
     "description": "Spoken when the brain's turn fails."

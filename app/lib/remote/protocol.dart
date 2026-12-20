@@ -29,6 +29,8 @@ import 'dart:typed_data';
 ///                     tool {id?, name, args}          run a display tool; reply when id is set
 ///                                                     (name camera, args {facing: back|front}:
 ///                                                     take a photo with the phone's camera;
+///                                                     name phone_contacts, args {query?, limit?}:
+///                                                     read/search the Android phone's contacts;
 ///                                                     phone_* tools act on the phone itself;
 ///                                                     name confirm, args {pin, wrong}: confirm
 ///                                                     an order is the owner's with the phone's
@@ -73,10 +75,11 @@ import 'dart:typed_data';
 ///                                                     it can take a new device key (rekey {key},
 ///                                                     answered rekey_ok, see pairing.dart)
 ///                     control {accessibility, ...}    that setup changed
-///                     result {id, text, error?, png?, jpeg?}
+///                     result {id, text, error?, png?, jpeg?, contacts?, total?, truncated?}
 ///                                                     a display tool's result (png: base64); a
 ///                                                     camera photo as jpeg (base64, as the camera
-///                                                     wrote it, EXIF orientation not applied)
+///                                                     wrote it, EXIF orientation not applied);
+///                                                     phone_contacts entries
 ///                     idle {n}                        voice queue drained after n voice frames
 ///                     event {text}                    a display action ("[display] ...")
 ///                     home                            the user tapped the home button: the view

@@ -266,6 +266,24 @@ class Store {
         PRAGMA user_version = 15;
       ''');
     }
+    if (version < 16) {
+      // People/contacts directory with JSON arrays for emails and phones.
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS contacts (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL COLLATE NOCASE,
+          description TEXT NOT NULL DEFAULT '',
+          emails TEXT NOT NULL DEFAULT '[]',
+          phones TEXT NOT NULL DEFAULT '[]',
+          address TEXT NOT NULL DEFAULT '',
+          language TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS contacts_name ON contacts(name);
+        PRAGMA user_version = 16;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;
@@ -796,6 +814,232 @@ class Store {
     return db.updatedRows > 0;
   }
 
+  // ------------------------------------------------------------------ contacts
+
+  static final _phoneSepRe = RegExp(r'[\s\-().]');
+  static final _nonDigitRe = RegExp(r'[^0-9]');
+  static final _phoneTokenRe = RegExp(r'^[0-9+\s\-().]+$');
+  static final _wsRe = RegExp(r'\s+');
+
+  static List<String> _decodeStringList(Object? raw) {
+    if (raw is! String || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return List<String>.unmodifiable([
+        for (final item in decoded)
+          if (item is String && item.trim().isNotEmpty) item.trim(),
+      ]);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<String> _cleanEmails(Iterable<String> items) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in items) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final key = trimmed.toLowerCase();
+      if (seen.add(key)) out.add(trimmed);
+    }
+    return out;
+  }
+
+  static List<String> _cleanPhones(Iterable<String> items) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in items) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final key = trimmed.replaceAll(_phoneSepRe, '');
+      if (key.isNotEmpty && seen.add(key)) out.add(trimmed);
+    }
+    return out;
+  }
+
+  static String _foldSearchText(String s) {
+    final lower = s.toLowerCase();
+    final out = StringBuffer();
+    for (var i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      out.write(switch (ch) {
+        'á' || 'à' || 'ä' || 'â' || 'ã' || 'å' => 'a',
+        'é' || 'è' || 'ë' || 'ê' => 'e',
+        'í' || 'ì' || 'ï' || 'î' => 'i',
+        'ó' || 'ò' || 'ö' || 'ô' || 'õ' => 'o',
+        'ú' || 'ù' || 'ü' || 'û' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        'ý' || 'ÿ' => 'y',
+        _ => ch,
+      });
+    }
+    return out.toString();
+  }
+
+  static String _digitsOnly(String s) => s.replaceAll(_nonDigitRe, '');
+
+  static Contact _contactFromRow(Row r) => Contact(
+        id: r['id'] as int,
+        name: r['name'] as String,
+        description: r['description'] as String,
+        emails: _decodeStringList(r['emails']),
+        phones: _decodeStringList(r['phones']),
+        address: r['address'] as String,
+        language: r['language'] as String,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(r['updated_at'] as int),
+      );
+
+  /// Inserts a contact into the directory and returns its row id.
+  int addContact({
+    required String name,
+    String description = '',
+    List<String> emails = const [],
+    List<String> phones = const [],
+    String address = '',
+    String language = '',
+    int? createdAt,
+  }) {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) throw ArgumentError.value(name, 'name', 'contact name cannot be empty');
+    final t = createdAt ?? now();
+    db.execute(
+      'INSERT INTO contacts(name, description, emails, phones, address, language, created_at, updated_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        cleanName,
+        description.trim(),
+        jsonEncode(_cleanEmails(emails)),
+        jsonEncode(_cleanPhones(phones)),
+        address.trim(),
+        language.trim().toLowerCase(),
+        t,
+        t,
+      ],
+    );
+    return db.lastInsertRowId;
+  }
+
+  /// Returns the contact with [id], or null if missing.
+  Contact? contactById(int id) {
+    final rows = db.select(
+      'SELECT id, name, description, emails, phones, address, language, created_at, updated_at '
+      'FROM contacts WHERE id = ?',
+      [id],
+    );
+    return rows.isEmpty ? null : _contactFromRow(rows.first);
+  }
+
+  /// Lists contacts sorted alphabetically by name (case-insensitive), optionally capped at [limit].
+  List<Contact> listContacts({int? limit}) {
+    final sql = 'SELECT id, name, description, emails, phones, address, language, created_at, updated_at '
+        'FROM contacts ORDER BY name COLLATE NOCASE ASC, id ASC'
+        '${limit != null ? ' LIMIT ?' : ''}';
+    final rows = limit != null ? db.select(sql, [limit]) : db.select(sql);
+    return [for (final r in rows) _contactFromRow(r)];
+  }
+
+  /// Searches contacts across name, description, emails, phones (including digit-only match) and
+  /// address, ignoring case and common Latin diacritics. Every whitespace token must match.
+  List<Contact> searchContacts(String query, {int limit = 20}) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return listContacts(limit: limit);
+    final tokens = trimmed
+        .split(_wsRe)
+        .where((t) => t.isNotEmpty)
+        .map((t) => (folded: _foldSearchText(t), digits: _phoneTokenRe.hasMatch(t) ? _digitsOnly(t) : ''))
+        .toList();
+    if (tokens.isEmpty) return listContacts(limit: limit);
+
+    final all = listContacts();
+    final matches = <(int score, Contact contact)>[];
+    for (final c in all) {
+      final fName = _foldSearchText(c.name);
+      final fDesc = _foldSearchText(c.description);
+      final fEmails = [for (final e in c.emails) _foldSearchText(e)];
+      final fPhones = [for (final ph in c.phones) (folded: _foldSearchText(ph), digits: _digitsOnly(ph))];
+      final fAddress = _foldSearchText(c.address);
+
+      var ok = true;
+      var score = 5;
+      for (final tok in tokens) {
+        final t = tok.folded;
+        final d = tok.digits;
+        int? tokScore;
+        if (fName == t) {
+          tokScore = 0;
+        } else if (fName.startsWith(t)) {
+          tokScore = 1;
+        } else if (fName.contains(t)) {
+          tokScore = 2;
+        } else if (fEmails.any((e) => e.contains(t)) ||
+            fPhones.any((ph) => ph.folded.contains(t) || (d.isNotEmpty && ph.digits.contains(d)))) {
+          tokScore = 3;
+        } else if (fDesc.contains(t)) {
+          tokScore = 4;
+        } else if (fAddress.contains(t)) {
+          tokScore = 5;
+        }
+        if (tokScore == null) {
+          ok = false;
+          break;
+        }
+        if (tokScore < score) score = tokScore;
+      }
+      if (ok) matches.add((score, c));
+    }
+
+    matches.sort((a, b) {
+      final byScore = a.$1.compareTo(b.$1);
+      if (byScore != 0) return byScore;
+      final byName = a.$2.name.toLowerCase().compareTo(b.$2.name.toLowerCase());
+      if (byName != 0) return byName;
+      return a.$2.id.compareTo(b.$2.id);
+    });
+    return [for (final m in matches.take(limit)) m.$2];
+  }
+
+  /// Updates only the provided non-null fields of contact [id]. Returns false if [id] is missing.
+  bool updateContact(
+    int id, {
+    String? name,
+    String? description,
+    List<String>? emails,
+    List<String>? phones,
+    String? address,
+    String? language,
+    int? updatedAt,
+  }) {
+    final existing = contactById(id);
+    if (existing == null) return false;
+    final nextName = name == null ? existing.name : name.trim();
+    if (nextName.isEmpty) throw ArgumentError.value(name, 'name', 'contact name cannot be empty');
+    db.execute(
+      'UPDATE contacts SET name = ?, description = ?, emails = ?, phones = ?, address = ?, '
+      'language = ?, updated_at = ? WHERE id = ?',
+      [
+        nextName,
+        description == null ? existing.description : description.trim(),
+        emails == null ? jsonEncode(existing.emails) : jsonEncode(_cleanEmails(emails)),
+        phones == null ? jsonEncode(existing.phones) : jsonEncode(_cleanPhones(phones)),
+        address == null ? existing.address : address.trim(),
+        language == null ? existing.language : language.trim().toLowerCase(),
+        updatedAt ?? now(),
+        id,
+      ],
+    );
+    return db.updatedRows > 0;
+  }
+
+  /// Deletes contact [id]. Returns false if [id] is missing.
+  bool deleteContact(int id) {
+    db.execute('DELETE FROM contacts WHERE id = ?', [id]);
+    return db.updatedRows > 0;
+  }
+
   /// Turns free text into an FTS5 query: every word as a prefix term, joined with OR, so a
   /// spoken query ("lo del dentista") finds rows with any of its words (best ranked first).
   static String ftsQuery(String text) {
@@ -991,4 +1235,29 @@ class ProjectViewItem {
     final t = v.trim();
     return t.isEmpty ? null : t;
   }
+}
+
+/// A persisted person/contact entry in Minerva's local directory.
+class Contact {
+  const Contact({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.emails = const [],
+    this.phones = const [],
+    this.address = '',
+    this.language = '',
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final int id;
+  final String name;
+  final String description;
+  final List<String> emails;
+  final List<String> phones;
+  final String address;
+  final String language;
+  final DateTime createdAt;
+  final DateTime updatedAt;
 }

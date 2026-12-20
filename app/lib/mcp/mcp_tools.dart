@@ -28,12 +28,9 @@ class McpTools extends ToolProvider {
 
   static const _addTool = McpTool(
     'mcp_add',
-    'Add (or replace by name) an external MCP server, for mcp_tools and mcp_call now and later, '
-        'workers too. Give command (stdio, e.g. "npx", args ["-y", "some-mcp"]) or url (HTTP). Secrets '
-        'as {{vault:name.field}} in env, headers, args or url. Returns its tools or why it failed (it '
-        'stays saved: add it again to fix). HTTP with OAuth (no Authorization header): Minerva opens '
-        'the sign-in in the browser and says so; you get a "[mcp]" message once signed in. '
-        'Re-adding the same URL keeps the sign-in.',
+    'Add/replace an external MCP server (stdio command+args or HTTP url). '
+        'Use {{vault:name.field}} for secrets. HTTP without Authorization uses OAuth '
+        '(browser sign-in; same URL keeps it). Returns tools or failure.',
     {
       'type': 'object',
       'properties': {
@@ -53,14 +50,14 @@ class McpTools extends ToolProvider {
         'headers': {
           'type': 'object',
           'additionalProperties': {'type': 'string'},
-          'description': 'e.g. {"Authorization": "Bearer {{vault:name.field}}"} (no OAuth then).',
+          'description': 'Disables OAuth when set.',
         },
         'oauth_client_id': {
           'type': 'string',
-          'description': 'Rarely: a hand-registered client (redirect http://127.0.0.1:28418/callback).',
+          'description': 'Redirect http://127.0.0.1:28418/callback.',
         },
-        'oauth_client_secret': {'type': 'string', 'description': 'As a vault placeholder.'},
-        'oauth_scope': {'type': 'string', 'description': 'Default: what the server asks for.'},
+        'oauth_client_secret': {'type': 'string', 'description': 'Vault ref.'},
+        'oauth_scope': {'type': 'string'},
       },
       'required': ['name'],
     },

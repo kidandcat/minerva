@@ -47,6 +47,7 @@ abstract final class ToolCatalog {
     (['list_workers', 'worker_status', 'stop_worker'], 'the running and recent workers, one\'s status and report, stop one'),
     // Only exposed in [promptSection] / [deferredOf] when the HFP bridge hardware is detected.
     (['phone_call'], 'make a real two-way voice phone call via the HFP bridge (runs as a background worker; stop_worker hangs up)'),
+    (['contact'], 'people/contacts directory (check before phone_call; ask missing fields before add): list, search, add, update, delete, phone_search'),
     (['project_status'], 'set or clear the one-line status shown on a project card'),
     (['project_view'], 'leave or manage pending interactive show views/reports on a project card (always end `add` with a `buttons` node of next actions): add, list, dismiss, delete'),
     (['todo'], 'on-screen to-do list (generic or per project): add, done, delete, list'),

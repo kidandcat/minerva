@@ -434,7 +434,7 @@ void main() {
     old.db.execute("INSERT INTO routines(name, prompt, schedule, created) VALUES ('Agua', 'x', '{}', 1)");
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 15);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 16);
     final r = s.db.select('SELECT name, project, level, check_script FROM routines').single;
     expect((r['name'], r['project'], r['level'], r['check_script']), ('Agua', null, null, null));
     expect(s.db.select('SELECT origin, kind FROM workers'), isEmpty);
@@ -455,7 +455,7 @@ void main() {
     ''');
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 15);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 16);
     expect(s.projectStatus('minerva'), 'Estado previo.');
     expect(s.projectIcon('minerva'), isNull);
     expect(s.projectStatsFor('minerva'), isNull);
@@ -478,7 +478,7 @@ void main() {
     ''');
     old.close();
     final s = await Store.open(dir);
-    expect(s.db.select('PRAGMA user_version').first.values.first, 15);
+    expect(s.db.select('PRAGMA user_version').first.values.first, 16);
     expect(s.projectStatus('arca'), 'Desplegado en vps3.');
     expect(s.projectIcon('arca'), 'phone');
     expect(s.projectStatsFor('arca'), isNull);

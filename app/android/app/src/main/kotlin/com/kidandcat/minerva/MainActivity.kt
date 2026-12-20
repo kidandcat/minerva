@@ -102,6 +102,11 @@ class MainActivity : FlutterActivity() {
         launchedExpanded = false
     }
 
+    override fun onPause() {
+        MinervaEngine.onMainActivityPaused(this)
+        super.onPause()
+    }
+
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (showingOverLock) applyLockScreenFlags(false)

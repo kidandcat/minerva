@@ -11,6 +11,7 @@ import 'audio_floor.dart';
 import '../brain/fallback.dart';
 import '../brain/models.dart';
 import '../camera/phone_camera.dart';
+import '../contacts/phone_contacts.dart';
 import '../display/display.dart';
 import '../display/display_runner.dart';
 import '../l10n/l10n.dart';
@@ -789,6 +790,34 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     }
   }
 
+  /// Searches contacts on the Android phone for the desktop's `contact(action: "phone_search")`
+  /// (replaced in tests).
+  @visibleForTesting
+  Future<Map<String, dynamic>> Function({String query, int limit}) searchPhoneContacts =
+      PhoneContacts.search;
+
+  /// The result of the `phone_contacts` RPC: `{text, contacts, total, truncated}` or an error.
+  @visibleForTesting
+  Future<Map<String, Object?>> phoneContactsResult(Map<String, dynamic> args) async {
+    try {
+      final query = args['query'] is String ? args['query'] as String : '';
+      final limit = ((args['limit'] as num?)?.toInt() ?? 25).clamp(1, 100);
+      final res = await searchPhoneContacts(query: query, limit: limit);
+      final contacts = res['contacts'] is List ? res['contacts'] as List : const [];
+      final total = (res['total'] as num?)?.toInt() ?? contacts.length;
+      final truncated = res['truncated'] == true || total > contacts.length;
+      return {
+        'text': 'ok',
+        'contacts': contacts,
+        'total': total,
+        'truncated': truncated,
+      };
+    } catch (e) {
+      final msg = '$e'.trim();
+      return {'text': msg.startsWith('error:') ? msg : 'error: $msg', 'error': true};
+    }
+  }
+
   Future<void> _runTool(Map<String, dynamic> m) async {
     final id = m['id'];
     final name = '${m['name']}';
@@ -803,6 +832,11 @@ class RemoteAssistant extends ChangeNotifier implements AssistantUi, AssistantSe
     if (name == 'camera') {
       // Never replayed: a photo is taken only when asked for.
       if (id != null) link.send({'t': 'result', 'id': id, ...await photoResult(args)});
+      return;
+    }
+    if (name == 'phone_contacts') {
+      // Never replayed: phone contacts are queried only on demand.
+      if (id != null) _send({'t': 'result', 'id': id, ...await phoneContactsResult(args)});
       return;
     }
     if (name.startsWith('phone_')) {

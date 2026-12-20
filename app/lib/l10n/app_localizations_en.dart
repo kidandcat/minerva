@@ -201,6 +201,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityCalling => 'Placing a phone call…';
 
   @override
+  String get activityContacts => 'Checking contacts…';
+
+  @override
   String get brainError =>
       'Something went wrong with the brain. Please try again.';
 

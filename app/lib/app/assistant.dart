@@ -39,6 +39,7 @@ import '../remote/phone_tools.dart';
 import '../remote/protocol.dart';
 import '../remote/sent_projects.dart';
 import '../computer/computer_tools.dart';
+import '../contacts/contact_tools.dart';
 import '../routines/routines.dart';
 import '../store/secrets.dart';
 import '../store/store.dart';
@@ -883,6 +884,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         McpTools(externalMcp),
         MemoryTools(store),
         HistoryTools(store),
+        ContactTools(
+          store: store,
+          onPhone: () => onPhone,
+          // Time for the phone to show the runtime READ_CONTACTS permission dialog if needed.
+          phone: (args) async => phone?.call(ContactTools.phoneRpcName, args, timeout: const Duration(seconds: 45)),
+        ),
         SkillTools(_skillsDir),
         workers,
         routines,
@@ -3159,6 +3166,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         'read_skill' || 'save_skill' || 'delete_skill' => l.activityReadingSkill,
         'computer_use' => l.activityUsingComputer,
         'phone_call' => l.activityCalling,
+        'contact' => l.activityContacts,
         'start_worker' || 'message_worker' => l.activityStartingWorker,
         'list_workers' || 'worker_status' || 'stop_worker' => l.activityCheckingWorkers,
         'routine' || 'list_routines' => l.activityScheduling,

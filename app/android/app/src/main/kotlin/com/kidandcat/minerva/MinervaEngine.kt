@@ -27,19 +27,29 @@ object MinervaEngine {
     const val ENGINE_ID = "minerva_engine"
     const val MIC_REQUEST = 7
     const val NOTIFICATIONS_REQUEST = 8
+    const val CONTACTS_REQUEST = 9
+
+    private data class PendingContactsRequest(
+        val query: String,
+        val limit: Int,
+        val result: MethodChannel.Result,
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var engine: FlutterEngine? = null
     private var audio: VoiceAudio? = null
+    private var contacts: PhoneContacts? = null
     private var links: MethodChannel? = null
     private var assist: MethodChannel? = null
     private var listeningNotification: MethodChannel? = null
 
     private var mainActivity: MainActivity? = null
+    private var mainActivityResumed = false
     private var activeAssist: AssistActivity? = null
     private var pendingStart: Pair<Int, MethodChannel.Result>? = null
+    private var pendingContacts: PendingContactsRequest? = null
     private var initialLink: String? = null
     private var initialAssist = false
     private var dartReady = false
@@ -56,6 +66,13 @@ object MinervaEngine {
 
     private val currentActivity: Activity?
         get() = activeAssist ?: mainActivity
+
+    private val foregroundActivity: Activity?
+        get() = activeAssist?.takeIf { !it.isFinishing && !it.isDestroyed }
+            ?: mainActivity?.takeIf { mainActivityResumed && !it.isFinishing && !it.isDestroyed }
+
+    fun hasContactsPermission(context: Context): Boolean =
+        context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
     fun hasMicPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -171,6 +188,33 @@ object MinervaEngine {
             }
         }
 
+        val phoneContacts = PhoneContacts(app)
+        contacts = phoneContacts
+        MethodChannel(messenger, "minerva/contacts").setMethodCallHandler { call, result ->
+            if (call.method == "search") {
+                val query = call.argument<String>("query") ?: ""
+                val limit = (call.argument<Number>("limit")?.toInt() ?: 25).coerceIn(1, 100)
+                if (hasContactsPermission(app)) {
+                    phoneContacts.searchAsync(query, limit, result)
+                } else {
+                    val act = foregroundActivity
+                    if (act != null) {
+                        pendingContacts?.result?.error("superseded", "a newer contacts search call", null)
+                        pendingContacts = PendingContactsRequest(query, limit, result)
+                        (act as? AssistActivity)?.markAwaitingSystemDialog()
+                        act.requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), CONTACTS_REQUEST)
+                    } else {
+                        result.error(
+                            "permission_required",
+                            "Contacts permission is not granted on the phone yet and Minerva is in the background. Open Minerva on the phone and try again to allow Contacts access.",
+                            null,
+                        )
+                    }
+                }
+            } else {
+                result.notImplemented()
+            }
+        }
         MethodChannel(messenger, "minerva/phone").setMethodCallHandler(PhoneControl(app))
         MethodChannel(messenger, "minerva/auth").setMethodCallHandler(Biometrics(app) { currentActivity })
         MethodChannel(messenger, "minerva/webview").setMethodCallHandler { call, result ->
@@ -274,6 +318,19 @@ object MinervaEngine {
                     activeNotification?.let { LinkService.sync(app, it) }
                 }
             }
+            CONTACTS_REQUEST -> {
+                val req = pendingContacts ?: return
+                pendingContacts = null
+                if (hasContactsPermission(app)) {
+                    contacts?.searchAsync(req.query, req.limit, req.result)
+                } else {
+                    req.result.error(
+                        "permission_denied",
+                        "Contacts permission was denied on the phone. Allow Contacts in Android Settings > Apps > Minerva > Permissions and retry.",
+                        null,
+                    )
+                }
+            }
         }
     }
 
@@ -321,6 +378,7 @@ object MinervaEngine {
 
     fun onMainActivityResumed(activity: MainActivity, fromAssist: Boolean, expandedFromOverlay: Boolean) {
         mainActivity = activity
+        mainActivityResumed = true
         appSessionOwned = true
         overlayActive = false
         overlayFromKeyguard = false
@@ -349,10 +407,27 @@ object MinervaEngine {
         }
     }
 
+    fun onMainActivityPaused(activity: MainActivity) {
+        if (mainActivity === activity) {
+            mainActivityResumed = false
+        }
+    }
+
     fun detachActivity(activity: MainActivity, finishing: Boolean) {
         if (mainActivity !== activity) return
         mainActivity = null
+        mainActivityResumed = false
         if (finishing) {
+            if (activeAssist == null) {
+                pendingContacts?.let { req ->
+                    pendingContacts = null
+                    req.result.error(
+                        "permission_denied",
+                        "Contacts permission request was cancelled because Minerva closed.",
+                        null,
+                    )
+                }
+            }
             appSessionOwned = false
             if (!overlayActive) {
                 if (dartReady) {

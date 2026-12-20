@@ -582,10 +582,8 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
 
   static const McpTool phoneCallTool = McpTool(
     'phone_call',
-    'Place a real two-way voice phone call via the Bluetooth HFP bridge (runs as a background '
-        'worker on Gemini Live without blocking the main conversation). Give a clear '
-        'goal and short title. Returns its worker id; its summary and transcript arrive as a '
-        '"[worker" message. Use stop_worker to hang up cleanly.',
+    'Place a two-way HFP voice call on Gemini Live (background worker; check contact first if '
+        'number is needed). Returns worker id; report arrives as "[worker". stop_worker hangs up.',
     {
       'type': 'object',
       'properties': {
@@ -696,28 +694,16 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     ),
     McpTool(
       'project_status',
-      'Set or clear the status, stats and/or icon on a project card (independent fields: status is auto-updated '
-      'when a project worker finishes without touching stats/icon; stats shows on the collapsed card while '
-      'expanding shows full status). Both status and stats support Unicode emojis, inline icons (:users:, '
-      ':people:, :sales:, :euro:, :up:, :down:, :live:, :check:, :warn:, :star:, :rocket:) and inline theme '
-      'colors ([green]..[/green], [red]..[/red], [amber]..[/amber], [blue]..[/blue], [accent]..[/accent], '
-      '[muted]..[/muted]).',
+      'Set/clear project card status, stats or icon (independent; worker end updates status only). '
+      'status/stats support emojis, :users: :people: :sales: :euro: :up: :down: :live: :check: :warn: '
+      ':star: :rocket:, and [green]..[/green] (red|amber|blue|accent|muted).',
       {
         'type': 'object',
         'properties': {
-          'project': {'type': 'string', 'description': 'Project name.'},
-          'status': {
-            'type': 'string',
-            'description': 'Optional latest work/activity status (emojis, :icon:, [color]..[/color]), or empty to clear.',
-          },
-          'stats': {
-            'type': 'string',
-            'description': 'Optional compact metrics line shown on the collapsed card (emojis, :icon:, [color]..[/color]), or empty to clear.',
-          },
-          'icon': {
-            'type': 'string',
-            'description': 'Optional card icon name: ${ProjectIcon.catalogDescription}. Empty or "folder" resets to default.',
-          },
+          'project': {'type': 'string'},
+          'status': {'type': 'string', 'description': 'Expanded status ("" clears).'},
+          'stats': {'type': 'string', 'description': 'Collapsed metrics ("" clears).'},
+          'icon': {'type': 'string', 'description': '${ProjectIcon.catalogDescription} (""/"folder" resets).'},
         },
         'required': ['project'],
       },

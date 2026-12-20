@@ -55,4 +55,13 @@ void main() {
     expect(systemPrompt, contains('warn or ask the user first if the main tree has uncommitted changes'));
     expect(systemPrompt, contains('merge cleanly and delete the temporary worktree and branch'));
   });
+
+  test('systemPrompt includes contacts directory rules before phone_call and add', () {
+    expect(systemPrompt, contains('check contact before asking the user for a phone number'));
+    expect(systemPrompt, contains('including before phone_call'));
+    expect(systemPrompt, contains('phone_search'));
+    expect(systemPrompt, contains('contact(action: "add")'));
+    expect(systemPrompt, contains('ask the user for any missing fields (description, emails, phones, address, language)'));
+    expect(systemPrompt, contains('leave any blank, save it empty'));
+  });
 }

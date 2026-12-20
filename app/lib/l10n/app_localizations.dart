@@ -428,6 +428,12 @@ abstract class AppLocalizations {
   /// **'Placing a phone call…'**
   String get activityCalling;
 
+  /// What the assistant is doing while reading or updating the contacts directory.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking contacts…'**
+  String get activityContacts;
+
   /// Spoken when the brain's turn fails.
   ///
   /// In en, this message translates to:

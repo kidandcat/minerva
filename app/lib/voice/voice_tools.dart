@@ -32,13 +32,10 @@ class VoiceTools extends ToolProvider {
 
   static const tool = McpTool(
     'voice',
-    'Voice profiles of people other than the owner. action: list (number, name, level, utterances, '
-        'last heard, newest first; the owner\'s; what levels 1 and 2 may use; "that voice" is usually the '
-        'last), name (when the owner says whose it is; "" unnames), level (when the owner says so: 0 '
-        'ignored, default; 1 talk and web search; 2 also level 2\'s tools; 3 everything), merge (two '
-        'profiles of one person into into, which keeps its name and level), delete (unknown again, level '
-        '0), level_tools (which tools level 1 or 2 may use, 2 has 1\'s too: tools replaces the list, '
-        'add/remove edit it, reset restores the default: 1 none, 2 display, video, reminders).',
+    'Non-owner voice profiles. Actions: list (newest first; owner & level tools), '
+        'name ("" unnames), level (0 ignored, 1 talk+web, 2 +level 2 tools, 3 all), '
+        'merge (into keeps name/level), delete (resets to 0), '
+        'level_tools (for 1/2: tools, add, remove, reset).',
     {
       'type': 'object',
       'properties': {

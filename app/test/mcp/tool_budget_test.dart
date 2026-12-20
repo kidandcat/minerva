@@ -6,6 +6,7 @@ import 'package:minerva/app/assistant.dart';
 import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/camera/camera_tools.dart';
 import 'package:minerva/computer/computer_tools.dart';
+import 'package:minerva/contacts/contact_tools.dart';
 import 'package:minerva/mcp/display_mcp_server.dart';
 import 'package:minerva/mcp/external_mcp.dart';
 import 'package:minerva/mcp/mcp_tools.dart';
@@ -71,6 +72,7 @@ void main() {
       McpTools(mcp),
       MemoryTools(store),
       HistoryTools(store),
+      ContactTools(store: store, onPhone: () => false, phone: (_) async => null),
       SkillTools('${tmp.path}/skills'),
       workers,
       Routines(store: store, notify: (_) {}, projects: projects),
@@ -177,6 +179,7 @@ void main() {
     expect(server.listed.map((t) => t.name), containsAll(['load_tools', 'use_tool', 'show', 'run_command']));
     expect(server.listed.map((t) => t.name), isNot(contains('routine')));
     expect(server.listed.map((t) => t.name), isNot(contains('phone_call')));
+    expect(server.listed.map((t) => t.name), isNot(contains('contact')));
     expect(tools + catalog, lessThanOrEqualTo(upfrontCap));
   });
 
@@ -188,6 +191,7 @@ void main() {
     expect(ToolCatalog.deferredNames.intersection(ToolCatalog.core), isEmpty);
     final section = ToolCatalog.promptSection(brain, 'load them');
     expect(section, contains('- routine: reminders and routines'));
+    expect(section, contains('- contact:'));
     expect(section, isNot(contains('- show')));
     expect(ToolCatalog.promptSection(brain.where((t) => ToolCatalog.core.contains(t.name)), 'x'), isEmpty);
   });
@@ -195,7 +199,7 @@ void main() {
   test('the brain has every tool once', () {
     final names = [for (final t in brain) t.name];
     expect(names.toSet(), hasLength(names.length));
-    expect(names, containsAll(['show', 'html', 'start_worker', 'phone_call', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
+    expect(names, containsAll(['show', 'html', 'start_worker', 'phone_call', 'contact', 'mcp_add', 'message_worker', 'routine', 'todo', 'webhook', 'voice']));
   });
 
   test('tool budgets hold across macOS, Linux and Windows OS-aware descriptions', () async {
@@ -227,6 +231,7 @@ void main() {
         McpTools(osMcp),
         MemoryTools(osStore),
         HistoryTools(osStore),
+        ContactTools(store: osStore, onPhone: () => false, phone: (_) async => null),
         SkillTools('${tmp.path}/skills'),
         osWorkers,
         Routines(store: osStore, notify: (_) {}, projects: osProjects, os: os),
