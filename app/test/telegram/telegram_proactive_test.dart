@@ -793,4 +793,156 @@ Aquí tienes las sugerencias:
       expect(remote.generatingProactiveProject.value, isNull);
     });
   });
+
+  group('product-oriented prompt & roadmap context', () {
+    test('global and focused system prompts prioritize product milestones and forbid conservative filler', () async {
+      addProject('alpha', status: 'Roadmap: launch v2 onboarding flow.');
+      usage.shown = greenWeeklyUsage(now);
+      insertFinishedWorker(now.subtract(const Duration(hours: 2)));
+      store.addMessage('user', 'hola', ts: now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch);
+      store.addProactiveProposal(
+        title: 'Dismissed filler',
+        project: 'alpha',
+        why: 'Old',
+        prompt: 'Old prompt',
+        createdAt: now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
+      );
+      final oldId = store.listPendingProactiveProposals().single.id;
+      store.dismissProactiveProposal(oldId);
+
+      // Run global automatic generation.
+      final globalRes = await proactive.checkAndSuggest();
+      expect(globalRes.didSend, isTrue);
+
+      // Run focused single-project manual generation.
+      final focusedRes = await proactive.triggerNow(project: 'alpha');
+      expect(focusedRes.didSend, isTrue);
+
+      expect(generateCalls, hasLength(2));
+      final (globalSys, globalUser) = generateCalls[0];
+      final (focusedSys, focusedUser) = generateCalls[1];
+
+      expect(focusedSys, contains('ONLY the project "alpha"'));
+      expect(globalUser, contains('launched, pending, or recently dismissed'));
+      expect(focusedUser, contains('launched, pending, or recently dismissed'));
+
+      for (final sys in [globalSys, focusedSys]) {
+        expect(sys, contains('STATUS.md'));
+        expect(sys, contains('README.md'));
+        expect(sys, contains('PARITY_MATRIX.md'));
+        expect(sys, contains('ROADMAP.md'));
+        expect(sys, contains('user-facing features'));
+        expect(sys, contains('gameplay/UX'));
+        expect(sys, contains('monetization'));
+        expect(sys, contains('deploying'));
+        expect(sys, contains('audit recent changes'));
+        expect(sys, contains('update STATUS.md/README.md'));
+        expect(sys, contains('add more unit/regression tests'));
+        expect(sys, contains('read-only review'));
+        expect(sys, contains('at least 2'));
+        expect(sys, contains('end-to-end'));
+        expect(sys, contains('recently dismissed'));
+        expect(sys, isNot(contains('tests/fixes/audits')));
+        expect(sys, isNot(contains('draft/audit')));
+      }
+    });
+
+    test('extractDocExcerpt preserves short docs, prioritizes roadmap/next-steps over history, and shares tier budget',
+        () {
+      const shortDoc = '# Alpha\n\n## Novedades\nPequeño resumen.';
+      expect(TelegramProactive.extractDocExcerpt(shortDoc, 500), shortDoc);
+
+      final longNoise = List.filled(180, 'Registro histórico detallado de cambios ya publicados y cerrados.').join(' ');
+      final doc = '''
+# Alpha Status
+
+Resumen ejecutivo del producto y su arquitectura vigente.
+
+## Novedades v1.2
+$longNoise
+
+## Hecho reciente
+$longNoise
+
+## Pendientes retirados / obsoletos
+- Elemento viejo descartado-marker.
+
+## Próximos pasos
+- Implementar onboarding interactivo para nuevos jugadores.
+- Lanzar tienda de cosméticos v2.
+
+## Roadmap
+- Modo cooperativo de 4 jugadores.
+- Publicar versión 2.0 en tiendas móviles.
+''';
+      final excerpt = TelegramProactive.extractDocExcerpt(doc, 1600);
+      expect(excerpt.length, lessThanOrEqualTo(1600));
+      expect(excerpt, contains('Resumen ejecutivo del producto'));
+      expect(excerpt, contains('Próximos pasos'));
+      expect(excerpt, contains('onboarding interactivo'));
+      expect(excerpt, contains('Roadmap'));
+      expect(excerpt, contains('Modo cooperativo de 4 jugadores'));
+      expect(excerpt, isNot(contains('descartado-marker')));
+      expect(excerpt, isNot(contains('## Novedades v1.2')));
+      expect(excerpt, isNot(contains('## Hecho reciente')));
+
+      // Two large score-3 sections share remaining budget so the second one is not starved.
+      final bigNext = List.filled(120, 'Siguiente hito concreto de producto A.').join(' ');
+      final bigRoadmap = List.filled(120, 'Entrega clave del roadmap B.').join(' ');
+      final competing = '# Demo\n\n## Próximos pasos\n$bigNext\n\n## Roadmap\n$bigRoadmap';
+      final fairExcerpt = TelegramProactive.extractDocExcerpt(competing, 1200);
+      expect(fairExcerpt.length, lessThanOrEqualTo(1200));
+      expect(fairExcerpt, contains('## Próximos pasos'));
+      expect(fairExcerpt, contains('## Roadmap'));
+      expect(fairExcerpt, contains('Siguiente hito concreto de producto A.'));
+      expect(fairExcerpt, contains('Entrega clave del roadmap B.'));
+
+      // Tiny budgets must not throw and must obey <= maxChars strictly.
+      for (final cap in [100, 200]) {
+        final tiny = TelegramProactive.extractDocExcerpt(doc, cap);
+        expect(tiny.length, lessThanOrEqualTo(cap));
+        expect(tiny, isNotEmpty);
+      }
+    });
+
+    test('buildContext loads top supplementary planning docs and skips audits/history', () {
+      addProject('alpha', readme: '# Alpha\nCore app.', status: '## Roadmap\nShip v2.');
+      final alphaDir = Directory('${projects.dir}/alpha');
+      File('${alphaDir.path}/ROADMAP.md').writeAsStringSync('# Roadmap\n## Next milestone\nAlpha roadmap goal.');
+      File('${alphaDir.path}/PARITY_MATRIX.md').writeAsStringSync('# Parity\n## Gaps\nAlpha parity gap.');
+      File('${alphaDir.path}/MOBILE_GAPS.md').writeAsStringSync('# Mobile\nAlpha mobile gap excluded-in-alpha.');
+      File('${alphaDir.path}/PLAN.md').writeAsStringSync('# Plan\nAlpha plan excluded-in-alpha.');
+      File('${alphaDir.path}/audit-2026-12-20.md').writeAsStringSync('# Audit\nShould never be included audit-secret.');
+      File('${alphaDir.path}/historico-openbot.md').writeAsStringSync('# History\nShould never be included hist-secret.');
+
+      addProject('beta', readme: '# Beta\nGame project.');
+      final betaDir = Directory('${projects.dir}/beta');
+      File('${betaDir.path}/MOBILE_GAPS.md').writeAsStringSync('# Mobile\n## Open\nBeta mobile gap included.');
+      File('${betaDir.path}/audit-old.md').writeAsStringSync('# Audit\nBeta audit excluded.');
+
+      final focusedAlpha = proactive.buildContext(project: 'alpha')!;
+      expect(focusedAlpha, contains('ROADMAP.md:'));
+      expect(focusedAlpha, contains('Alpha roadmap goal.'));
+      expect(focusedAlpha, contains('PARITY_MATRIX.md:'));
+      expect(focusedAlpha, contains('Alpha parity gap.'));
+      expect(focusedAlpha, isNot(contains('excluded-in-alpha')));
+      expect(focusedAlpha, isNot(contains('audit-secret')));
+      expect(focusedAlpha, isNot(contains('hist-secret')));
+
+      final focusedBeta = proactive.buildContext(project: 'beta')!;
+      expect(focusedBeta, contains('MOBILE_GAPS.md:'));
+      expect(focusedBeta, contains('Beta mobile gap included.'));
+      expect(focusedBeta, isNot(contains('Beta audit excluded.')));
+
+      final global = proactive.buildContext()!;
+      expect(global, contains('ROADMAP.md:'));
+      expect(global, contains('Alpha roadmap goal.'));
+      expect(global, isNot(contains('Alpha parity gap.')), reason: 'global mode caps extra docs at 1 per project');
+      expect(global, contains('MOBILE_GAPS.md:'));
+      expect(global, contains('Beta mobile gap included.'));
+      expect(global, isNot(contains('audit-secret')));
+      expect(global, isNot(contains('hist-secret')));
+      expect(global, isNot(contains('Beta audit excluded.')));
+    });
+  });
 }

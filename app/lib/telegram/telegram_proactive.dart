@@ -102,10 +102,18 @@ class TelegramProactive {
   static const enabledKey = 'telegram_proactive';
 
   static const _maxProjectsInPrompt = 12;
-  static const _maxStatusChars = 1000;
-  static const _maxReadmeChars = 1000;
-  static const _maxFocusedStatusChars = 3000;
-  static const _maxFocusedReadmeChars = 3000;
+  static const _maxStatusChars = 1600;
+  static const _maxReadmeChars = 1200;
+  static const _maxExtraDocChars = 800;
+  static const _maxExtraDocs = 1;
+  static const _maxFocusedStatusChars = 6000;
+  static const _maxFocusedReadmeChars = 4000;
+  static const _maxFocusedExtraDocChars = 3000;
+  static const _maxFocusedExtraDocs = 2;
+
+  static const _tier0PlanningDocs = ['roadmap.md', 'parity_matrix.md', 'plan.md', 'todo.md'];
+  static const _tier1IncludeTokens = ['roadmap', 'parity', 'gaps', 'plan'];
+  static const _tier1ExcludeTokens = ['audit', 'auditoria', 'historico', 'outreach', 'factura'];
 
   final Store store;
   final Projects projects;
@@ -224,8 +232,8 @@ class TelegramProactive {
   /// running workers, assistant busy, and settings toggle).
   ///
   /// When [project] is provided (non-empty), inspects ONLY that project (`README.md`, `STATUS.md`,
-  /// status, stats, pending views, and project to-dos) and strictly generates up to [maxSuggestions]
-  /// proposals exclusively for that project.
+  /// supplementary planning docs, status, stats, pending views, and project to-dos) and strictly
+  /// generates up to [maxSuggestions] proposals exclusively for that project.
   ///
   /// Persists the new proposals so Minerva displays cards immediately on macOS and mobile.
   /// Never sends anything to Telegram. Concurrent calls while already generating are ignored.
@@ -375,8 +383,9 @@ class TelegramProactive {
     return store.dismissProactiveProposal(id);
   }
 
-  /// Builds a compact context prompt from active projects (`STATUS.md`, `README.md`, status, stats,
-  /// pending views/reports, open project to-dos), generic open to-dos, and recent proposals.
+  /// Builds a compact context prompt from active projects (`STATUS.md`, `README.md`, supplementary
+  /// planning docs, status, stats, pending views/reports, open project to-dos), generic open to-dos,
+  /// and recent proposals.
   ///
   /// When [project] is provided (non-empty), includes ONLY that project's metadata, docs, pending
   /// views, open to-dos, and recent proposals (omitting all other projects and generic to-dos).
@@ -426,13 +435,15 @@ class TelegramProactive {
           pendingViews: p.pendingViews,
           maxStatusChars: _maxStatusChars,
           maxReadmeChars: _maxReadmeChars,
+          maxExtraDocChars: _maxExtraDocChars,
+          maxExtraDocs: _maxExtraDocs,
         );
       }
     }
 
     final recent = store.recentProactiveProposals(limit: 12);
     if (recent.isNotEmpty) {
-      b.writeln('## Recently suggested tasks (avoid repeating launched or identical ones)');
+      b.writeln('## Recently suggested tasks (avoid repeating launched, pending, or recently dismissed ones)');
       for (final r in recent) {
         final proj = r.project.isEmpty ? 'generic' : r.project;
         b.writeln('- [${r.status}] ($proj) ${r.title}');
@@ -464,6 +475,8 @@ class TelegramProactive {
       pendingViews: pendingViews,
       maxStatusChars: _maxFocusedStatusChars,
       maxReadmeChars: _maxFocusedReadmeChars,
+      maxExtraDocChars: _maxFocusedExtraDocChars,
+      maxExtraDocs: _maxFocusedExtraDocs,
     );
 
     final recent = store
@@ -472,7 +485,9 @@ class TelegramProactive {
         .take(12)
         .toList(growable: false);
     if (recent.isNotEmpty) {
-      b.writeln('## Recently suggested tasks for $canonical (avoid repeating launched or identical ones)');
+      b.writeln(
+        '## Recently suggested tasks for $canonical (avoid repeating launched, pending, or recently dismissed ones)',
+      );
       for (final r in recent) {
         b.writeln('- [${r.status}] (${r.project}) ${r.title}');
       }
@@ -489,6 +504,8 @@ class TelegramProactive {
     required List<ProjectViewItem> pendingViews,
     required int maxStatusChars,
     required int maxReadmeChars,
+    required int maxExtraDocChars,
+    required int maxExtraDocs,
   }) {
     b.writeln('### $name');
     if (info != null) {
@@ -516,18 +533,264 @@ class TelegramProactive {
     }
     final folder = projects.resolve(name);
     if (folder != null) {
-      final statusDoc = _readExcerpt('$folder/STATUS.md', maxStatusChars);
-      if (statusDoc != null) {
-        b.writeln('STATUS.md:');
-        b.writeln(statusDoc);
+      final alreadyIncluded = <String>{};
+      final statusPath = '$folder/STATUS.md';
+      if (File(statusPath).existsSync()) {
+        alreadyIncluded.add('status.md');
+        final statusDoc = _readExcerpt(statusPath, maxStatusChars);
+        if (statusDoc != null) {
+          b.writeln('STATUS.md:');
+          b.writeln(statusDoc);
+        }
       }
       final mainDoc = Projects.mainDoc(folder);
-      if (mainDoc != null && mainDoc.text.trim().isNotEmpty) {
-        b.writeln('${mainDoc.name}:');
-        b.writeln(_clip(mainDoc.text.trim(), maxReadmeChars));
+      if (mainDoc != null) {
+        alreadyIncluded.add(mainDoc.name.toLowerCase());
+        if (mainDoc.text.trim().isNotEmpty) {
+          b.writeln('${mainDoc.name}:');
+          b.writeln(extractDocExcerpt(mainDoc.text, maxReadmeChars));
+        }
+      }
+      final extras = _supplementaryPlanningDocs(
+        folder,
+        alreadyIncluded: alreadyIncluded,
+        maxDocs: maxExtraDocs,
+      );
+      for (final doc in extras) {
+        final excerpt = _readExcerpt(doc.path, maxExtraDocChars);
+        if (excerpt != null) {
+          b.writeln('${doc.name}:');
+          b.writeln(excerpt);
+        }
       }
     }
     b.writeln();
+  }
+
+  /// Extracts a compact excerpt capped at [maxChars] that prioritizes roadmap, next-step, pending,
+  /// and active-plan sections over top-of-file changelogs or historical sections.
+  @visibleForTesting
+  static String extractDocExcerpt(String text, int maxChars) {
+    final trimmed = text.trim();
+    if (maxChars <= 0 || trimmed.isEmpty) return '';
+    if (trimmed.length <= maxChars) return trimmed;
+
+    final headingRe = RegExp(r'^#{2,3}\s+.*$', multiLine: true);
+    final matches = headingRe.allMatches(trimmed).toList(growable: false);
+    if (matches.isEmpty) return _clip(trimmed, maxChars);
+
+    final preamble = trimmed.substring(0, matches.first.start).trim();
+    final sections = <({int index, String heading, String body, int score})>[];
+    for (var i = 0; i < matches.length; i++) {
+      final start = matches[i].start;
+      final end = i + 1 < matches.length ? matches[i + 1].start : trimmed.length;
+      final heading = matches[i].group(0)!;
+      final body = trimmed.substring(start, end).trim();
+      sections.add((index: i, heading: heading, body: body, score: _scoreSectionHeading(heading)));
+    }
+
+    final prioritized = sections.where((s) => s.score >= 2).toList()
+      ..sort((a, b) {
+        final cmp = b.score.compareTo(a.score);
+        return cmp != 0 ? cmp : a.index.compareTo(b.index);
+      });
+    if (prioritized.isEmpty) return _clip(trimmed, maxChars);
+
+    final introBudget = (maxChars * 0.30).round().clamp(0, 1200);
+    var introRaw = preamble;
+    if (introRaw.length < 150 && sections.first.score == 1) {
+      introRaw = introRaw.isEmpty ? sections.first.body : '$introRaw\n\n${sections.first.body}';
+    }
+
+    final parts = <String>[];
+    var used = 0;
+    if (introRaw.isNotEmpty && introBudget > 0) {
+      final intro = _clip(introRaw, introBudget);
+      if (intro.isNotEmpty) {
+        parts.add(intro);
+        used = intro.length;
+      }
+    }
+
+    for (var i = 0; i < prioritized.length; i++) {
+      final sep = parts.isEmpty ? 0 : 2;
+      final remaining = maxChars - used - sep;
+      if (remaining < 80) break;
+
+      final currentScore = prioritized[i].score;
+      var sameTierLeft = 0;
+      var sameTierChars = 0;
+      for (var j = i; j < prioritized.length && prioritized[j].score == currentScore; j++) {
+        sameTierLeft++;
+        sameTierChars += prioritized[j].body.length + (j > i ? 2 : 0);
+      }
+
+      final int sliceCap;
+      if (sameTierChars <= remaining) {
+        sliceCap = remaining;
+      } else {
+        final minCap = remaining < 240 ? remaining : 240;
+        sliceCap = (remaining ~/ sameTierLeft).clamp(minCap, remaining);
+      }
+
+      final clipped = _clip(prioritized[i].body, sliceCap);
+      if (clipped.isEmpty) continue;
+      parts.add(clipped);
+      used += sep + clipped.length;
+    }
+
+    if (parts.isEmpty) return _clip(trimmed, maxChars);
+    return _clip(parts.join('\n\n'), maxChars);
+  }
+
+  static int _scoreSectionHeading(String heading) {
+    final norm = _foldLower(heading);
+    const demotedTokens = [
+      'retirad',
+      'obsolet',
+      'hecho reciente',
+      'cambios del ',
+      'cambios desplegados',
+      'cierre de ',
+      'novedades',
+      'historico',
+      'secretos',
+      'comandos rapidos',
+    ];
+    for (final t in demotedTokens) {
+      if (norm.contains(t)) return 0;
+    }
+
+    const highTokens = [
+      'roadmap',
+      'hoja de ruta',
+      'proximos pasos',
+      'siguientes pasos',
+      'siguientes tareas',
+      'next steps',
+      "what's next",
+      'whats next',
+      'siguiente hito',
+      'next milestone',
+      'pendiente',
+      'abiertos',
+      'por hacer',
+      'recomendaciones',
+      'priorizad',
+      'prioridades',
+      'orden recomendado',
+      'lista priorizada',
+      'plan concreto',
+    ];
+    for (final t in highTokens) {
+      if (norm.contains(t)) return 3;
+    }
+
+    if (norm.contains('auditoria') || norm.contains('audit')) return 0;
+
+    const mediumTokens = [
+      'en curso',
+      'in progress',
+      'brechas',
+      'gaps',
+      'huecos',
+      'paridad',
+      'bloque a',
+      ' p0',
+      '(p0',
+      ' p1',
+      '(p1',
+      'checklist',
+      'fases',
+      'fase ',
+      'hitos',
+      'milestones',
+      'plan',
+      'mvp',
+      'monetizacion',
+      'conversion',
+      'embudo',
+      'ventas',
+      'lanzamiento',
+      'release',
+      'todo',
+      'to-do',
+      'backlog',
+      'falta',
+    ];
+    for (final t in mediumTokens) {
+      if (norm.contains(t)) return 2;
+    }
+
+    return 1;
+  }
+
+  static String _foldLower(String s) => s
+      .toLowerCase()
+      .replaceAll('á', 'a')
+      .replaceAll('é', 'e')
+      .replaceAll('í', 'i')
+      .replaceAll('ó', 'o')
+      .replaceAll('ú', 'u')
+      .replaceAll('ü', 'u')
+      .replaceAll('ñ', 'n');
+
+  static List<({String name, String path})> _supplementaryPlanningDocs(
+    String folder, {
+    required Set<String> alreadyIncluded,
+    required int maxDocs,
+  }) {
+    if (maxDocs <= 0) return const [];
+    final dir = Directory(folder);
+    if (!dir.existsSync()) return const [];
+
+    final tier0 = <({int rank, String name, String path})>[];
+    final tier1 = <({DateTime modified, String name, String path})>[];
+
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } on FileSystemException {
+      return const [];
+    }
+
+    for (final e in entries) {
+      if (e is! File) continue;
+      final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      final lower = name.toLowerCase();
+      if (!lower.endsWith('.md') || alreadyIncluded.contains(lower)) continue;
+
+      final tier0Rank = _tier0PlanningDocs.indexOf(lower);
+      if (tier0Rank >= 0) {
+        tier0.add((rank: tier0Rank, name: name, path: e.path));
+        continue;
+      }
+
+      final folded = _foldLower(name);
+      final matchesInclude = _tier1IncludeTokens.any(folded.contains);
+      final matchesExclude = _tier1ExcludeTokens.any(folded.contains);
+      if (matchesInclude && !matchesExclude) {
+        DateTime modified;
+        try {
+          modified = e.statSync().modified;
+        } on FileSystemException {
+          modified = DateTime.fromMillisecondsSinceEpoch(0);
+        }
+        tier1.add((modified: modified, name: name, path: e.path));
+      }
+    }
+
+    tier0.sort((a, b) => a.rank.compareTo(b.rank));
+    tier1.sort((a, b) {
+      final cmp = b.modified.compareTo(a.modified);
+      return cmp != 0 ? cmp : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+
+    final combined = <({String name, String path})>[
+      for (final item in tier0) (name: item.name, path: item.path),
+      for (final item in tier1) (name: item.name, path: item.path),
+    ];
+    return combined.take(maxDocs).toList(growable: false);
   }
 
   static String? _readExcerpt(String path, int maxChars) {
@@ -536,50 +799,68 @@ class TelegramProactive {
     try {
       final text = f.readAsStringSync().trim();
       if (text.isEmpty) return null;
-      return _clip(text, maxChars);
+      return extractDocExcerpt(text, maxChars);
     } catch (_) {
       return null;
     }
   }
 
-  static String _clip(String text, int maxChars) =>
-      text.length <= maxChars ? text : '${text.substring(0, maxChars - 1).trimRight()}…';
+  static String _clip(String text, int maxChars) {
+    if (maxChars <= 0) return '';
+    return text.length <= maxChars ? text : '${text.substring(0, maxChars - 1).trimRight()}…';
+  }
 
   static String _systemPrompt(String language, int maxSuggestions, {String? project}) {
     if (project != null && project.isNotEmpty) {
       return '''
-You are Minerva's proactive task planner. Review ONLY the project "$project" (its STATUS.md, README.md, recent status, stats, pending views/reports, and open to-dos) and recommend up to $maxSuggestions concrete, high-value tasks exclusively for "$project" that can be executed autonomously by a background worker right now.
+You are Minerva's ambitious, product-minded proactive planner. Review ONLY the project "$project" (its STATUS.md, README.md, ROADMAP.md, PARITY_MATRIX.md, planning/gaps docs, recent status, stats, pending views/reports, and open to-dos) and propose up to $maxSuggestions concrete, high-impact next steps exclusively for "$project" that move the product meaningfully forward and can be executed end-to-end by a background worker right now.
 
 Rules:
 - Reply ONLY with a valid JSON array (no markdown fences, no commentary outside JSON).
 - Return at most $maxSuggestions items, or [] if nothing genuinely worthwhile stands out.
 - Every single task MUST belong strictly to "$project" with "project": "$project". Do NOT suggest generic tasks or tasks for any other project.
-- Prefer actionable tasks with clear payoff: pending to-dos, documented next steps in STATUS.md/README.md, unfinished follow-ups, tests/fixes/audits, or high-impact improvements for "$project".
-- Do NOT suggest destructive or irreversible external actions (sending emails/messages, payments, publishing without review) unless framed strictly as preparing a draft/audit.
-- Do NOT repeat tasks already launched or identical to recent proposals for "$project".
+- Prioritize real product progress:
+  - Implementing the next concrete milestone or feature from the roadmap (STATUS.md, README.md, PARITY_MATRIX.md, ROADMAP.md, PLAN.md, *_GAPS.md, or open project to-dos).
+  - Shipping new user-facing features, gameplay/UX upgrades, visual polish, or conversion/monetization/growth improvements with tangible user or business impact.
+  - Packaging, releasing, or deploying a version or milestone that is already built or ready to ship (following the project's safe deploy/release procedure).
+  - Fixing real, active user-facing bugs or critical blockers documented in the project.
+- Strictly avoid conservative busywork / filler:
+  - Do NOT suggest low-value maintenance filler such as "audit recent changes", "update STATUS.md/README.md", "add more unit/regression tests", "soak test", or "read-only review/check of logs" UNLESS there is an explicit, active failure, regression, or critical blocker documented in the project context.
+  - Every proposed task must ship a real deliverable—not merely inspect, review, or write a report—and be executable end-to-end (implement, verify, commit/push, deploy/publish when appropriate).
+  - Portfolio mix rule: when proposing 3 or more tasks for "$project", at least 2 (ideally all of them) MUST be genuine product-advancing actions (new features, roadmap milestones, UX/gameplay/monetization improvements, or releases/deployments)—never a list of audits, doc refreshes, or standalone test suites.
+- Do NOT suggest spending money, destructive data deletion, major breaking migrations, or unsolicited external outreach (cold emails/DMs/public posts without approval); for legitimate launches/outreach, frame as preparing ready-to-publish assets or staging the release only when appropriate, and prefer concrete product/code/release work over passive audits.
+- Do NOT repeat tasks already launched, pending, or recently dismissed for "$project" (treat dismissed tasks as a signal the user did not want that kind of task).
 - Write "title", "why" and "prompt" in $language.
 - Schema of each object:
   - "title": short concise title (max 60 chars).
   - "project": "$project".
-  - "why": 1–2 concise lines explaining why this is worth doing next.
-  - "prompt": complete, self-contained instructions ready to launch a background worker in "$project" (goal, context, constraints, and what done looks like).
+  - "why": 1–2 concise lines explaining the concrete user, product, or business impact of doing this next.
+  - "prompt": complete, self-contained instructions ready to launch a background worker in "$project" end-to-end (goal, context, constraints, verification, and what done looks like).
 ''';
     }
     return '''
-You are Minerva's proactive task planner. Review the user's active projects (their STATUS.md, README.md, recent status, stats, pending views/reports, and open to-dos) plus generic open to-dos, and recommend up to $maxSuggestions concrete, high-value tasks that can be executed autonomously by a background worker right now.
+You are Minerva's ambitious, product-minded proactive planner. Review the user's active projects (their STATUS.md, README.md, ROADMAP.md, PARITY_MATRIX.md, planning/gaps docs, recent status, stats, pending views/reports, and open to-dos) plus generic open to-dos, and propose up to $maxSuggestions concrete, high-impact next steps that move the products meaningfully forward and can be executed end-to-end by a background worker right now.
 
 Rules:
 - Reply ONLY with a valid JSON array (no markdown fences, no commentary outside JSON).
 - Return at most $maxSuggestions items, or [] if nothing genuinely worthwhile stands out.
-- Prefer actionable tasks with clear payoff: pending to-dos, documented next steps in STATUS.md/README.md, unfinished follow-ups, tests/fixes/audits, or high-impact improvements.
-- Do NOT suggest destructive or irreversible external actions (sending emails/messages, payments, publishing without review) unless framed strictly as preparing a draft/audit.
-- Do NOT repeat tasks already launched or identical to recent proposals.
+- Prioritize real product progress:
+  - Implementing the next concrete milestone or feature from the roadmap (STATUS.md, README.md, PARITY_MATRIX.md, ROADMAP.md, PLAN.md, *_GAPS.md, or open project to-dos).
+  - Shipping new user-facing features, gameplay/UX upgrades, visual polish, or conversion/monetization/growth improvements with tangible user or business impact.
+  - Packaging, releasing, or deploying a version or milestone that is already built or ready to ship (following the project's safe deploy/release procedure).
+  - Fixing real, active user-facing bugs or critical blockers documented in the project.
+- Strictly avoid conservative busywork / filler:
+  - Do NOT suggest low-value maintenance filler such as "audit recent changes", "update STATUS.md/README.md", "add more unit/regression tests", "soak test", or "read-only review/check of logs" UNLESS there is an explicit, active failure, regression, or critical blocker documented in the project context.
+  - Every proposed task must ship a real deliverable—not merely inspect, review, or write a report—and be executable end-to-end (implement, verify, commit/push, deploy/publish when appropriate).
+  - Portfolio mix rule: when proposing 3 or more tasks, at least 2 (ideally all of them) MUST be genuine product-advancing actions (new features, roadmap milestones, UX/gameplay/monetization improvements, or releases/deployments)—never a list of audits, doc refreshes, or standalone test suites.
+- Do NOT suggest spending money, destructive data deletion, major breaking migrations, or unsolicited external outreach (cold emails/DMs/public posts without approval); for legitimate launches/outreach, frame as preparing ready-to-publish assets or staging the release only when appropriate, and prefer concrete product/code/release work over passive audits.
+- Do NOT repeat tasks already launched, pending, or recently dismissed (treat dismissed tasks as a signal the user did not want that kind of task).
 - Write "title", "why" and "prompt" in $language.
 - Schema of each object:
   - "title": short concise title (max 60 chars).
   - "project": exact project folder name from the list, or "" if generic.
-  - "why": 1–2 concise lines explaining why this is worth doing next.
-  - "prompt": complete, self-contained instructions ready to launch a background worker (goal, context, constraints, and what done looks like).
+  - "why": 1–2 concise lines explaining the concrete user, product, or business impact of doing this next.
+  - "prompt": complete, self-contained instructions ready to launch a background worker end-to-end (goal, context, constraints, verification, and what done looks like).
 ''';
   }
 
