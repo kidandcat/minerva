@@ -70,32 +70,41 @@ internal interface VoiceAudioPlatform {
     fun requestCommunicationFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult
     fun requestPlaybackFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult
     fun abandonFocus()
+    fun enterCommunicationMode()
     fun startDuplex(rate: Int): String
     fun startPlaybackOnly(rate: Int)
-    fun stopMicReleaseCommunicationMode()
+    fun stopMicKeepCommunicationMode()
     fun stopAllHardware(releaseMode: Boolean)
     fun describeCurrent(): String
     fun onInterruptedChanged(active: Boolean, permanent: Boolean)
 }
 
 /**
- * Pure state machine governing Android audio focus, telephony/VoIP call yielding, and mic-mute
- * teardown for [VoiceAudio].
+ * Pure state machine governing Android audio focus, telephony/VoIP call yielding, and foreground
+ * call-channel retention for [VoiceAudio].
  *
- * Keeps `MODE_IN_COMMUNICATION` strictly while Minerva is actively listening (unmuted and not
- * interrupted), yields immediately to `MODE_NORMAL` with hardware released on incoming calls or
- * mute, and resumes cleanly when the call finishes unless the user muted Minerva manually.
+ * Keeps `MODE_IN_COMMUNICATION` and `USAGE_VOICE_COMMUNICATION` active across mic mute/unmute
+ * while Minerva is in the foreground (stopping `AudioRecord` cleanly when muted), yields
+ * immediately to `MODE_NORMAL` with hardware released on incoming calls or focus loss, and
+ * releases `MODE_IN_COMMUNICATION` cleanly when muted and idle in the background or on close.
  */
-internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
+internal class VoiceAudioController(
+    private val platform: VoiceAudioPlatform,
+    initialForeground: Boolean = true,
+) {
     var started: Boolean = false
         private set
     var playRate: Int = 0
         private set
     var micMuted: Boolean = false
         private set
+    var inForeground: Boolean = initialForeground
+        private set
     var duplexActive: Boolean = false
         private set
     var playbackOnlyActive: Boolean = false
+        private set
+    var communicationStandby: Boolean = false
         private set
 
     private var holdingFocus = false
@@ -113,15 +122,24 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
     fun start(rate: Int): String {
         if (started && rate == playRate) {
             if (duplexActive) return platform.describeCurrent()
-            if (micMuted) return "android audio muted (idle)"
+            if (micMuted) {
+                if (playbackOnlyActive || communicationStandby) {
+                    return "android audio muted (call channel)"
+                }
+                if (isInterrupted) return deferredDescription()
+                if (inForeground) return activateMutedCommunicationStandby()
+                return "android audio muted (idle)"
+            }
             if (isInterrupted) return deferredDescription()
             return activateDuplex(throwOnError = true)
         }
 
         if (started) {
-            platform.stopAllHardware(releaseMode = duplexActive)
+            val keepMode = inForeground || !micMuted
+            platform.stopAllHardware(releaseMode = !keepMode)
             duplexActive = false
             playbackOnlyActive = false
+            if (!keepMode) communicationStandby = false
             playRate = rate
         } else {
             started = true
@@ -130,17 +148,24 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
             permanentFocusLoss = false
             focusLostDuringCallMode = false
             interruptedByMode = false
+            communicationStandby = false
             platform.registerModeListener(::onModeChanged)
         }
 
         if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
             interruptedByMode = true
             emitInterrupted(active = true, permanent = false)
             return deferredDescription()
         }
 
         if (micMuted) {
+            if (inForeground) {
+                return activateMutedCommunicationStandby()
+            }
             releaseFocusIfHeld()
+            communicationStandby = false
             emitInterrupted(active = false, permanent = false)
             return "android audio muted (idle)"
         }
@@ -159,19 +184,33 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
             if (duplexActive) {
                 duplexActive = false
                 if (isPlayingNow) {
-                    platform.stopMicReleaseCommunicationMode()
+                    platform.stopMicKeepCommunicationMode()
                     playbackOnlyActive = true
+                    communicationStandby = false
+                } else if (inForeground) {
+                    platform.stopAllHardware(releaseMode = false)
+                    communicationStandby = true
                 } else {
                     platform.stopAllHardware(releaseMode = true)
+                    communicationStandby = false
                     releaseFocusIfHeld()
                 }
             } else if (!playbackOnlyActive) {
-                releaseFocusIfHeld()
-                interruptedByFocus = false
-                permanentFocusLoss = false
-                focusLostDuringCallMode = false
-                if (!interruptedByMode) {
-                    emitInterrupted(active = false, permanent = false)
+                if (isInterrupted) {
+                    communicationStandby = false
+                    releaseFocusIfHeld()
+                    interruptedByFocus = false
+                    permanentFocusLoss = false
+                    focusLostDuringCallMode = false
+                    if (!interruptedByMode) {
+                        emitInterrupted(active = false, permanent = false)
+                    }
+                } else if (inForeground) {
+                    activateMutedCommunicationStandby()
+                } else {
+                    platform.stopAllHardware(releaseMode = true)
+                    communicationStandby = false
+                    releaseFocusIfHeld()
                 }
             }
             return
@@ -199,10 +238,56 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
         if (playbackOnlyActive) {
             platform.stopAllHardware(releaseMode = false)
             playbackOnlyActive = false
-            releaseFocusIfHeld()
+            if (!holdingCommunicationFocus) {
+                releaseFocusIfHeld()
+            }
         }
 
+        communicationStandby = false
         activateDuplex(throwOnError = false)
+    }
+
+    fun setForeground(foreground: Boolean, isPlayingNow: Boolean) {
+        val wasForeground = inForeground
+        inForeground = foreground
+        if (!started) return
+
+        if (!foreground) {
+            if (micMuted && !playbackOnlyActive && !isPlayingNow && (communicationStandby || holdingFocus)) {
+                platform.stopAllHardware(releaseMode = true)
+                communicationStandby = false
+                releaseFocusIfHeld()
+            }
+            return
+        }
+
+        if (platform.currentMode() == AudioModeState.CALL) {
+            interruptedByMode = true
+            emitInterrupted(active = true, permanent = false)
+            return
+        }
+        if (interruptedByMode) {
+            interruptedByMode = false
+            if (focusLostDuringCallMode) {
+                focusLostDuringCallMode = false
+                interruptedByFocus = false
+                permanentFocusLoss = false
+            }
+        }
+        if (!wasForeground && permanentFocusLoss) {
+            interruptedByFocus = false
+            permanentFocusLoss = false
+            focusLostDuringCallMode = false
+        }
+        if (interruptedByFocus) return
+
+        if (micMuted) {
+            if (!playbackOnlyActive && !communicationStandby) {
+                activateMutedCommunicationStandby()
+            }
+        } else if (!duplexActive) {
+            activateDuplex(throwOnError = false)
+        }
     }
 
     fun onFocusChanged(event: FocusEvent) {
@@ -219,6 +304,7 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                 platform.stopAllHardware(releaseMode = true)
                 duplexActive = false
                 playbackOnlyActive = false
+                communicationStandby = false
                 emitInterrupted(active = true, permanent = false)
             }
             FocusEvent.LOSS -> {
@@ -232,6 +318,7 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                 platform.stopAllHardware(releaseMode = true)
                 duplexActive = false
                 playbackOnlyActive = false
+                communicationStandby = false
                 releaseFocusIfHeld()
                 emitInterrupted(active = true, permanent = !inCall)
             }
@@ -243,9 +330,14 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                     interruptedByMode = false
                 }
                 if (micMuted) {
-                    releaseFocusIfHeld()
-                    if (!interruptedByMode) {
-                        emitInterrupted(active = false, permanent = false)
+                    if (!interruptedByMode && inForeground) {
+                        activateMutedCommunicationStandby()
+                    } else {
+                        communicationStandby = false
+                        releaseFocusIfHeld()
+                        if (!interruptedByMode) {
+                            emitInterrupted(active = false, permanent = false)
+                        }
                     }
                     return
                 }
@@ -264,6 +356,7 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                 platform.stopAllHardware(releaseMode = true)
                 duplexActive = false
                 playbackOnlyActive = false
+                communicationStandby = false
                 emitInterrupted(active = true, permanent = false)
             }
             AudioModeState.NORMAL -> {
@@ -275,8 +368,13 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                     permanentFocusLoss = false
                 }
                 if (micMuted) {
-                    releaseFocusIfHeld()
-                    emitInterrupted(active = false, permanent = false)
+                    if (!interruptedByFocus && inForeground) {
+                        activateMutedCommunicationStandby()
+                    } else {
+                        communicationStandby = false
+                        releaseFocusIfHeld()
+                        emitInterrupted(active = false, permanent = false)
+                    }
                 } else if (!interruptedByFocus) {
                     activateDuplex(throwOnError = false)
                 }
@@ -292,23 +390,31 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
         if (!started || isInterrupted) return false
         if (duplexActive || playbackOnlyActive) return true
         if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
             interruptedByMode = true
             emitInterrupted(active = true, permanent = false)
             return false
         }
         if (micMuted) {
             if (!holdingFocus) {
-                val res = platform.requestPlaybackFocus(::onFocusChanged)
+                val res = if (inForeground) {
+                    platform.requestCommunicationFocus(::onFocusChanged)
+                } else {
+                    platform.requestPlaybackFocus(::onFocusChanged)
+                }
                 if (res != FocusResult.GRANTED) return false
                 holdingFocus = true
-                holdingCommunicationFocus = false
+                holdingCommunicationFocus = inForeground
             }
             try {
                 platform.startPlaybackOnly(playRate)
                 playbackOnlyActive = true
+                communicationStandby = false
                 return true
             } catch (_: Exception) {
                 platform.stopAllHardware(releaseMode = true)
+                communicationStandby = false
                 releaseFocusIfHeld()
                 return false
             }
@@ -317,17 +423,24 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
         return duplexActive
     }
 
-    /** Releases playback-only track and audio focus once speech drains while mic is muted. */
+    /** Closes the playback-only track after speech drains while muted, keeping call mode in foreground. */
     fun onPlaybackDrained() {
         if (!started || !micMuted || !playbackOnlyActive) return
-        platform.stopAllHardware(releaseMode = true)
         playbackOnlyActive = false
-        releaseFocusIfHeld()
+        if (inForeground) {
+            platform.stopAllHardware(releaseMode = false)
+            activateMutedCommunicationStandby()
+        } else {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
+            releaseFocusIfHeld()
+        }
     }
 
-    /** Retries opening full-duplex when returning to the foreground if audio is unmuted and clear. */
+    /** Retries opening full-duplex or muted call-channel standby when returning to the foreground. */
     fun onAppResumed() {
-        if (!started || micMuted || duplexActive) return
+        inForeground = true
+        if (!started) return
         if (platform.currentMode() == AudioModeState.CALL) {
             interruptedByMode = true
             emitInterrupted(active = true, permanent = false)
@@ -341,7 +454,12 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
                 permanentFocusLoss = false
             }
         }
-        if (!interruptedByFocus) {
+        if (interruptedByFocus) return
+        if (micMuted) {
+            if (!playbackOnlyActive && !communicationStandby) {
+                activateMutedCommunicationStandby()
+            }
+        } else if (!duplexActive) {
             activateDuplex(throwOnError = false)
         }
     }
@@ -352,6 +470,7 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
         platform.stopAllHardware(releaseMode = true)
         duplexActive = false
         playbackOnlyActive = false
+        communicationStandby = false
         releaseFocusIfHeld()
         interruptedByFocus = false
         permanentFocusLoss = false
@@ -361,41 +480,46 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
         reportedPermanent = false
     }
 
-    private fun activateDuplex(throwOnError: Boolean): String {
+    private fun activateMutedCommunicationStandby(): String {
         if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
             interruptedByMode = true
             emitInterrupted(active = true, permanent = false)
             return deferredDescription()
         }
-        if (!holdingFocus || !holdingCommunicationFocus) {
-            releaseFocusIfHeld()
-            when (platform.requestCommunicationFocus(::onFocusChanged)) {
-                FocusResult.GRANTED -> {
-                    holdingFocus = true
-                    holdingCommunicationFocus = true
-                    interruptedByFocus = false
-                    permanentFocusLoss = false
-                    focusLostDuringCallMode = false
-                }
-                FocusResult.DELAYED -> {
-                    holdingFocus = true
-                    holdingCommunicationFocus = true
-                    interruptedByFocus = true
-                    permanentFocusLoss = false
-                    emitInterrupted(active = true, permanent = false)
-                    return deferredDescription()
-                }
-                FocusResult.FAILED -> {
-                    holdingFocus = false
-                    holdingCommunicationFocus = false
-                    interruptedByFocus = true
-                    permanentFocusLoss = true
-                    emitInterrupted(active = true, permanent = true)
-                    return deferredDescription()
-                }
-            }
+        if (!ensureCommunicationFocus()) {
+            return deferredDescription()
         }
         if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
+            interruptedByMode = true
+            emitInterrupted(active = true, permanent = false)
+            return deferredDescription()
+        }
+        platform.enterCommunicationMode()
+        duplexActive = false
+        playbackOnlyActive = false
+        communicationStandby = true
+        emitInterrupted(active = false, permanent = false)
+        return "android audio muted (call channel)"
+    }
+
+    private fun activateDuplex(throwOnError: Boolean): String {
+        if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
+            interruptedByMode = true
+            emitInterrupted(active = true, permanent = false)
+            return deferredDescription()
+        }
+        if (!ensureCommunicationFocus()) {
+            return deferredDescription()
+        }
+        if (platform.currentMode() == AudioModeState.CALL) {
+            platform.stopAllHardware(releaseMode = true)
+            communicationStandby = false
             interruptedByMode = true
             emitInterrupted(active = true, permanent = false)
             return deferredDescription()
@@ -404,18 +528,53 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
             val desc = platform.startDuplex(playRate)
             duplexActive = true
             playbackOnlyActive = false
+            communicationStandby = false
             emitInterrupted(active = false, permanent = false)
             desc
         } catch (e: Exception) {
             platform.stopAllHardware(releaseMode = true)
             duplexActive = false
             playbackOnlyActive = false
+            communicationStandby = false
             releaseFocusIfHeld()
             if (throwOnError) throw e
             interruptedByFocus = true
             permanentFocusLoss = true
             emitInterrupted(active = true, permanent = true)
             deferredDescription()
+        }
+    }
+
+    private fun ensureCommunicationFocus(): Boolean {
+        if (holdingFocus && holdingCommunicationFocus) return true
+        releaseFocusIfHeld()
+        return when (platform.requestCommunicationFocus(::onFocusChanged)) {
+            FocusResult.GRANTED -> {
+                holdingFocus = true
+                holdingCommunicationFocus = true
+                interruptedByFocus = false
+                permanentFocusLoss = false
+                focusLostDuringCallMode = false
+                true
+            }
+            FocusResult.DELAYED -> {
+                holdingFocus = true
+                holdingCommunicationFocus = true
+                interruptedByFocus = true
+                permanentFocusLoss = false
+                communicationStandby = false
+                emitInterrupted(active = true, permanent = false)
+                false
+            }
+            FocusResult.FAILED -> {
+                holdingFocus = false
+                holdingCommunicationFocus = false
+                interruptedByFocus = true
+                permanentFocusLoss = true
+                communicationStandby = false
+                emitInterrupted(active = true, permanent = true)
+                false
+            }
         }
     }
 
@@ -448,11 +607,15 @@ internal class VoiceAudioController(private val platform: VoiceAudioPlatform) {
  * animation), "idle" when the playback queue drains or is stopped, and "interrupted" when a
  * cellular/VoIP call or audio focus loss suspends or restores the audio path.
  *
- * Uses `MODE_IN_COMMUNICATION` on the loudspeaker while actively listening so the phone's hardware
- * echo canceller lets the user talk over Minerva, and immediately drops back to `MODE_NORMAL` with
- * all audio hardware released on incoming calls or while the microphone is muted.
+ * Always uses the voice-communication channel (`MODE_IN_COMMUNICATION`,
+ * `USAGE_VOICE_COMMUNICATION`, `STREAM_VOICE_CALL`) on the loudspeaker while active in the
+ * foreground so muting/unmuting never flips between call and media channels, and releases
+ * `MODE_IN_COMMUNICATION` cleanly on incoming calls, focus loss, background-muted idle, or close.
  */
-class VoiceAudio(context: Context) : EventChannel.StreamHandler {
+class VoiceAudio(
+    context: Context,
+    initialForeground: Boolean = true,
+) : EventChannel.StreamHandler {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val main = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { runnable -> main.post(runnable) }
@@ -464,6 +627,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var activePlayRate = 0
+    private var communicationModeActive = false
     private var micThread: Thread? = null
     private var playThread: Thread? = null
     @Volatile private var micRunning = false
@@ -482,6 +646,27 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     /** When what was written to the track so far will have been heard (elapsedRealtime, ms). */
     @Volatile private var playEndsAt = 0L
     @Volatile private var pausedAt = 0L
+
+    private fun voiceCommunicationAttributes(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    private fun enterCommunicationModeLocked() {
+        if (communicationModeActive && audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) return
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = true
+        communicationModeActive = true
+    }
+
+    private fun clearCommunicationModeLocked() {
+        if (!communicationModeActive) return
+        communicationModeActive = false
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = false
+        audioManager.mode = AudioManager.MODE_NORMAL
+    }
 
     private val platform = object : VoiceAudioPlatform {
         override fun currentMode(): AudioModeState = classifyAudioMode(audioManager.mode)
@@ -508,48 +693,35 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             }
         }
 
-        override fun requestCommunicationFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            return requestFocusInternal(
+        override fun requestCommunicationFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult =
+            requestFocusInternal(
                 focusGain = AudioManager.AUDIOFOCUS_GAIN,
-                attrs = attrs,
+                attrs = voiceCommunicationAttributes(),
                 legacyStream = AudioManager.STREAM_VOICE_CALL,
                 acceptsDelayed = true,
                 onFocusChanged = onFocusChanged,
             )
-        }
 
-        override fun requestPlaybackFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult {
-            val usage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                AudioAttributes.USAGE_ASSISTANT
-            } else {
-                AudioAttributes.USAGE_MEDIA
-            }
-            val attrs = AudioAttributes.Builder()
-                .setUsage(usage)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            return requestFocusInternal(
-                focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
-                attrs = attrs,
-                legacyStream = AudioManager.STREAM_MUSIC,
+        override fun requestPlaybackFocus(onFocusChanged: (FocusEvent) -> Unit): FocusResult =
+            requestFocusInternal(
+                focusGain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                attrs = voiceCommunicationAttributes(),
+                legacyStream = AudioManager.STREAM_VOICE_CALL,
                 acceptsDelayed = false,
                 onFocusChanged = onFocusChanged,
             )
-        }
 
         override fun abandonFocus() {
             abandonFocusInternal()
         }
 
+        override fun enterCommunicationMode() = enterCommunicationModeLocked()
+
         override fun startDuplex(rate: Int): String = startDuplexHardwareLocked(rate)
 
         override fun startPlaybackOnly(rate: Int) = startPlaybackOnlyHardwareLocked(rate)
 
-        override fun stopMicReleaseCommunicationMode() = stopMicAndReleaseModeLocked()
+        override fun stopMicKeepCommunicationMode() = stopMicKeepCommunicationModeLocked()
 
         override fun stopAllHardware(releaseMode: Boolean) = stopAllHardwareLocked(releaseMode)
 
@@ -560,7 +732,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         }
     }
 
-    private val controller = VoiceAudioController(platform)
+    private val controller = VoiceAudioController(platform, initialForeground = initialForeground)
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         sink = events
@@ -579,13 +751,19 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         controller.start(rate)
     }
 
-    /** Mutes or unmutes microphone capture, releasing `MODE_IN_COMMUNICATION` whenever muted. */
+    /** Mutes or unmutes microphone capture while staying on the call channel in the foreground. */
     fun setMicMuted(muted: Boolean) = synchronized(stateLock) {
         val isPlayingNow = playing || queue.isNotEmpty()
         controller.setMicMuted(muted, isPlayingNow)
     }
 
-    /** Retries audio activation if the app returns to the foreground while unmuted and not in a call. */
+    /** Updates whether a Minerva Activity is visible in the foreground. */
+    fun setForeground(foreground: Boolean) = synchronized(stateLock) {
+        val isPlayingNow = playing || queue.isNotEmpty()
+        controller.setForeground(foreground, isPlayingNow)
+    }
+
+    /** Retries audio activation if the app returns to the foreground and is not in a call. */
     fun onAppResumed() = synchronized(stateLock) {
         controller.onAppResumed()
     }
@@ -651,9 +829,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     private fun startDuplexHardwareLocked(rate: Int): String {
         stopAllHardwareLocked(releaseMode = false)
         activePlayRate = rate
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = true
+        enterCommunicationModeLocked()
 
         val minRec = AudioRecord.getMinBufferSize(MIC_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         val rec = AudioRecord(
@@ -662,9 +838,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         )
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-            audioManager.mode = AudioManager.MODE_NORMAL
+            clearCommunicationModeLocked()
             throw IllegalStateException("the microphone could not be opened")
         }
         record = rec
@@ -680,13 +854,14 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             .setSampleRate(rate)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
         val minPlay = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        track = AudioTrack(attributes, format, max(minPlay, rate / 5 * 4), AudioTrack.MODE_STREAM, rec.audioSessionId)
-            .also { it.play() }
+        track = AudioTrack(
+            voiceCommunicationAttributes(),
+            format,
+            max(minPlay, rate / 5 * 4),
+            AudioTrack.MODE_STREAM,
+            rec.audioSessionId,
+        ).also { it.play() }
 
         micRunning = true
         playRunning = true
@@ -699,23 +874,15 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
     private fun startPlaybackOnlyHardwareLocked(rate: Int) {
         stopAllHardwareLocked(releaseMode = false)
         activePlayRate = rate
-        val usage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioAttributes.USAGE_ASSISTANT
-        } else {
-            AudioAttributes.USAGE_MEDIA
-        }
+        enterCommunicationModeLocked()
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
             .setSampleRate(rate)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        val attributes = AudioAttributes.Builder()
-            .setUsage(usage)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
         val minPlay = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         track = AudioTrack(
-            attributes,
+            voiceCommunicationAttributes(),
             format,
             max(minPlay, rate / 5 * 4),
             AudioTrack.MODE_STREAM,
@@ -726,7 +893,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
         playThread = Thread(::playLoop, "minerva-play").also { it.start() }
     }
 
-    private fun stopMicAndReleaseModeLocked() {
+    private fun stopMicKeepCommunicationModeLocked() {
         micRunning = false
         val rec = record
         record = null
@@ -736,9 +903,6 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             } catch (_: IllegalStateException) {
             }
         }
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
-        audioManager.mode = AudioManager.MODE_NORMAL
 
         val thread = micThread
         micThread = null
@@ -791,9 +955,7 @@ class VoiceAudio(context: Context) : EventChannel.StreamHandler {
             }
         }
         if (releaseMode) {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-            audioManager.mode = AudioManager.MODE_NORMAL
+            clearCommunicationModeLocked()
         }
 
         val mt = micThread

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.RoundedCorner
@@ -47,6 +48,7 @@ class AssistActivity : FlutterActivity() {
         // overlayActive=true on its very first frame and never flashes an opaque black screen.
         MinervaEngine.prepareAssistLaunch(fromKeyguard)
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_VOICE_CALL
         disableTransitionAnimation(open = true)
         configureTransparentEdgeToEdgeWindow()
         observeHardwareCorners()
@@ -67,6 +69,7 @@ class AssistActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        MinervaEngine.onAssistActivityStarted(this)
     }
 
     override fun onResume() {
@@ -75,6 +78,7 @@ class AssistActivity : FlutterActivity() {
         awaitingSystemDialog = false
         configureTransparentEdgeToEdgeWindow()
         window.decorView.requestApplyInsets()
+        MinervaEngine.onAssistActivityResumed(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -84,6 +88,10 @@ class AssistActivity : FlutterActivity() {
 
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        MinervaEngine.onAssistActivityStopped(
+            this,
+            transient = isChangingConfigurations || expandingToApp,
+        )
         super.onStop()
         // Dismiss cleanly if the user pressed Home, switched apps, or locked the screen so the
         // transparent overlay never lingers invisibly or keeps the mic open in the background.

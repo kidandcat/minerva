@@ -123,7 +123,7 @@ See [Build and run](#build-and-run) for development, the login service and the r
   **Primary** desktop). Includes a **frameless transparent digital assistant overlay** (real Flutter
   presence shader + screen perimeter glow over any app or the lock screen), a persistent silent
   listening notification with one-tap Mute, **automatic audio yielding on incoming cellular/VoIP calls
-  and mic mute** (releasing `MODE_IN_COMMUNICATION` cleanly for phone, WhatsApp and Telegram calls),
+  and mic mute** (keeping the call audio channel while in the foreground and releasing `MODE_IN_COMMUNICATION` cleanly for phone, WhatsApp and Telegram calls, background-muted idle, or close),
   and full accessibility-based phone control (`phone_ui_tree`, `phone_click`, `phone_type`,
   `phone_batch`, `phone_screen`…).
 - **Bidirectional phone calls via Bluetooth HFP + Gemini Live (`hardware/minerva-hfp`)**: optional

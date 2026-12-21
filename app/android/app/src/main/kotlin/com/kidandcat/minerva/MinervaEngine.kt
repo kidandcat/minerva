@@ -46,8 +46,10 @@ object MinervaEngine {
     private var listeningNotification: MethodChannel? = null
 
     private var mainActivity: MainActivity? = null
+    private var mainActivityStarted = false
     private var mainActivityResumed = false
     private var activeAssist: AssistActivity? = null
+    private var assistActivityStarted = false
     private var pendingStart: Pair<Int, MethodChannel.Result>? = null
     private var pendingContacts: PendingContactsRequest? = null
     private var initialLink: String? = null
@@ -63,6 +65,9 @@ object MinervaEngine {
     private var overlayActive = false
     private var overlayFromKeyguard = false
     private var cornerRadii: List<Double> = listOf(0.0, 0.0, 0.0, 0.0)
+
+    private val isInForeground: Boolean
+        get() = mainActivityStarted || assistActivityStarted
 
     private val currentActivity: Activity?
         get() = activeAssist ?: mainActivity
@@ -98,7 +103,8 @@ object MinervaEngine {
 
         val eng = FlutterEngine(app)
         val messenger = eng.dartExecutor.binaryMessenger
-        val voice = VoiceAudio(app)
+        val voice = VoiceAudio(app, initialForeground = isInForeground)
+        voice.setForeground(isInForeground)
         audio = voice
 
         EventChannel(messenger, "minerva/audio_events").setStreamHandler(voice)
@@ -376,8 +382,15 @@ object MinervaEngine {
         if (dartReady) links?.invokeMethod("link", link) else initialLink = link
     }
 
+    fun onMainActivityStarted(activity: MainActivity) {
+        mainActivity = activity
+        mainActivityStarted = true
+        audio?.setForeground(isInForeground)
+    }
+
     fun onMainActivityResumed(activity: MainActivity, fromAssist: Boolean, expandedFromOverlay: Boolean) {
         mainActivity = activity
+        mainActivityStarted = true
         mainActivityResumed = true
         appSessionOwned = true
         overlayActive = false
@@ -413,10 +426,18 @@ object MinervaEngine {
         }
     }
 
+    fun onMainActivityStopped(activity: MainActivity, transient: Boolean) {
+        if (mainActivity === activity && !transient) {
+            mainActivityStarted = false
+            audio?.setForeground(isInForeground)
+        }
+    }
+
     fun detachActivity(activity: MainActivity, finishing: Boolean) {
         if (mainActivity !== activity) return
         mainActivity = null
         mainActivityResumed = false
+        mainActivityStarted = false
         if (finishing) {
             if (activeAssist == null) {
                 pendingContacts?.let { req ->
@@ -447,6 +468,26 @@ object MinervaEngine {
     fun prepareAssistLaunch(fromKeyguard: Boolean) {
         overlayActive = true
         overlayFromKeyguard = fromKeyguard
+    }
+
+    fun onAssistActivityStarted(activity: AssistActivity) {
+        activeAssist = activity
+        assistActivityStarted = true
+        audio?.setForeground(isInForeground)
+    }
+
+    fun onAssistActivityResumed(activity: AssistActivity) {
+        if (activeAssist === activity) {
+            assistActivityStarted = true
+            audio?.onAppResumed()
+        }
+    }
+
+    fun onAssistActivityStopped(activity: AssistActivity, transient: Boolean) {
+        if (activeAssist === activity && !transient) {
+            assistActivityStarted = false
+            audio?.setForeground(isInForeground)
+        }
     }
 
     /**
@@ -491,14 +532,20 @@ object MinervaEngine {
     fun onAssistHide(activity: AssistActivity, suspend: Boolean) {
         if (activeAssist !== activity) return
         activeAssist = null
+        assistActivityStarted = false
         overlayActive = false
         overlayFromKeyguard = false
         if (dartReady) {
             assist?.invokeMethod("assist_hide", mapOf("suspend" to suspend))
+            if (!suspend) {
+                audio?.setForeground(isInForeground)
+            }
         } else if (suspend) {
             audio?.release()
             activeNotification = null
             appContext?.let { LinkService.stop(it) }
+        } else {
+            audio?.setForeground(isInForeground)
         }
     }
 

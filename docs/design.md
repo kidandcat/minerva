@@ -962,6 +962,10 @@ works on the desktop; it uses the phone when the user asks for something there.
   calls are logged (last 20 views) and replayed: to the phone when it joins, to the desktop when it leaves.
 - **Phone audio** (`VoiceAudio.kt`): `AudioRecord` with the `VOICE_COMMUNICATION` source at 16 kHz and an
   `AudioTrack` for voice communication on the loudspeaker, so the platform's echo processing allows barge-in.
+  `MainActivity` and `AssistActivity` pin `volumeControlStream` to `STREAM_VOICE_CALL`, and `VoiceAudio` keeps
+  `MODE_IN_COMMUNICATION` / `USAGE_VOICE_COMMUNICATION` across foreground mic mute/unmute (stopping `AudioRecord`
+  when muted) so volume controls and TTS never jump to the media channel; it releases `MODE_IN_COMMUNICATION`
+  cleanly on incoming cellular/VoIP calls, focus loss, background-muted idle, or app close.
   The phone reports `idle{n}` when the voice it got has played, which ends the desktop's "speaking" state.
 - **Multi-Minerva on mobile** (`phone_hosts.dart`, `audio_floor.dart`, `remote_multi_view.dart`): the phone can
   pair with N desktop Minervas simultaneously (each with its own `RemoteAssistant` connection). `PhoneHostStore`

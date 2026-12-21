@@ -3,6 +3,7 @@ package com.kidandcat.minerva
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -38,6 +39,7 @@ class MainActivity : FlutterActivity() {
         val showOverLock = intent?.getBooleanExtra(EXTRA_SHOW_WHEN_LOCKED, false) == true ||
             (launchedFromAssist && km?.isKeyguardLocked == true)
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_VOICE_CALL
         if (showOverLock) applyLockScreenFlags(true)
         MinervaEngine.attachActivity(this, link = link, fromAssist = launchedFromAssist)
     }
@@ -83,6 +85,7 @@ class MainActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        MinervaEngine.onMainActivityStarted(this)
     }
 
     override fun onResume() {
@@ -110,6 +113,10 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (showingOverLock) applyLockScreenFlags(false)
+        MinervaEngine.onMainActivityStopped(
+            this,
+            transient = isChangingConfigurations || recreatingForEngine,
+        )
         super.onStop()
     }
 

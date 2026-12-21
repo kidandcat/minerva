@@ -731,7 +731,7 @@ void main() {
       await pumpEventQueue();
       expect(backend.micMuteCalls.last, isFalse);
 
-      // User mutes mic -> backend immediately receives setMicMuted(true) to release MODE_IN_COMMUNICATION.
+      // User mutes mic -> backend immediately receives setMicMuted(true) to stop mic capture while keeping the call channel.
       a.toggleMicMute();
       await pumpEventQueue();
       expect(a.micMuted, isTrue);

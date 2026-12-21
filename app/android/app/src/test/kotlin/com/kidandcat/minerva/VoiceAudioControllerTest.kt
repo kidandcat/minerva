@@ -61,6 +61,12 @@ private class FakeVoiceAudioPlatform(
         log.add("abandonFocus")
     }
 
+    override fun enterCommunicationMode() {
+        inCommunicationMode = true
+        mode = AudioModeState.IN_COMMUNICATION
+        log.add("enterCommunicationMode")
+    }
+
     override fun startDuplex(rate: Int): String {
         if (failDuplexStart) throw IllegalStateException("mic busy")
         duplexOpen = true
@@ -74,16 +80,15 @@ private class FakeVoiceAudioPlatform(
     override fun startPlaybackOnly(rate: Int) {
         duplexOpen = false
         playbackOnlyOpen = true
-        inCommunicationMode = false
+        inCommunicationMode = true
+        mode = AudioModeState.IN_COMMUNICATION
         log.add("startPlaybackOnly:$rate")
     }
 
-    override fun stopMicReleaseCommunicationMode() {
+    override fun stopMicKeepCommunicationMode() {
         duplexOpen = false
         playbackOnlyOpen = true
-        inCommunicationMode = false
-        if (mode == AudioModeState.IN_COMMUNICATION) mode = AudioModeState.NORMAL
-        log.add("stopMicReleaseMode")
+        log.add("stopMicKeepMode")
     }
 
     override fun stopAllHardware(releaseMode: Boolean) {
@@ -210,9 +215,10 @@ class VoiceAudioControllerTest {
         assertTrue(ctrl.isInterrupted)
         assertEquals(listOf(true to true), platform.interruptionEvents)
 
-        // Dart mutes Minerva in response to permanent loss, then user later unmutes.
+        // Dart mutes Minerva in response to permanent loss: must NOT steal MODE_IN_COMMUNICATION back.
         ctrl.setMicMuted(muted = true, isPlayingNow = false)
         assertFalse(platform.inCommunicationMode)
+        assertFalse(ctrl.communicationStandby)
 
         ctrl.setMicMuted(muted = false, isPlayingNow = false)
         assertTrue(ctrl.duplexActive)
@@ -245,7 +251,7 @@ class VoiceAudioControllerTest {
     }
 
     @Test
-    fun manualMuteDuringCallPreventsAutoResumeWhenCallEnds() {
+    fun manualMuteDuringCallPreventsAutoResumeWhenCallEndsInBackground() {
         val platform = FakeVoiceAudioPlatform()
         val ctrl = VoiceAudioController(platform)
 
@@ -253,7 +259,8 @@ class VoiceAudioControllerTest {
         platform.dispatchMode(AudioModeState.CALL)
         platform.dispatchFocus(FocusEvent.LOSS_TRANSIENT)
 
-        // User manually mutes Minerva while on the call.
+        // Dialer backgrounds Minerva while the user manually mutes Minerva on the call.
+        ctrl.setForeground(foreground = false, isPlayingNow = false)
         ctrl.setMicMuted(muted = true, isPlayingNow = false)
         assertFalse(platform.focusHeld)
 
@@ -261,13 +268,36 @@ class VoiceAudioControllerTest {
         platform.dispatchMode(AudioModeState.NORMAL)
         platform.dispatchFocus(FocusEvent.GAIN)
         assertFalse(ctrl.duplexActive)
+        assertFalse(ctrl.communicationStandby)
         assertFalse(platform.inCommunicationMode)
         assertFalse(platform.focusHeld)
         assertFalse(ctrl.isInterrupted)
     }
 
     @Test
-    fun micMuteReleasesCommunicationModeWhenIdleAndUsesNormalModeForPlayback() {
+    fun manualMuteDuringCallEntersCallChannelStandbyWhenForegroundedAfterCall() {
+        val platform = FakeVoiceAudioPlatform()
+        val ctrl = VoiceAudioController(platform)
+
+        ctrl.start(24000)
+        platform.dispatchMode(AudioModeState.CALL)
+        platform.dispatchFocus(FocusEvent.LOSS_TRANSIENT)
+        ctrl.setMicMuted(muted = true, isPlayingNow = false)
+        assertFalse(platform.focusHeld)
+
+        // Call ends while Minerva is visible in the foreground -> keeps call channel without mic.
+        platform.dispatchMode(AudioModeState.NORMAL)
+        platform.dispatchFocus(FocusEvent.GAIN)
+        assertFalse(ctrl.duplexActive)
+        assertFalse(platform.duplexOpen)
+        assertTrue(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+        assertFalse(ctrl.isInterrupted)
+    }
+
+    @Test
+    fun micMuteInForegroundKeepsCallChannelForStandbyAndPlayback() {
         val platform = FakeVoiceAudioPlatform()
         val ctrl = VoiceAudioController(platform)
 
@@ -275,35 +305,44 @@ class VoiceAudioControllerTest {
         assertTrue(ctrl.duplexActive)
         assertTrue(platform.inCommunicationMode)
 
-        // Muting while idle releases hardware, MODE_IN_COMMUNICATION, and audio focus completely.
+        // Muting while idle in foreground closes mic/track but keeps MODE_IN_COMMUNICATION and focus.
         ctrl.setMicMuted(muted = true, isPlayingNow = false)
         assertFalse(ctrl.duplexActive)
         assertFalse(ctrl.playbackOnlyActive)
+        assertTrue(ctrl.communicationStandby)
         assertFalse(platform.duplexOpen)
-        assertFalse(platform.inCommunicationMode)
-        assertFalse(platform.focusHeld)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+        assertFalse(platform.log.contains("stopAll:releaseMode=true"))
 
-        // Speaking a reply while muted opens playback-only track without MODE_IN_COMMUNICATION.
+        // Speaking a reply while muted opens call-channel playback without dropping mode.
         assertTrue(ctrl.ensurePlaybackReady())
         assertTrue(ctrl.playbackOnlyActive)
+        assertFalse(ctrl.communicationStandby)
         assertTrue(platform.playbackOnlyOpen)
-        assertFalse(platform.inCommunicationMode)
+        assertTrue(platform.inCommunicationMode)
+        assertFalse(platform.log.contains("stopAll:releaseMode=true"))
 
-        // Once speech drains, playback-only track and focus are released again.
+        // Once speech drains in foreground, track closes while MODE_IN_COMMUNICATION standby remains.
         ctrl.onPlaybackDrained()
         assertFalse(ctrl.playbackOnlyActive)
         assertFalse(platform.playbackOnlyOpen)
-        assertFalse(platform.focusHeld)
-
-        // Unmuting restores full-duplex MODE_IN_COMMUNICATION.
-        ctrl.setMicMuted(muted = false, isPlayingNow = false)
-        assertTrue(ctrl.duplexActive)
+        assertTrue(ctrl.communicationStandby)
         assertTrue(platform.inCommunicationMode)
         assertTrue(platform.focusHeld)
+        assertFalse(platform.log.contains("stopAll:releaseMode=true"))
+
+        // Unmuting restores full-duplex without ever leaving MODE_IN_COMMUNICATION.
+        ctrl.setMicMuted(muted = false, isPlayingNow = false)
+        assertTrue(ctrl.duplexActive)
+        assertFalse(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+        assertFalse(platform.log.contains("stopAll:releaseMode=true"))
     }
 
     @Test
-    fun micMuteWhilePlayingDropsMicAndCommunicationModeThenReleasesOnDrain() {
+    fun micMuteWhilePlayingKeepsCallChannelAndReleasesOnlyWhenBackgrounded() {
         val platform = FakeVoiceAudioPlatform()
         val ctrl = VoiceAudioController(platform)
 
@@ -312,12 +351,111 @@ class VoiceAudioControllerTest {
 
         assertFalse(ctrl.duplexActive)
         assertTrue(ctrl.playbackOnlyActive)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.log.contains("stopMicKeepMode"))
+        assertFalse(platform.log.contains("stopAll:releaseMode=true"))
+
+        // Draining in foreground keeps call-channel standby active.
+        ctrl.onPlaybackDrained()
+        assertFalse(ctrl.playbackOnlyActive)
+        assertTrue(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+
+        // Leaving to background while muted and idle releases MODE_IN_COMMUNICATION and focus.
+        ctrl.setForeground(foreground = false, isPlayingNow = false)
+        assertFalse(ctrl.communicationStandby)
         assertFalse(platform.inCommunicationMode)
-        assertTrue(platform.log.contains("stopMicReleaseMode"))
+        assertFalse(platform.focusHeld)
+
+        // Backgrounding mid-speech keeps the call channel until playback drains, then releases.
+        ctrl.setForeground(foreground = true, isPlayingNow = false)
+        assertTrue(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(ctrl.ensurePlaybackReady())
+        assertTrue(ctrl.playbackOnlyActive)
+        ctrl.setForeground(foreground = false, isPlayingNow = true)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+        ctrl.onPlaybackDrained()
+        assertFalse(ctrl.playbackOnlyActive)
+        assertFalse(platform.inCommunicationMode)
+        assertFalse(platform.focusHeld)
+    }
+
+    @Test
+    fun backgroundMutedPlaybackUsesCallChannelAndReleasesOnDrain() {
+        val platform = FakeVoiceAudioPlatform()
+        val ctrl = VoiceAudioController(platform, initialForeground = false)
+
+        ctrl.setMicMuted(muted = true, isPlayingNow = false)
+        assertEquals("android audio muted (idle)", ctrl.start(24000))
+        assertFalse(platform.inCommunicationMode)
+        assertFalse(platform.focusHeld)
+
+        assertTrue(ctrl.ensurePlaybackReady())
+        assertTrue(ctrl.playbackOnlyActive)
+        assertTrue(platform.playbackOnlyOpen)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+        assertTrue(platform.log.contains("requestPlaybackFocus:GRANTED"))
 
         ctrl.onPlaybackDrained()
         assertFalse(ctrl.playbackOnlyActive)
+        assertFalse(platform.playbackOnlyOpen)
+        assertFalse(platform.inCommunicationMode)
         assertFalse(platform.focusHeld)
+    }
+
+    @Test
+    fun backgroundedWhileUnmutedKeepsDuplexAndNotificationMuteReleasesMode() {
+        val platform = FakeVoiceAudioPlatform()
+        val ctrl = VoiceAudioController(platform)
+
+        ctrl.start(24000)
+        assertTrue(ctrl.duplexActive)
+
+        // Unmuted Minerva keeps listening in the background.
+        ctrl.setForeground(foreground = false, isPlayingNow = false)
+        assertTrue(ctrl.duplexActive)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+
+        // Tapping Mute on the notification releases mic, MODE_IN_COMMUNICATION, and focus.
+        ctrl.setMicMuted(muted = true, isPlayingNow = false)
+        assertFalse(ctrl.duplexActive)
+        assertFalse(ctrl.communicationStandby)
+        assertFalse(platform.inCommunicationMode)
+        assertFalse(platform.focusHeld)
+
+        // Returning to the app while muted re-enters call-channel standby without opening the mic.
+        ctrl.setForeground(foreground = true, isPlayingNow = false)
+        assertFalse(ctrl.duplexActive)
+        assertFalse(platform.duplexOpen)
+        assertTrue(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+    }
+
+    @Test
+    fun startWhileAlreadyMutedInForegroundEntersCallChannelStandbyAndReleaseCleansUp() {
+        val platform = FakeVoiceAudioPlatform()
+        val ctrl = VoiceAudioController(platform, initialForeground = true)
+
+        ctrl.setMicMuted(muted = true, isPlayingNow = false)
+        assertEquals("android audio muted (call channel)", ctrl.start(24000))
+        assertFalse(ctrl.duplexActive)
+        assertFalse(platform.duplexOpen)
+        assertTrue(ctrl.communicationStandby)
+        assertTrue(platform.inCommunicationMode)
+        assertTrue(platform.focusHeld)
+
+        ctrl.release()
+        assertFalse(ctrl.started)
+        assertFalse(ctrl.communicationStandby)
+        assertFalse(platform.inCommunicationMode)
+        assertFalse(platform.focusHeld)
+        assertFalse(platform.modeListenerRegistered)
     }
 
     @Test
