@@ -21,7 +21,7 @@ dependencies:
   genui: ^0.10.4
   video_player: ^2.14.1
   path_provider: ^2.1.6
-  http: ^1.6.0
+  http: ^1.7.0
   a2ui_core: ^0.1.1
   json_schema_builder: ^0.1.7
   sqlite3: ^3.9.2
