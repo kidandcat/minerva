@@ -5,6 +5,25 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-22
+
+### Added
+
+- **Local contacts directory, deferred `contact` MCP tool, and Android `phone_contacts` lookup**:
+  added the SQLite `contacts` table (DB v16) with accent- and phone-separator-insensitive
+  multi-token search, the deferred `contact` tool (`list`, `search`, `add`, `update`, `delete`,
+  `phone_search`) integrated with `phone_call`, and on-demand Android `READ_CONTACTS` lookup via
+  the `minerva/contacts` channel.
+- **Cross-platform desktop foundation (Windows & Linux Phase 1)**: centralized OS-specific
+  primitives in `HostPlatform` across core modules, added Flutter `app/windows/` and `app/linux/`
+  runners, Windows `icacls` file/directory ACL hardening, OS-aware prompts and tool descriptions,
+  portable tests (`stat`/`sips`/PowerShell), Linux and Windows desktop CI jobs with
+  `minerva-webhooks` cross-compilation, and the phased native plan in
+  `docs/cross-platform-plan.md`.
+- **Vertical scrolling for opened project views (Mac and phone)**: `DisplayView` now scrolls
+  vertically with a pinned header, fixed status bar, and subtle desktop scrollbar when opening
+  saved `project_view` cards, while live `show` views keep their fixed single-screen layout.
+
 ### Changed
 
 - **Voice calibration and level-0 barge-in protection**: calibrated `SpeakerId` thresholds across 10
@@ -13,6 +32,28 @@ UTC. The full history is in the git log.
   `bargeInForeignScore = 0.30`). Added mid-speech `SpeechVoice` probes in `Listener` and deferred
   barge-in verification in `Assistant` so unknown/background (level 0) voices no longer cut Minerva
   off or pause queued speech while she talks, while authorized speakers keep smooth barge-in.
+- **Product-focused proactive planner**: refocused `TelegramProactive` prompts and context
+  extraction on concrete product milestones, UX/gameplay, and shippable roadmap work
+  (`ROADMAP.md`, `PARITY_MATRIX.md`, `PLAN.md`, `TODO.md`, `*_GAPS.md`), prioritizing roadmap and
+  next-step sections over changelogs, avoiding low-value maintenance filler, and treating dismissed
+  proposals as negative signal.
+- **Gemini Live (`gemini-live-1`) as the exclusive phone-call provider**: removed the ElevenLabs
+  Conversational AI provider from `phone_call` and the `hardware/minerva-hfp` runner
+  (`minerva_call.py`), standardizing outbound and auto-answered incoming calls on Gemini Live.
+- **Default behavioral rules and trailing action buttons in prompts**: added 9 default behavioral
+  rules with explicit user-instruction/memory precedence to brain and worker prompts (end-to-end
+  execution, `project_view` hygiene, visual verification, concise replies, git worktree isolation),
+  required a trailing `buttons` node in `project_view` / `show(project: ...)` views, and updated
+  `README.md` and `ROADMAP.md`.
+
+### Fixed
+
+- **Android audio kept on the call channel across mute/unmute**: unified `VoiceAudio.kt` audio
+  attributes and focus on `USAGE_VOICE_COMMUNICATION` / `STREAM_VOICE_CALL` (with
+  `volumeControlStream = STREAM_VOICE_CALL` in `MainActivity` and `AssistActivity`), keeping
+  `MODE_IN_COMMUNICATION` in foreground standby when muting the mic (closing `AudioRecord` to turn
+  off the mic indicator) while still releasing cleanly on incoming cellular/VoIP calls, focus loss,
+  background idle mute, or app close.
 
 ## [1.6.0] - 2026-12-18
 
@@ -352,7 +393,8 @@ First public release.
 - Telegram, webhooks with TLS ending on the Mac, credential vault, memory, skills, workers, routines
   and projects.
 
-[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/kidandcat/minerva/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/kidandcat/minerva/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/kidandcat/minerva/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/kidandcat/minerva/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/kidandcat/minerva/compare/v1.4.0...v1.4.1
