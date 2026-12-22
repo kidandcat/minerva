@@ -89,13 +89,17 @@ void main() {
     test('takes only the user\'s chat, keeps the offset, answers what it cannot read', () async {
       final calls = <(String, Map<String, dynamic>)>[];
       var polls = 0;
+      final batchDone = Completer<void>();
       final client = MockClient((req) async {
         final method = req.url.pathSegments.last;
         expect(req.url.path, startsWith('/botTOKEN/'));
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         calls.add((method, body));
         if (method == 'getUpdates') {
-          if (polls++ > 0) return Completer<http.Response>().future;
+          if (polls++ > 0) {
+            if (!batchDone.isCompleted) batchDone.complete();
+            return Completer<http.Response>().future;
+          }
           return http.Response(
               jsonEncode({
                 'ok': true,
@@ -123,7 +127,7 @@ void main() {
         api: 'https://api.test',
         client: () => client,
       )..start();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await batchDone.future.timeout(const Duration(seconds: 10));
       expect(got, ['hola **Minerva**']);
       expect(offsets.last, 13);
       expect(bot.online, isTrue);
@@ -148,6 +152,7 @@ void main() {
       final sent = <String>[];
       final transcribed = <String>[];
       var polls = 0;
+      final batchDone = Completer<void>();
       final client = MockClient((req) async {
         if (req.url.path.startsWith('/file/botTOKEN/')) {
           fileFetches?.add(req.url.path);
@@ -158,7 +163,10 @@ void main() {
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         switch (method) {
           case 'getUpdates':
-            if (polls++ > 0) return Completer<http.Response>().future;
+            if (polls++ > 0) {
+              if (!batchDone.isCompleted) batchDone.complete();
+              return Completer<http.Response>().future;
+            }
             return http.Response(
                 jsonEncode({
                   'ok': true,
@@ -194,7 +202,7 @@ void main() {
         api: 'https://api.test',
         client: () => client,
       )..start();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await batchDone.future.timeout(const Duration(seconds: 10));
       await bot.close();
       return (got, sent, transcribed);
     }
