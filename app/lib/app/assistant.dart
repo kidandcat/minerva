@@ -212,6 +212,23 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @visibleForTesting
   int get turnLevelForTest => _turnLevel;
 
+  @visibleForTesting
+  void configureVoiceIdForTest({
+    required VoiceProfile profile,
+    required VoiceSpeakers speakers,
+    VoiceIdState state = VoiceIdState.ready,
+  }) {
+    _profile = profile;
+    _speakers = speakers;
+    voiceId = state;
+  }
+
+  @visibleForTesting
+  bool get bargeInDeferredForTest => _bargeInDeferred;
+
+  @visibleForTesting
+  bool get ignoredSpeechActiveForTest => _ignoredSpeechActive;
+
   /// Replaced in tests to observe listener flushes without starting ONNX models.
   @visibleForTesting
   Future<void> Function()? flushListenerForTest;
@@ -698,6 +715,19 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   bool _incomingVoiceActive = false;
   Timer? _incomingVoiceSilenceTimer;
 
+  bool _bargeInDeferred = false;
+  bool _ignoredSpeechActive = false;
+  VoiceIdentity? _lastSpeechProbe;
+
+  bool get _speakerIdReady => voiceId == VoiceIdState.ready && _profile.ready;
+  bool get _shouldDeferBargeIn => _speakerIdReady;
+
+  void _clearSpeechProbeState() {
+    _bargeInDeferred = false;
+    _ignoredSpeechActive = false;
+    _lastSpeechProbe = null;
+  }
+
   /// Whether VAD or live incoming mic energy currently indicates somebody is speaking.
   bool get _someoneSpeaking => _userSpeaking || _incomingVoiceActive;
 
@@ -1159,7 +1189,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// the voices meanwhile: the orb shows how sure it is of the owner, and in automatic mode
   /// another voice turns wake word mode on for [wakeTimeout] minutes. The sighting the
   /// [VoiceGate] keeps, or null when it could not judge the voice (not enrolled yet, too short).
-  VoiceSighting? _hearVoice(Utterance e) {
+  VoiceSighting? _hearVoice(Utterance e, {bool allowLearn = true}) {
     final v = e.voice;
     if (v == null ||
         !WakeWord.hasWord(e.text) ||
@@ -1168,7 +1198,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     final channel = onPhone ? VoiceChannel.phone : VoiceChannel.mac;
     final learned = _profile.samples + _profile.phoneSamples;
-    final now = DateTime.now();
+    final now = _clock();
     final id = SpeakerId.identify(
       owner: _profile,
       others: _speakers,
@@ -1177,10 +1207,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       seconds: e.seconds,
       now: now,
       channel: channel,
+      learn: allowLearn,
     );
     final phoneTag = _profile.phoneSamples > 0 ? ', phone ${_profile.phoneSamples}' : '';
     debugPrint('voice: ${id ?? 'not judged'} (${e.seconds.toStringAsFixed(1)}s, ${e.windows.length} stretches, '
-        '${channel.name}, profile of ${_profile.samples}$phoneTag)');
+        '${channel.name}, profile of ${_profile.samples}$phoneTag${allowLearn ? '' : ', no-learn'})');
     if (_profile.ready) voiceId = VoiceIdState.ready;
     if (_profile.samples + _profile.phoneSamples != learned) notifyListeners();
     if (id == null) return null;
@@ -1189,19 +1220,31 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return _gate.heard(id, now);
   }
 
-  /// What to do with what was just said, from its voice ([VoiceGate]; always on) once the owner's
-  /// profile is enrolled: until then everything is taken at level 3, as before.
-  GateDecision _decide(VoiceSighting? seen) {
-    if (voiceId != VoiceIdState.ready || !_profile.ready) return const GateDecision(GateVerdict.take, 3);
-    return _gate.check(seen?.identity, DateTime.now());
+  /// What to do with what was just said, from its utterance identity ([seen]) or, when the
+  /// utterance was too short for a full embedding, from its mid-speech barge-in [probe].
+  GateDecision _decideWithProbe(VoiceSighting? seen, VoiceIdentity? probe) {
+    if (!_speakerIdReady) return const GateDecision(GateVerdict.take, 3);
+    final now = _clock();
+    if (seen != null) return _gate.check(seen.identity, now);
+    if (probe != null) {
+      if (probe.isOther) return _gate.check(probe, now);
+      if (probe.isOwner) return const GateDecision(GateVerdict.take, 3);
+      if (_gate.othersAround(now)) return const GateDecision(GateVerdict.confirm);
+    }
+    return _gate.check(null, now);
   }
 
   /// How a voice turn's speaker is told to the brain ("Ana, level 1, 0.78"; see
   /// [VoiceLevels.promptSection]).
-  String _speakerTag(VoiceSighting? seen, int level) {
-    if (voiceId != VoiceIdState.ready || !_profile.ready) return 'owner?, level $level, unverified (voice profile not ready)';
+  String _speakerTag(VoiceSighting? seen, int level, {VoiceIdentity? probe}) {
+    if (!_speakerIdReady) return 'owner?, level $level, unverified (voice profile not ready)';
     final id = seen?.identity;
-    if (id == null) return '${level == 3 ? 'owner' : 'unknown'}, level $level, too short to judge';
+    if (id == null) {
+      if (probe != null && probe.isOther) {
+        return '${probe.label}, level $level, ${probe.score.toStringAsFixed(2)}';
+      }
+      return '${level == 3 ? 'owner' : 'unknown'}, level $level, too short to judge';
+    }
     final mixed = id.mixedWith == null ? '' : ', mixed with ${id.mixedWith}';
     final trusted = id.kind == SpeakerKind.unsure ? ' (trusted: fingerprint a moment ago)' : '';
     return '${id.label}, level $level, ${id.score.toStringAsFixed(2)}$trusted$mixed';
@@ -1229,7 +1272,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   Future<void> _confirm(_Held held) async {
-    final r = await _checkOwner().timeout(confirmTimeout, onTimeout: () {
+    final r = await (checkOwnerForTest?.call() ?? _checkOwner()).timeout(confirmTimeout, onTimeout: () {
       _abandonCheck();
       return AuthResult.cancel;
     });
@@ -1365,6 +1408,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     _wake.reset();
     _userSpeaking = false;
+    _clearSpeechProbeState();
     _clearIncomingVoice();
     _barged = false;
     _carry = '';
@@ -1692,6 +1736,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     // window shrinks to the orb.
     _clearPause();
     _userSpeaking = false;
+    _clearSpeechProbeState();
     unawaited(audio.stop());
     _usingMac = false;
     unawaited(window.setOverlay(true));
@@ -1715,6 +1760,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     unawaited(window.setOverlay(false));
     _clearPause();
     _userSpeaking = false;
+    _clearSpeechProbeState();
     _syncAudio();
     _syncOutput();
     _listener.reset();
@@ -1989,6 +2035,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _wake.reset();
         if (_userSpeaking) {
           _userSpeaking = false;
+          _clearSpeechProbeState();
           _barged = false;
           _carry = '';
           _speechHold.userStopped(muted: true);
@@ -2000,7 +2047,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _activeRetryDelay = null;
       _setListenerVadOnly(false);
       if (_flushingMic == 0) {
-        if (_userSpeaking) _userSpeaking = false;
+        if (_userSpeaking) {
+          _userSpeaking = false;
+          _clearSpeechProbeState();
+        }
         if (_speechPaused) _resumeSpeech();
         if (_speechHold.holding) {
           wakeActive ? _speechHold.userStopped() : _speechHold.flush();
@@ -2061,7 +2111,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Tracks live incoming voice energy while Minerva is not playing so TTS playback pre-checks
   /// catch ongoing speech immediately without waiting for Silero VAD's 250 ms onset + isolate hop.
   void _observeIncomingVoice(Float32List samples) {
-    if (_playing) {
+    if (_playing || _ignoredSpeechActive) {
       _incomingOnsetSamples = 0;
       return;
     }
@@ -2129,6 +2179,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       switch (e) {
         case SpeechStarted():
           _userSpeaking = true;
+          _clearSpeechProbeState();
           _lastMutedSpeechEnd = null;
           _speechHold.userStarted();
           _resumeTimer?.cancel();
@@ -2136,6 +2187,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (speaking && !_telegramTurn) _pauseSpeech();
           _updatePresence();
           notifyListeners();
+        case SpeechVoice():
+          break;
         case SpeechDropped():
         case Utterance():
           // Mic is muted: never dispatch commands, only track end of room speech so held or
@@ -2155,12 +2208,44 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     switch (e) {
       case SpeechStarted():
         _userSpeaking = true;
+        _clearSpeechProbeState();
         _speechHold.userStarted();
         // A Telegram answer is not spoken: nothing to talk over (a real utterance takes over below).
-        // With the wake word, anyone talking over her voice stops it; only what begins with the
-        // wake word is then taken (below).
+        // When speaker ID is ready, defer barge-in until SpeechVoice (or Utterance) confirms an
+        // authorized speaker so level-0 / background voices do not cut Minerva off.
         final interrupts = WakeWord.interrupts(wakeActive: wakeActive, busy: busy, speaking: speaking);
-        if (interrupts && !_barged && !_telegramTurn) _bargeIn();
+        if (interrupts && !_barged && !_telegramTurn) {
+          if (_shouldDeferBargeIn) {
+            _bargeInDeferred = true;
+            debugPrint('voice: deferring barge-in until speaker is verified');
+          } else {
+            _bargeIn();
+          }
+        }
+      case SpeechVoice():
+        if (!_userSpeaking || !_speakerIdReady) return;
+        final channel = onPhone ? VoiceChannel.phone : VoiceChannel.mac;
+        final probe = SpeakerId.identifyBargeIn(
+          owner: _profile,
+          others: _speakers,
+          voice: e.voice,
+          seconds: e.seconds,
+          channel: channel,
+        );
+        if (probe == null) return;
+        _lastSpeechProbe = probe;
+        if (!busy || _barged || _telegramTurn) return;
+        if (!WakeWord.interrupts(wakeActive: wakeActive, busy: busy, speaking: speaking)) return;
+        final decision = _gate.check(probe, _clock());
+        if (decision.verdict == GateVerdict.take) {
+          _bargeInDeferred = false;
+          _ignoredSpeechActive = false;
+          debugPrint('voice: barge-in verified ($probe, ${e.seconds.toStringAsFixed(2)}s)');
+          _bargeIn();
+        } else {
+          if (decision.verdict == GateVerdict.ignore) _ignoredSpeechActive = true;
+          debugPrint('voice: barge-in blocked ($probe -> ${decision.verdict.name}, ${e.seconds.toStringAsFixed(2)}s)');
+        }
       case SpeechDropped():
         _heardNothing();
       case Utterance():
@@ -2174,11 +2259,16 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         final utteranceDelay = _activeRetryDelay = nextRetrySilence();
         _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : utteranceDelay);
         final wasBargeIn = _barged;
+        final wasDeferred = _bargeInDeferred;
+        final lastProbe = _lastSpeechProbe;
         _barged = false;
-        // Not what is heard over Minerva's own voice (it may carry its echo).
-        final seen = !speaking || wasBargeIn ? _hearVoice(e) : null;
-        final decision = _decide(seen);
-        if (seen != null && decision.verdict == GateVerdict.ignore) {
+        _clearSpeechProbeState();
+        // Speech heard over Minerva's voice is judged without learning (it may carry residual echo).
+        final overSpeech = speaking && !wasBargeIn;
+        final seen = !overSpeech || _speakerIdReady ? _hearVoice(e, allowLearn: !overSpeech) : null;
+        final decision = _decideWithProbe(seen, lastProbe);
+        final keepCarryOnEmpty = wasBargeIn && e.text.isEmpty && _carry.isNotEmpty && seen == null;
+        if (decision.verdict == GateVerdict.ignore && !keepCarryOnEmpty) {
           // A voice that may not talk to Minerva (level 0): nothing happens, not even the wake
           // word's cue.
           debugPrint('voice: ignored ${e.seconds.toStringAsFixed(1)}s ("${e.text}")'
@@ -2189,18 +2279,25 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _recordRecentHeard(said);
         // The configured wake word was said: the orb flashes and a short beep sounds instead of the tick.
         final named = _wake.stripText(said) != null;
+        final speechStart = e.speechEnd.subtract(Duration(microseconds: (e.seconds * 1000000).round()));
         if (wakeActive) {
           // Only what begins with the wake word (or follows it alone) is for the assistant, also
           // after it stopped its voice.
-          final speechStart = e.speechEnd.subtract(Duration(microseconds: (e.seconds * 1000000).round()));
-          final rest = _wake.take(said, DateTime.now(), speechStart: speechStart);
+          final rest = _wake.take(said, _clock(), speechStart: speechStart);
           if (rest == null) {
             debugPrint('wake word: ignored ${e.seconds.toStringAsFixed(1)}s ("$said")'
                 '${wasBargeIn ? ', voice stopped' : ''}');
             return _heardNothing();
           }
           if (rest.isNotEmpty && rest != said) debugPrint('wake word: "$said"');
-          if (busy && !wasBargeIn) _stopTurn(bargeIn: speaking || _speechHold.holding);
+          if (busy && !wasBargeIn) {
+            if (decision.verdict == GateVerdict.take) {
+              _stopTurn(bargeIn: speaking || _speechHold.holding);
+            } else if (seen == null || rest.isEmpty) {
+              debugPrint('wake word: ignored unverified "$said" while speaking');
+              return _heardNothing();
+            }
+          }
           if (rest.isEmpty && said.isNotEmpty) {
             debugPrint('wake word: "$said", the next utterance is for $assistantName');
             if (_micMuted) {
@@ -2212,16 +2309,24 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           }
           said = rest;
         } else if (busy && !wasBargeIn) {
-          if (!_telegramTurn || e.text.isEmpty) {
+          if (_telegramTurn && e.text.isNotEmpty) {
+            // The user talks at the Mac while a Telegram answer is being written: they are back.
+            _stopTurn();
+          } else if (wasDeferred && WakeWord.hasWord(said) && decision.verdict == GateVerdict.take) {
+            final fa = _firstAudioAt;
+            final continuation = fa == null || speechStart.difference(fa) < continuationWindow;
+            _carry = continuation ? _lastText : '';
+            _stopTurn(bargeIn: speaking || _speechHold.holding);
+          } else if (wasDeferred && WakeWord.hasWord(said) && decision.verdict == GateVerdict.confirm && seen != null) {
+            // Keep speaking until the owner confirms the unsure utterance.
+          } else {
             debugPrint('ignored ${e.seconds.toStringAsFixed(1)}s of audio while speaking (no barge-in)');
-            return;
+            return _heardNothing();
           }
-          // The user talks at the Mac while a Telegram answer is being written: they are back.
-          _stopTurn();
         }
         var text = said;
         var level = decision.level;
-        var speaker = _speakerTag(seen, level);
+        var speaker = _speakerTag(seen, level, probe: lastProbe);
         if (text.isEmpty) {
           // A short word Parakeet could not make out. If it cut off the answer to what the user
           // had just said, that is asked again rather than lost; otherwise back to listening.
@@ -2332,6 +2437,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// and whatever waited for the silence (notices, the status line) goes on.
   void _heardNothing() {
     _userSpeaking = false;
+    _clearSpeechProbeState();
     _clearIncomingVoice();
     final delay = _activeRetryDelay = nextRetrySilence();
     _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : delay);
@@ -2347,7 +2453,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   void _bargeIn() {
     _barged = true;
     final fa = _firstAudioAt;
-    final continuation = fa == null || DateTime.now().difference(fa) < continuationWindow;
+    final continuation = fa == null || _clock().difference(fa) < continuationWindow;
     _carry = continuation ? _lastText : '';
     debugPrint('barge-in${continuation ? ' (continuation: merging with previous utterance)' : ''}');
     _stopTurn(bargeIn: true);
@@ -2429,6 +2535,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _sentence.clear();
     _speechHold.clear();
     _clearPause();
+    _clearSpeechProbeState();
     _stopAudio(bargeIn: bargeIn);
     if (ready) _brain.interrupt();
     display.cancelPartial();
@@ -2475,6 +2582,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _sentence.clear();
     _speechHold.clear();
     _clearPause();
+    _clearSpeechProbeState();
     _speechTracker.clearActive();
     _firstAudioAt = null;
     _telegramTurn = written;
@@ -2897,7 +3005,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         SpeechHold.waits(
           wakeActive: wakeActive,
           micMuted: _micMuted,
-          userSpeaking: _someoneSpeaking,
+          userSpeaking: _someoneSpeaking && !_ignoredSpeechActive,
           recentlySpoke: mutedWait != null,
           speaking: speaking,
           telegram: _telegramTurn,
@@ -3191,7 +3299,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       return;
     }
     final mutedWait = _mutedSilenceRemaining;
-    if (!_playing && !_telegramTurn && (_someoneSpeaking || mutedWait != null)) {
+    if (!_playing && !_telegramTurn && !_ignoredSpeechActive && (_someoneSpeaking || mutedWait != null)) {
       // Pre-check before starting TTS playback: somebody is already speaking (VAD or live mic
       // voice) or just finished within the backoff window. Hold playback instead of starting for
       // an instant and immediately cutting off.

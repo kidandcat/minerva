@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show max, sqrt;
+import 'dart:math' show max, min, sqrt;
 import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
@@ -14,6 +14,15 @@ sealed class HeardEvent {}
 
 /// The user has been talking continuously for [bargeInSeconds]: enough to interrupt the assistant.
 class SpeechStarted extends HeardEvent {}
+
+/// Speaker embedding probed mid-speech (while speech is still ongoing), used to verify whether
+/// an incoming voice is authorized before interrupting active playback (barge-in).
+class SpeechVoice extends HeardEvent {
+  SpeechVoice(this.voice, this.seconds);
+
+  final Float32List voice;
+  final double seconds;
+}
 
 /// Speech announced with [SpeechStarted] ended without a segment ([Listener.reset] or empty [Listener.flush]): no [Utterance] follows.
 class SpeechDropped extends HeardEvent {}
@@ -58,14 +67,18 @@ class Listener {
     this._flushReplies,
     this._speakerReplies,
     this._inOrder,
+    this._speechSeq,
     this._language,
     this._hotwords,
     this._aliasHotwords,
   );
 
   static const double vadThreshold = 0.55;
+  static const double vadMinSpeechSeconds = 0.25;
   static const double endSilence = 0.4;
   static const double bargeInSeconds = 0.3;
+  static const double bargeInProbeMinSeconds = 0.55;
+  static const double bargeInProbeMaxSeconds = 1.50;
 
   /// Utterances up to this length use the configured language's specialist model directly when
   /// loaded (Parakeet v3 tends to decode short Spanish words like "Sí" or "Minerva" as English).
@@ -95,6 +108,7 @@ class Listener {
   final SendPort _rx;
   final Stream<HeardEvent> events;
   final _InOrder _inOrder;
+  final _SpeechSeq _speechSeq;
 
   /// Computes the voices while speaker identification is on.
   Isolate? _speaker;
@@ -133,6 +147,18 @@ class Listener {
   static const int _speechFrameSamples = 512;
   static const double _minActiveFrameRms = 0.003;
   static const double _windowActiveRatio = 0.18;
+
+  /// Whether a mid-speech speaker-ID probe should run on [speechRunFrames] (512-sample frames
+  /// after Silero VAD began detecting speech). Fires at the barge-in frame (10 ≈ 0.32 s), then
+  /// frames 20 and 30 (~0.64 s and ~0.96 s), and every 20 frames (~0.64 s) afterwards.
+  static bool shouldProbeAtFrame(int speechRunFrames) {
+    final first = (bargeInSeconds * 16000 / _speechFrameSamples).ceil();
+    if (speechRunFrames < first) return false;
+    if (speechRunFrames == first) return true;
+    final sinceFirst = speechRunFrames - first;
+    if (sinceFirst <= 20) return sinceFirst % 10 == 0;
+    return sinceFirst % 20 == 0;
+  }
 
   /// Where each stretch of an utterance of [length] samples starts: none when it is too short
   /// for two.
@@ -448,10 +474,19 @@ class Listener {
     final flushReplies = <int, Completer<void>>{};
     final speakerReplies = StreamController<Map<Object?, Object?>>.broadcast();
     final inOrder = _InOrder(ctrl);
+    final speechSeq = _SpeechSeq();
     rx.listen((m) {
       if (m is Map && m.containsKey('voice')) {
         // An utterance's voice, from the speaker isolate.
         inOrder.voice(m['voice'] as int, m['embedding'] as Float32List?, (m['windows'] as List).cast<Float32List>());
+      } else if (m is Map && m.containsKey('probe')) {
+        // Mid-speech barge-in probe; drop stale results from ended/cancelled speech.
+        if ((m['probe'] as int) == speechSeq.active) {
+          inOrder.add(SpeechVoice(m['embedding'] as Float32List, m['seconds'] as double));
+        }
+      } else if (m is Map && m.containsKey('speech')) {
+        speechSeq.active = m['speech'] as int;
+        inOrder.add(SpeechStarted());
       } else if (m is Map && m.containsKey('speaker')) {
         // [identifySpeakers]: the speaker isolate loaded the model (and its port), or why not.
         speakerReplies.add(m);
@@ -487,11 +522,11 @@ class Listener {
         ready.complete(m);
       } else if (m is String && m.startsWith('error:')) {
         if (!ready.isCompleted) ready.completeError(m);
-      } else if (m == 'speech') {
-        inOrder.add(SpeechStarted());
       } else if (m == 'dropped') {
+        speechSeq.active = -1;
         inOrder.add(SpeechDropped());
       } else if (m is List) {
+        speechSeq.active = -1;
         // A transcript; with an id, its voice comes from the speaker isolate.
         inOrder.utterance(m, m.length > 4 ? m[4] as int? : null);
       }
@@ -507,6 +542,7 @@ class Listener {
       flushReplies,
       speakerReplies,
       inOrder,
+      speechSeq,
       language,
       hw,
       aliasHw,
@@ -562,6 +598,7 @@ class Listener {
 
   /// Drop buffered audio and any half-detected or queued speech (used when switching audio sources or cancelling).
   void reset() {
+    _speechSeq.active = -1;
     _inOrder.clear();
     _send.send('reset');
   }
@@ -570,7 +607,10 @@ class Listener {
   /// so Minerva knows when somebody is talking in the room, without running STT or speaker
   /// identification (used while the microphone is muted). Leaving VAD-only mode resets the VAD
   /// so speech captured while muted is never transcribed.
-  void setVadOnly(bool vadOnly) => _send.send(['vad_only', vadOnly]);
+  void setVadOnly(bool vadOnly) {
+    if (vadOnly) _speechSeq.active = -1;
+    _send.send(['vad_only', vadOnly]);
+  }
 
   /// Ends the utterance in progress now (as if silence followed) so it is still transcribed, and
   /// resolves once any flushed events have been queued on [events].
@@ -627,8 +667,8 @@ class Listener {
       out.send({'speaker': '$e'});
       return;
     }
-    Float32List? voiceOf(Float32List samples) {
-      if (samples.length < voiceMinSeconds * 16000) return null;
+    Float32List? voiceOf(Float32List samples, {double minSeconds = voiceMinSeconds}) {
+      if (samples.length < minSeconds * 16000) return null;
       final stream = speaker.createStream();
       try {
         stream.acceptWaveform(samples: samples, sampleRate: 16000);
@@ -642,8 +682,23 @@ class Listener {
     final rx = ReceivePort();
     out.send({'speaker': null, 'port': rx.sendPort});
     rx.listen((m) {
-      final id = (m as List)[0] as int;
-      final seg = (m[1] as TransferableTypedData).materialize().asFloat32List();
+      final msg = m as List;
+      if (msg.first == 'probe') {
+        final seq = msg[1] as int;
+        final seg = (msg[2] as TransferableTypedData).materialize().asFloat32List();
+        Float32List? voice;
+        try {
+          voice = voiceOf(seg, minSeconds: bargeInProbeMinSeconds);
+        } catch (_) {
+          voice = null;
+        }
+        if (voice != null) {
+          out.send({'probe': seq, 'embedding': voice, 'seconds': seg.length / 16000});
+        }
+        return;
+      }
+      final id = msg[0] as int;
+      final seg = (msg[1] as TransferableTypedData).materialize().asFloat32List();
       Float32List? voice;
       final windows = <Float32List>[];
       try {
@@ -736,7 +791,7 @@ class Listener {
           model: vadModel,
           threshold: vadThreshold,
           minSilenceDuration: endSilence,
-          minSpeechDuration: 0.25,
+          minSpeechDuration: vadMinSpeechSeconds,
           maxSpeechDuration: 30,
         ),
         sampleRate: 16000,
@@ -844,6 +899,8 @@ class Listener {
 
       var buf = Float32List(0);
       var speechRun = 0;
+      var speechStartFed = -1;
+      var speechSeq = 0;
       var announced = false;
       var vadOnly = false;
       final noiseGate = NoiseFloorGate();
@@ -868,6 +925,20 @@ class Listener {
         return out..setAll(s.start - from, s.samples);
       }
 
+      Float32List probeSlice(int startFed) {
+        final maxSamples = (bargeInProbeMaxSeconds * 16000).round();
+        final earliest = max(0, fed - history.length);
+        final availableStart = max(startFed, earliest);
+        final length = min(fed - availableStart, maxSamples);
+        if (length <= 0) return Float32List(0);
+        final from = fed - length;
+        final slice = Float32List(length);
+        for (var k = 0; k < length; k++) {
+          slice[k] = history[(from + k) % history.length];
+        }
+        return slice;
+      }
+
       void drain({bool flushed = false}) {
         while (!vad.isEmpty()) {
           final closedAt = DateTime.now();
@@ -877,11 +948,13 @@ class Listener {
           if (vadOnly) {
             if (announced && !vad.isDetected()) {
               announced = false;
+              speechStartFed = -1;
               out.send('dropped');
             }
             continue;
           }
           announced = false;
+          speechStartFed = -1;
           final s = speaker;
           final id = s != null && seg.length >= voiceMinSeconds * 16000 ? nextVoice++ : null;
           if (id != null) s!.send([id, TransferableTypedData.fromList([seg])]);
@@ -962,6 +1035,7 @@ class Listener {
             noiseGate.resetGate();
             fed = 0;
             speechRun = 0;
+            speechStartFed = -1;
             announced = false;
           }
           vadOnly = next;
@@ -976,6 +1050,7 @@ class Listener {
             noiseGate.resetGate();
             fed = 0;
             speechRun = 0;
+            speechStartFed = -1;
             announced = false;
             out.send({'flush': id});
             return;
@@ -993,6 +1068,7 @@ class Listener {
           noiseGate.resetGate();
           fed = 0;
           speechRun = 0;
+          speechStartFed = -1;
           announced = false;
           out.send({'flush': id});
           return;
@@ -1004,6 +1080,7 @@ class Listener {
           noiseGate.resetGate();
           fed = 0;
           speechRun = 0;
+          speechStartFed = -1;
           announced = false;
           return;
         }
@@ -1020,13 +1097,25 @@ class Listener {
           vad.acceptWaveform(noiseGate.process(w, speechActive: vad.isDetected()));
           i += win;
           if (vad.isDetected()) {
+            if (speechRun == 0) {
+              speechStartFed = max(0, fed - win - (vadMinSpeechSeconds * 16000).round());
+            }
             speechRun++;
             if (!announced && speechRun * win / 16000 >= bargeInSeconds) {
               announced = true;
-              out.send('speech');
+              speechSeq++;
+              out.send({'speech': speechSeq});
+            }
+            final s = speaker;
+            if (announced && !vadOnly && s != null && speechStartFed >= 0 && shouldProbeAtFrame(speechRun)) {
+              final slice = probeSlice(speechStartFed);
+              if (slice.length >= (bargeInProbeMinSeconds * 16000).round()) {
+                s.send(['probe', speechSeq, TransferableTypedData.fromList([slice])]);
+              }
             }
           } else {
             speechRun = 0;
+            speechStartFed = -1;
             if (vadOnly && announced) {
               announced = false;
               out.send('dropped');
@@ -1149,6 +1238,10 @@ class _InOrder {
     _timer?.cancel();
     _timer = _queue.isEmpty ? null : Timer(voiceTimeout, giveUp);
   }
+}
+
+class _SpeechSeq {
+  int active = -1;
 }
 
 class _Waiting {

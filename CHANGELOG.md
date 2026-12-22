@@ -5,6 +5,15 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+### Changed
+
+- **Voice calibration and level-0 barge-in protection**: calibrated `SpeakerId` thresholds across 10
+  natural voices (`shortForeignScore = 0.30`, `windowForeignScore = 0.28`, `ambiguousMargin = 0.06`,
+  and barge-in probe thresholds `bargeInMinSeconds = 0.55`, `bargeInMatchScore = 0.52`,
+  `bargeInForeignScore = 0.30`). Added mid-speech `SpeechVoice` probes in `Listener` and deferred
+  barge-in verification in `Assistant` so unknown/background (level 0) voices no longer cut Minerva
+  off or pause queued speech while she talks, while authorized speakers keep smooth barge-in.
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

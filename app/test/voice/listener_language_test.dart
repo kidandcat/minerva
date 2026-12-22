@@ -113,6 +113,17 @@ void main() {
     });
   });
 
+  group('shouldProbeAtFrame', () {
+    test('probes at frame 10, 20, 30, and every 20 frames thereafter', () {
+      for (final f in [0, 1, 5, 9, 11, 15, 25, 35, 40, 45, 60, 69]) {
+        expect(Listener.shouldProbeAtFrame(f), isFalse, reason: 'frame=$f');
+      }
+      for (final f in [10, 20, 30, 50, 70, 90]) {
+        expect(Listener.shouldProbeAtFrame(f), isTrue, reason: 'frame=$f');
+      }
+    });
+  });
+
   group('language-aware local STT', () {
     final models = Platform.environment['MINERVA_MODELS_DIR'] ??
         '${Platform.environment['HOME']}/Library/Application Support/com.kidandcat.minerva/models';

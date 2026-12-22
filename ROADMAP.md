@@ -11,8 +11,6 @@ Ideas, not promises. Discussion and pull requests welcome; see [CONTRIBUTING.md]
   (no more `xattr` step).
 - **Easier settings**: a UI for the voice PIN and the relay URL, instead of a CLI script and
   environment variable.
-- **Voice calibration**: tune the speaker-ID thresholds on more voices, and let a level-0 voice stop
-  cutting Minerva off by talking over it.
 - **Tested on Intel Macs**: builds are universal but untested there.
 
 ## Later

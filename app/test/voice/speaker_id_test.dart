@@ -49,6 +49,7 @@ void main() {
     List<Float32List> windows = const [],
     int t = 0,
     VoiceChannel channel = VoiceChannel.mac,
+    bool learn = true,
   }) =>
       SpeakerId.identify(
         owner: owner,
@@ -58,6 +59,7 @@ void main() {
         seconds: seconds,
         now: at(t),
         channel: channel,
+        learn: learn,
       );
 
   group('SpeakerId', () {
@@ -250,7 +252,7 @@ void main() {
         expect(u.mixedWith, isNull);
       });
 
-      test('the least-trusted voice decides: unsure (2.9) over the owner, a level 2 guest over unsure', () {
+        test('the least-trusted voice decides: unsure (2.9) over the owner, a level 2 guest over unsure', () {
         enroll();
         final guest = others.learn(vec({1: 1}), at(0))!;
         others.setLevel(guest, 2);
@@ -258,6 +260,188 @@ void main() {
         expect(g.kind, SpeakerKind.known);
         expect(g.level, 2);
         expect(g.mixedWith, 'owner');
+      });
+
+      test('calibrated windowForeignScore (0.28) catches 0.27 stretch while keeping 0.35 stretch as owner', () {
+        enroll();
+        final mixed = id(near(0, 0.8, 1), windows: [vec({0: 1}), near(0, 0.27, 4)])!;
+        expect(mixed.kind, SpeakerKind.unknown);
+        expect(mixed.level, 0);
+        expect(mixed.mixedWith, 'owner');
+
+        final me = id(near(0, 0.8, 1), windows: [vec({0: 1}), near(0, 0.35, 4)])!;
+        expect(me.kind, SpeakerKind.owner);
+        expect(me.mixedWith, isNull);
+      });
+    });
+
+    test('calibrated shortForeignScore (0.30) classifies 0.27 short clip as unknown', () {
+      enroll();
+      final foreign = id(near(0, 0.27, 5), seconds: 1.2)!;
+      expect(foreign.kind, SpeakerKind.unknown);
+      expect(foreign.level, 0);
+      final borderline = id(near(0, 0.34, 5), seconds: 1.2)!;
+      expect(borderline.kind, SpeakerKind.unsure);
+    });
+
+    test('ambiguousMargin (0.06) turns near-tie with a competing profile into unsure', () {
+      enroll();
+      final rival = others.learn(vec({1: 1}), at(0))!;
+      others.setLevel(rival, 0);
+      // Mix axes 0 and 1 so ownerScore (~0.62) beats rival (~0.59) by < 0.06.
+      final ambiguous = vec({0: 0.62, 1: 0.59, 2: sqrt(1 - 0.62 * 0.62 - 0.59 * 0.59)});
+      final res = id(ambiguous)!;
+      expect(res.kind, SpeakerKind.unsure);
+      expect(res.level, 0);
+    });
+
+    test('identify(learn: false) classifies without mutating owner or others and returns null while enrolling', () {
+      expect(id(vec({0: 1}), learn: false), isNull);
+      expect(owner.samples, 0);
+      expect(others.all, isEmpty);
+
+      enroll();
+      final beforeOwner = owner.samples;
+      final known = others.learn(vec({1: 1}), at(0))!;
+      final beforeKnownCount = known.count;
+      final beforeKnownHeard = known.lastHeard;
+
+      expect(id(near(0, 0.9, 5), t: 10, learn: false)!.kind, SpeakerKind.owner);
+      expect(owner.samples, beforeOwner);
+
+      expect(id(near(1, 0.9, 6), t: 11, learn: false)!.kind, SpeakerKind.known);
+      expect(known.count, beforeKnownCount);
+      expect(known.lastHeard, beforeKnownHeard);
+
+      expect(id(vec({2: 1}), t: 12, learn: false)!.kind, SpeakerKind.unknown);
+      expect(others.all, hasLength(1), reason: 'must not create a new anonymous profile');
+
+      final mixed = id(near(0, 0.8, 1), windows: [vec({0: 1}), vec({1: 1})], t: 13, learn: false)!;
+      expect(mixed.kind, SpeakerKind.known);
+      expect(known.lastHeard, beforeKnownHeard);
+    });
+
+    group('identifyBargeIn', () {
+      test('returns null when owner is not enrolled or probe is shorter than bargeInMinSeconds', () {
+        expect(
+          SpeakerId.identifyBargeIn(owner: owner, others: others, voice: vec({0: 1}), seconds: 0.8),
+          isNull,
+        );
+        enroll();
+        expect(
+          SpeakerId.identifyBargeIn(
+            owner: owner,
+            others: others,
+            voice: vec({0: 1}),
+            seconds: SpeakerId.bargeInMinSeconds - 0.05,
+          ),
+          isNull,
+        );
+      });
+
+      test('matches owner and authorized/level-0 known speakers at bargeInMatchScore (0.52) with no mutation', () {
+        enroll();
+        final beforeOwner = owner.samples;
+        final me = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(0, 0.53, 5),
+          seconds: 0.75,
+        )!;
+        expect(me.kind, SpeakerKind.owner);
+        expect(me.level, 3);
+        expect(owner.samples, beforeOwner);
+
+        final guest = others.learn(vec({1: 1}), at(0))!;
+        others.setLevel(guest, 2);
+        final knownCount = guest.count;
+        final knownAuth = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(1, 0.53, 6),
+          seconds: 0.75,
+        )!;
+        expect(knownAuth.kind, SpeakerKind.known);
+        expect(knownAuth.level, 2);
+        expect(guest.count, knownCount);
+
+        final blocked = others.learn(vec({2: 1}), at(0))!;
+        others.setLevel(blocked, 0);
+        final knownZero = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(2, 0.53, 7),
+          seconds: 0.75,
+        )!;
+        expect(knownZero.kind, SpeakerKind.known);
+        expect(knownZero.level, 0);
+      });
+
+      test('classifies unknown, borderline unsure, ambiguous near-tie, and phone channel accurately', () {
+        enroll();
+        final shortUnknown = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(0, 0.25, 5),
+          seconds: 0.8,
+        )!;
+        expect(shortUnknown.kind, SpeakerKind.unknown);
+        expect(shortUnknown.level, 0);
+
+        final longUnknown = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(0, 0.35, 5),
+          seconds: 1.5,
+        )!;
+        expect(longUnknown.kind, SpeakerKind.unknown);
+        expect(longUnknown.level, 0);
+
+        final unsure = SpeakerId.identifyBargeIn(
+          owner: owner,
+          others: others,
+          voice: near(0, 0.45, 5),
+          seconds: 0.8,
+        )!;
+        expect(unsure.kind, SpeakerKind.unsure);
+        expect(unsure.level, 0);
+
+        final rival = others.learn(vec({1: 1}), at(0))!;
+        others.setLevel(rival, 0);
+        final nearTie = vec({0: 0.55, 1: 0.52, 2: sqrt(1 - 0.55 * 0.55 - 0.52 * 0.52)});
+        expect(
+          SpeakerId.identifyBargeIn(owner: owner, others: others, voice: nearTie, seconds: 0.8)!.kind,
+          SpeakerKind.unsure,
+        );
+
+        // Phone channel mean assists phone barge-in probes once phoneReady.
+        final phoneVoice = near(0, 0.45, 3);
+        for (var i = 0; i < VoiceProfile.channelReadySamples; i++) {
+          owner.confirmed(phoneVoice, 2.0, channel: VoiceChannel.phone);
+        }
+        expect(owner.phoneReady, isTrue);
+        expect(
+          SpeakerId.identifyBargeIn(
+            owner: owner,
+            others: others,
+            voice: phoneVoice,
+            seconds: 0.75,
+            channel: VoiceChannel.phone,
+          )!
+              .kind,
+          SpeakerKind.owner,
+        );
+        expect(
+          SpeakerId.identifyBargeIn(
+            owner: owner,
+            others: others,
+            voice: phoneVoice,
+            seconds: 0.75,
+            channel: VoiceChannel.mac,
+          )!
+              .kind,
+          SpeakerKind.unsure,
+        );
       });
     });
   });

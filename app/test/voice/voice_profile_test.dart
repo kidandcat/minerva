@@ -323,6 +323,58 @@ void main() {
       print('voice + ${mine.windows.length} stretches of ${mine.seconds.toStringAsFixed(1)}s: ${mineTook.inMilliseconds} ms; '
           'mixed (${mixed.seconds.toStringAsFixed(1)}s, ${mixed.windows.length} stretches): ${mixedTook.inMilliseconds} ms; '
           'owner alone: $me2; mixed: $who; quietMixed: $whoQuiet; paused: $mePaused');
+      // Mid-speech barge-in probes (SpeechVoice) verify the owner and reject non-owner voices
+      // before Utterance arrives.
+      Future<List<SpeechVoice>> collectProbes(String voice, String text) async {
+        final aiff = '${tmp.path}/probe.aiff';
+        final res = await Process.run('say', ['-v', voice, '-o', aiff, text]);
+        expect(res.exitCode, 0, reason: '${res.stderr}');
+        final samples = await AudioFile.decode(aiff);
+        final probes = <SpeechVoice>[];
+        final sub = listener.events.listen((e) {
+          if (e is SpeechVoice) probes.add(e);
+        });
+        try {
+          for (var i = 0; i < samples.length; i += 512) {
+            listener.add(Float32List.sublistView(samples, i, min(i + 512, samples.length)));
+          }
+          listener.add(Float32List(16000));
+          expect(await utterances.moveNext().timeout(const Duration(seconds: 20)), isTrue);
+          return probes;
+        } finally {
+          await sub.cancel();
+        }
+      }
+
+      final ownerProbes = await collectProbes(
+        'Mónica',
+        'Oye Minerva para un momento que quiero cambiar lo que te pedí antes.',
+      );
+      expect(ownerProbes, isNotEmpty);
+      final ownerProbeIds = [
+        for (final pr in ownerProbes)
+          SpeakerId.identifyBargeIn(owner: p, others: others, voice: pr.voice, seconds: pr.seconds)!,
+      ];
+      expect(ownerProbeIds.any((id) => id.isOwner && id.level == 3), isTrue, reason: '$ownerProbeIds');
+
+      for (final (otherVoice, line) in [
+        ('Grandpa (Spanish (Spain))', 'Oye Minerva para un momento que quiero cambiar lo que te pedí.'),
+        ('Paulina', 'Bueno yo creo que deberíamos salir antes de las ocho hoy.'),
+        ('Daniel', 'Hey excuse me could you pass the salt over here please.'),
+      ]) {
+        final probes = await collectProbes(otherVoice, line);
+        expect(probes, isNotEmpty, reason: otherVoice);
+        final probeIds = [
+          for (final pr in probes)
+            SpeakerId.identifyBargeIn(owner: p, others: others, voice: pr.voice, seconds: pr.seconds)!,
+        ];
+        expect(
+          probeIds.every((id) => !id.isOwner && id.level == 0),
+          isTrue,
+          reason: '$otherVoice: $probeIds',
+        );
+      }
+
       await others.saved;
       await p.saved;
       // Off again: no voice.

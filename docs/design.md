@@ -1460,15 +1460,22 @@ barge-in.
     `name`, `level`, `merge`, `delete`, `level_tools`; a profile is named by number, name or `last`
     (the voice heard last), so "that voice is Ana, level 2" is `voice name last Ana` + `voice level
     Ana 2`.
-  - *The whole utterance* (`lib/voice/speaker_id.dart`): besides the whole utterance (`shortForeignScore
-    = 0.25` below 1.5 s), windows of 1.5 s (hop 0.75 s, at most 10, spread evenly) are filtered to
-    stretches with ≥ 0.65 s of active speech (`Listener.speechReferenceRms`, `Listener.windowHasSpeech`)
-    and judged. A window counts as someone else only when it matches another profile or scores < 0.25
-    (`windowForeignScore`) against the owner (unsure windows don't count). An isolated unknown stretch
+  - *The whole utterance & live barge-in probes* (`lib/voice/speaker_id.dart`): calibrated across 10
+    natural Spanish and English voices with CAM++, `shortForeignScore = 0.30` (below 1.5 s),
+    `windowForeignScore = 0.28`, and `ambiguousMargin = 0.06` (a near-tie where the owner beats a
+    competing profile scoring ≥ 0.40 by less than 0.06 becomes `unsure`). Windows of 1.5 s (hop 0.75 s,
+    at most 10, spread evenly) are filtered to stretches with ≥ 0.65 s of active speech
+    (`Listener.speechReferenceRms`, `Listener.windowHasSpeech`) and judged. An isolated unknown stretch
     (`odd.length == 1`) inside a longer owner utterance with ≥ 3 active windows becomes `unsure` (`level
     0`, `mixedWith: 'unclear stretch'`, always confirmed) instead of flagging a foreign voice; any
     matched profile or ≥ 2 unknown stretches get the least-trusted speaker's level, say `mixed with …`,
-    and teach no profile. The embeddings run in their own isolate while
+    and teach no profile. While the owner's profile is enrolled and Minerva is speaking, `Listener`
+    emits mid-speech `SpeechVoice` embeddings (`Listener.shouldProbeAtFrame`: frames 10, 20, 30, then
+    every 20 frames on a sliding window up to 1.5 s) and `Assistant` defers barge-in until
+    `SpeakerId.identifyBargeIn` (`bargeInMinSeconds = 0.55`, `bargeInMatchScore = 0.52`,
+    `bargeInForeignScore = 0.30`, side-effect-free) verifies an authorized speaker (owner or level
+    1/2); level-0 / background voices neither stop playback nor pause queued sentences nor update
+    profiles (`SpeakerId.identify(..., learn: false)` over active playback). The embeddings run in their own isolate while
     Parakeet transcribes (`Listener.identifySpeakers`, `_InOrder` puts transcripts and voices back in
     order, 3 s timeout), so they add ~0 ms after the transcript (measured 0–6 ms; before ~60 ms plus
     90–180 ms for the windows).
@@ -1512,11 +1519,12 @@ barge-in.
     a PIN; `MINERVA_DATA_DIR` picks another data directory), then restart Minerva. 5 wrong PINs lock
     it for 5 min, twice as long each time it locks again (up to 24 h) until the right PIN is typed;
     the count and the lockout are kept in `voice_pin.json`, so a restart doesn't reset them.
-  - *Limits*: no liveness check (a recording of the owner passes); barge-in at speech start happens
-    before identification, so a level-0 voice can still cut Minerva off (its words are then
-    ignored); a newly paired phone starts from the Mac profile until 3 verified phone samples are
-    learned; the window threshold was calibrated on macOS voices, not the owner's. If the profile is
-    not enrolled yet (or the model failed), everything is taken at level 3 as before.
+  - *Limits*: no liveness check (a recording of the owner passes); an ultra-short authorized barge-in
+    (< 0.55 s) waits until `Utterance` ends before cutting playback; a newly paired phone starts from
+    the Mac profile until 3 verified phone samples are learned; thresholds were calibrated on 10 macOS
+    natural voices (clean and with -10 dB competing speech), not yet across many real microphones. If
+    the profile is not enrolled yet (or the model failed), immediate barge-in and level 3 remain as
+    before.
 - **Voice gauge**: after each utterance whose voice was judged (profile enrolled, ≥ 1 s) the full
   orb's three HUD bracket arcs fill with how sure Minerva is that it was the owner
   (`VoiceProfile.confidence`: a third per verdict, so the first arc is another voice, the second

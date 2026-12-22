@@ -74,15 +74,33 @@ class VoiceIdentity {
 /// [windowForeignScore] (or when matching another person's profile). An isolated unknown stretch
 /// inside a longer owner utterance asks for confirmation (`unsure`) instead of triggering the
 /// foreign-speaker mode.
+///
+/// Thresholds were calibrated across 10 natural voices (Spanish and English) with 3D-Speaker CAM++
+/// cleanly and with -10 dB competing speech:
+/// - [windowForeignScore] (`0.28`) catches mixed-speaker intrusions while staying well below
+///   same-speaker 1.5 s stretches.
+/// - [shortForeignScore] (`0.30`) reduces false confirmation prompts on short 1.0–1.5 s unknown
+///   voices without rejecting quiet same-speaker clips.
+/// - [bargeInMinSeconds] (`0.55`) / [bargeInMatchScore] (`0.52`) / [bargeInForeignScore] (`0.30`)
+///   verify live mid-speech barge-in probes (`< 1%` FAR across voices, `~94%` owner recall by
+///   0.8 s, `100%` by >= 1.0 s) without mutating any profile or granting tool permissions.
+/// - [ambiguousMargin] (`0.06`) prevents near-ties between the owner and a close competing profile
+///   (scoring >= [VoiceProfile.foreignScore]) from auto-classifying as [SpeakerKind.owner].
 abstract final class SpeakerId {
-  static const windowForeignScore = 0.25;
-  static const shortForeignScore = 0.25;
+  static const windowForeignScore = 0.28;
+  static const shortForeignScore = 0.30;
+  static const bargeInMinSeconds = 0.55;
+  static const bargeInMatchScore = 0.52;
+  static const bargeInForeignScore = 0.30;
+  static const ambiguousMargin = 0.06;
 
   /// Judges an utterance ([voice]: the embedding of its [seconds] of speech; [windows]: of its
-  /// stretches) and learns from it: the owner's profile while enrolling or from a clear utterance
-  /// of theirs alone, another person's profile from a clear one of theirs alone, or a new
-  /// anonymous profile from a clear, long enough utterance of a voice no profile matches. Null
-  /// when it can't judge (the owner's profile not enrolled yet, too short).
+  /// stretches) and, when [learn] is true, learns from it: the owner's profile while enrolling or
+  /// from a clear utterance of theirs alone, another person's profile from a clear one of theirs
+  /// alone, or a new anonymous profile from a clear, long enough utterance of a voice no profile
+  /// matches. When [learn] is false (for example, speech heard over active TTS playback that may
+  /// carry residual echo), no profile is created, updated, or touched. Null when it can't judge
+  /// (the owner's profile not enrolled yet, too short).
   static VoiceIdentity? identify({
     required VoiceProfile owner,
     required VoiceSpeakers others,
@@ -91,7 +109,9 @@ abstract final class SpeakerId {
     required double seconds,
     required DateTime now,
     VoiceChannel channel = VoiceChannel.mac,
+    bool learn = true,
   }) {
+    if (!learn && !owner.ready) return null;
     owner.hear(voice, seconds, learn: false, channel: channel);
     final ownerScore = owner.lastScore;
     if (ownerScore == null) return null;
@@ -128,8 +148,10 @@ abstract final class SpeakerId {
       final pieces = [whole, ...odd]..sort((a, b) => a.rank.compareTo(b.rank));
       final worst = pieces.first;
       final rest = {for (final p in pieces.skip(1)) p.label}..remove(worst.label);
-      for (final p in pieces) {
-        if (p.profile != null) others.heard(p.profile!, now);
+      if (learn) {
+        for (final p in pieces) {
+          if (p.profile != null) others.heard(p.profile!, now);
+        }
       }
       return VoiceIdentity(worst.kind,
           level: worst.level,
@@ -139,29 +161,76 @@ abstract final class SpeakerId {
           mixedWith: rest.isEmpty ? 'another stretch of the same voice' : rest.join(', '));
     }
     var profile = whole.profile;
-    switch (whole.kind) {
-      case SpeakerKind.owner:
-        owner.learnFrom(voice, seconds, channel: channel);
-      case SpeakerKind.known:
-        if (seconds >= VoiceProfile.learnSeconds) {
-          others.learn(voice, now, into: profile);
-        } else {
-          others.heard(profile!, now);
-        }
-      case SpeakerKind.unknown:
-        if (seconds >= VoiceProfile.learnSeconds) profile = others.learn(voice, now);
-      case SpeakerKind.unsure:
-        break;
+    if (learn) {
+      switch (whole.kind) {
+        case SpeakerKind.owner:
+          owner.learnFrom(voice, seconds, channel: channel);
+        case SpeakerKind.known:
+          if (seconds >= VoiceProfile.learnSeconds) {
+            others.learn(voice, now, into: profile);
+          } else {
+            others.heard(profile!, now);
+          }
+        case SpeakerKind.unknown:
+          if (seconds >= VoiceProfile.learnSeconds) profile = others.learn(voice, now);
+        case SpeakerKind.unsure:
+          break;
+      }
     }
     return VoiceIdentity(whole.kind,
         level: profile?.level ?? whole.level, score: whole.score, ownerScore: ownerScore, profile: profile);
   }
 
-  static _Piece _judge(double ownerScore, (SpeakerProfile, double)? best, double foreign) {
-    if (best != null && best.$2 >= VoiceSpeakers.matchScore && best.$2 > ownerScore) {
+  /// Side-effect-free speaker check for mid-speech barge-in probes ([SpeechVoice]).
+  ///
+  /// Uses [bargeInMatchScore] for owner and known-speaker matches so authorized voices can cut in
+  /// promptly after [bargeInMinSeconds] of speech, while keeping unknown/level-0 voices from
+  /// interrupting active playback. Never enrolls, updates, or touches any profile.
+  static VoiceIdentity? identifyBargeIn({
+    required VoiceProfile owner,
+    required VoiceSpeakers others,
+    required Float32List voice,
+    required double seconds,
+    VoiceChannel channel = VoiceChannel.mac,
+  }) {
+    if (!owner.ready || seconds < bargeInMinSeconds || voice.isEmpty) return null;
+    final ownerScore = owner.scoreOf(voice, channel: channel);
+    if (ownerScore == null) return null;
+    final foreign = seconds < VoiceProfile.learnSeconds ? bargeInForeignScore : VoiceProfile.foreignScore;
+    final piece = _judge(
+      ownerScore,
+      others.best(voice),
+      foreign,
+      matchScore: bargeInMatchScore,
+      otherMatchScore: bargeInMatchScore,
+    );
+    return VoiceIdentity(
+      piece.kind,
+      level: piece.profile?.level ?? piece.level,
+      score: piece.score,
+      ownerScore: ownerScore,
+      profile: piece.profile,
+    );
+  }
+
+  static _Piece _judge(
+    double ownerScore,
+    (SpeakerProfile, double)? best,
+    double foreign, {
+    double matchScore = VoiceProfile.learnScore,
+    double otherMatchScore = VoiceSpeakers.matchScore,
+  }) {
+    if (best != null && best.$2 >= otherMatchScore && best.$2 > ownerScore) {
       return _Piece(SpeakerKind.known, best.$1.level, best.$2, ownerScore, best.$1);
     }
-    if (ownerScore >= VoiceProfile.learnScore) return _Piece(SpeakerKind.owner, 3, ownerScore, ownerScore);
+    if (ownerScore >= matchScore) {
+      if (best != null &&
+          best.$2 >= VoiceProfile.foreignScore &&
+          ownerScore - best.$2 < ambiguousMargin) {
+        return _Piece(SpeakerKind.unsure, 0, ownerScore, ownerScore);
+      }
+      return _Piece(SpeakerKind.owner, 3, ownerScore, ownerScore);
+    }
     if (ownerScore < foreign) return _Piece(SpeakerKind.unknown, 0, ownerScore, ownerScore);
     return _Piece(SpeakerKind.unsure, 0, ownerScore, ownerScore);
   }
