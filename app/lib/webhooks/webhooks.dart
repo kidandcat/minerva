@@ -457,7 +457,7 @@ class Webhooks extends ChangeNotifier {
     if (name.isEmpty) return (null, null);
     final p = projects;
     if (p == null || startProjectWorker == null) return (null, 'webhooks can\'t run in a project here');
-    final path = name.contains('/') || name.startsWith('.') || name.startsWith('~') ? null : p.resolve(name);
+    final path = HostPlatform.hasPathSeparator(name) || name.startsWith('.') || name.startsWith('~') ? null : p.resolve(name);
     if (path == null || !path.startsWith('${p.dir}/')) {
       return (null, 'no project "$name". Projects: ${p.list().map((e) => e.name).join(', ')}');
     }

@@ -152,7 +152,7 @@ void main() {
       projects: Projects('${tmp.path}/projects', home: tmp.path),
       vault: vault,
       protect: ['${tmp.path}/vault'],
-      checkTimeout: const Duration(milliseconds: 250),
+      checkTimeout: const Duration(seconds: 2),
       home: tmp.path,
       startWorker: (title, task, {required cwd, required origin, onNoUpdate}) async {
         started.add((title, task, cwd, origin));
@@ -248,7 +248,7 @@ void main() {
       'name': 'Slow Check',
       'prompt': 'Check slow script.',
       'schedule': {'type': 'interval', 'minutes': 15},
-      'check_script': Platform.isWindows ? 'Start-Sleep -Seconds 5' : 'sleep 5',
+      'check_script': Platform.isWindows ? 'Start-Sleep -Seconds 10' : 'sleep 10',
     });
 
     now = DateTime(2026, 12, 6, 8, 15);

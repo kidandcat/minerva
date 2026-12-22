@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/host_platform.dart';
 import 'brain_session.dart';
 import 'fallback.dart';
 import 'models.dart';
@@ -135,7 +136,7 @@ class CodexSession implements BrainSession {
   /// Spawns `codex app-server` and says hello; returns its version (from its user agent).
   Future<String> _spawn() async {
     final env = await loginEnvironment();
-    final codex = findExecutable('codex', env['PATH']!);
+    final codex = findExecutable('codex', HostPlatform.pathValue(env));
     if (codex == null) throw StateError(notInstalled);
     await Directory(workDir).create(recursive: true);
     final p = await Process.start(
@@ -147,6 +148,7 @@ class CodexSession implements BrainSession {
       workingDirectory: workDir,
       environment: env,
       includeParentEnvironment: false,
+      runInShell: HostPlatform.needsShell(codex),
     );
     _proc = p;
     _ready = false;

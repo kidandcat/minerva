@@ -130,18 +130,23 @@ class CommandTools extends ToolProvider {
   /// The error for a path inside [protect], or null.
   String? _guard(String path) => guard(path, protect);
 
+  static String _normGuardPath(String p) {
+    var s = p.replaceAll(r'\', '/');
+    if (s.length > 1) s = s.replaceFirst(RegExp(r'/+$'), '');
+    return Platform.isWindows ? s.toLowerCase() : s;
+  }
+
   /// The error for [path] when it is inside one of [protect] (symbolic links resolved), or null.
   static String? guard(String path, List<String> protect) {
-    final real = _real(path);
+    final normReal = _normGuardPath(_real(path));
+    final normPath = _normGuardPath(path);
     for (final p in protect) {
-      final r = _real(p);
-      final sep = Platform.pathSeparator;
-      if (real == r ||
-          real.startsWith('$r/') ||
-          real.startsWith('$r$sep') ||
-          path == p ||
-          path.startsWith('$p/') ||
-          path.startsWith('$p$sep')) {
+      final normR = _normGuardPath(_real(p));
+      final normP = _normGuardPath(p);
+      if (normReal == normR ||
+          normReal.startsWith('$normR/') ||
+          normPath == normP ||
+          normPath.startsWith('$normP/')) {
         return 'error: $path holds Minerva\'s own secrets and can\'t be used with this tool';
       }
     }
@@ -153,16 +158,26 @@ class CommandTools extends ToolProvider {
 
   /// The error for [command] when it names a file of [protect] or reads Minerva's Keychain items.
   static String? guardCommand(String command, List<String> protect) {
+    final normCmd = command.replaceAll(r'\', '/');
+    final lowerCmd = normCmd.toLowerCase();
     for (final p in protect) {
-      final parts = p.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+      final normP = p.replaceAll(r'\', '/');
+      final parts = normP.split('/').where((s) => s.isNotEmpty).toList();
       // The file with its folder ("com.kidandcat.minerva/vault", "webhooks/hooks.json").
-      final tail = parts.length >= 2 ? '${parts[parts.length - 2]}/${parts.last}' : p;
-      final winTail = parts.length >= 2 ? '${parts[parts.length - 2]}\\${parts.last}' : p;
-      if (command.contains(tail) || command.contains(winTail) || command.contains(p)) {
+      final tail = parts.length >= 2 ? '${parts[parts.length - 2]}/${parts.last}' : normP;
+      final hit = normCmd.contains(tail) ||
+          normCmd.contains(normP) ||
+          command.contains(p) ||
+          (Platform.isWindows && (lowerCmd.contains(tail.toLowerCase()) || lowerCmd.contains(normP.toLowerCase())));
+      if (hit) {
         return 'error: the command names $tail, which holds Minerva\'s own secrets';
       }
     }
-    if (command.contains('com.kidandcat.minerva') && RegExp(r'\b(find|dump)-(generic|internet)-password|dump-keychain').hasMatch(command)) {
+    if (lowerCmd.contains('com.kidandcat.minerva') &&
+        RegExp(
+          r'\b((find|dump)-(generic|internet)-password|dump-keychain|secret-tool|cmdkey|Get-StoredCredential|CredRead|PasswordVault)',
+          caseSensitive: false,
+        ).hasMatch(command)) {
       return 'error: Minerva\'s Keychain items can\'t be read with a command';
     }
     return null;
@@ -272,40 +287,12 @@ class CommandTools extends ToolProvider {
     final tmp = await Directory.systemTemp.createTemp('minerva-image');
     try {
       final out = '${tmp.path}${Platform.pathSeparator}image.png';
-      if (Platform.isMacOS) {
-        final r = await Process.run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1568', f.path, '--out', out]);
-        if (r.exitCode != 0 || !File(out).existsSync()) {
-          return ToolResult.error('error: could not read the image ${f.path}: ${r.stderr}'.trim());
-        }
+      final conv = await HostPlatform.convertImage(f.path, out, format: 'png', maxDimension: 1568);
+      if (conv.ok) {
         return ToolResult('image ${f.path}', png: await File(out).readAsBytes());
       }
-      final pathEnv = Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
-      for (final (cmd, args) in [
-        ('magick', [f.path, '-resize', '1568x1568>', out]),
-        ('convert', [f.path, '-resize', '1568x1568>', out]),
-        (
-          'ffmpeg',
-          [
-            '-nostdin',
-            '-loglevel',
-            'error',
-            '-y',
-            '-i',
-            f.path,
-            '-vf',
-            r'scale=min(1568\,iw):min(1568\,ih):force_original_aspect_ratio=decrease',
-            '-frames:v',
-            '1',
-            out,
-          ],
-        ),
-      ]) {
-        final exe = HostPlatform.findExecutable(cmd, pathEnv);
-        if (exe == null) continue;
-        final r = await Process.run(exe, args);
-        if (r.exitCode == 0 && File(out).existsSync()) {
-          return ToolResult('image ${f.path}', png: await File(out).readAsBytes());
-        }
+      if (Platform.isMacOS) {
+        return ToolResult.error('error: could not read the image ${f.path}: ${conv.error}'.trim());
       }
       final ext = f.path.split('.').last.toLowerCase();
       if (ext == 'png' && await f.length() <= 4 << 20) {

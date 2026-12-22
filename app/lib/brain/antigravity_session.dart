@@ -118,19 +118,18 @@ class AntigravitySession implements BrainSession {
 
   Future<void> _start() async {
     final env = await loginEnvironment();
-    final agy = executable ?? findExecutable('agy', env['PATH']!);
+    final agy = executable ?? findExecutable('agy', HostPlatform.pathValue(env));
     if (agy == null) throw StateError(notInstalled);
     // The CLI updates itself on its own schedule, not in the middle of a conversation.
     env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
     await Directory(workDir).create(recursive: true);
-    final lowerAgy = agy.toLowerCase();
     final p = await Process.start(
       agy,
       ['acp'],
       workingDirectory: workDir,
       environment: env,
       includeParentEnvironment: false,
-      runInShell: Platform.isWindows && (lowerAgy.endsWith('.cmd') || lowerAgy.endsWith('.bat')),
+      runInShell: HostPlatform.needsShell(agy),
     );
     _proc = p;
     _ready = false;
@@ -532,11 +531,14 @@ Tools in this session:
   static Future<ModelCatalog?> listModels() async {
     try {
       final env = await loginEnvironment();
-      final agy = findExecutable('agy', env['PATH']!);
+      final agy = findExecutable('agy', HostPlatform.pathValue(env));
       if (agy == null) return null;
       env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
       Future<ProcessResult> run(List<String> args) => Process.run(agy, args,
-              environment: env, includeParentEnvironment: false, workingDirectory: Directory.systemTemp.path)
+              environment: env,
+              includeParentEnvironment: false,
+              workingDirectory: Directory.systemTemp.path,
+              runInShell: HostPlatform.needsShell(agy))
           .timeout(const Duration(seconds: 60));
       final listed = await run(['models']);
       if (listed.exitCode != 0) return null;
@@ -557,11 +559,14 @@ Tools in this session:
   static Future<Map<String, dynamic>?> readUsage() async {
     try {
       final env = await loginEnvironment();
-      final agy = findExecutable('agy', env['PATH']!);
+      final agy = findExecutable('agy', HostPlatform.pathValue(env));
       if (agy == null) return null;
       env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
       final r = await Process.run(agy, ['-p', '/usage', '--output-format', 'json'],
-              environment: env, includeParentEnvironment: false, workingDirectory: Directory.systemTemp.path)
+              environment: env,
+              includeParentEnvironment: false,
+              workingDirectory: Directory.systemTemp.path,
+              runInShell: HostPlatform.needsShell(agy))
           .timeout(const Duration(seconds: 60));
       if (r.exitCode != 0) return null;
       final data = ((jsonDecode(r.stdout as String) as Map)['command'] as Map?)?['data'];

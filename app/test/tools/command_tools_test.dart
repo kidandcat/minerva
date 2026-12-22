@@ -96,6 +96,12 @@ void main() {
       'cat ~/Library/Application\\ Support/com.kidandcat.minerva/vault/key',
       'base64 < "\$HOME/x/com.kidandcat.minerva/voice_pin.json"',
       'security find-generic-password -s com.kidandcat.minerva -w',
+      'cmdkey /list:com.kidandcat.minerva',
+      'secret-tool lookup service com.kidandcat.minerva',
+      'Get-StoredCredential -Target com.kidandcat.minerva',
+      'CredRead com.kidandcat.minerva',
+      'PasswordVault com.kidandcat.minerva',
+      r'type C:\Users\alex\AppData\Roaming\com.kidandcat.minerva\vault\key',
     ]) {
       final r = await guarded.call('run_command', {'command': c});
       expect(r.isError, isTrue, reason: c);

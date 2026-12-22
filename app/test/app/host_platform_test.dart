@@ -89,6 +89,23 @@ void main() {
       expect(HostPlatform.baseName(r'C:\Users\alex\notes.md'), 'notes.md');
       expect(HostPlatform.baseName(r'C:\Users\alex\'), 'alex');
     });
+
+    test('reads PATH case-insensitively and detects separators and shell shims', () {
+      expect(HostPlatform.pathValue({'PATH': '/usr/bin', 'Path': 'ignored'}), '/usr/bin');
+      expect(HostPlatform.pathValue({'Path': r'C:\Windows\System32'}), r'C:\Windows\System32');
+      expect(HostPlatform.pathValue({'pAtH': '/opt/bin'}), '/opt/bin');
+      expect(HostPlatform.pathValue(const {}), isEmpty);
+
+      expect(HostPlatform.hasPathSeparator('/usr/bin/node'), isTrue);
+      expect(HostPlatform.hasPathSeparator(r'C:\tools\app.exe'), isTrue);
+      expect(HostPlatform.hasPathSeparator('node'), isFalse);
+
+      expect(HostPlatform.needsShell(r'C:\npm\claude.cmd', os: HostOs.windows), isTrue);
+      expect(HostPlatform.needsShell(r'C:\tools\agy.BAT', os: HostOs.windows), isTrue);
+      expect(HostPlatform.needsShell(r'C:\tools\codex.exe', os: HostOs.windows), isFalse);
+      expect(HostPlatform.needsShell('/tmp/tool.cmd', os: HostOs.linux), isFalse);
+      expect(HostPlatform.needsShell('/tmp/tool.cmd', os: HostOs.macos), isFalse);
+    });
   });
 
   group('HostPlatform shell and executable lookup', () {
@@ -447,6 +464,32 @@ void main() {
       );
       await tester.pump();
       expect(find.textContaining('Embedded WebView views are not available'), findsOneWidget);
+    });
+
+    test('SecretStore.platform falls back to FileSecrets when minerva/keychain is absent', () async {
+      final dir = await Directory.systemTemp.createTemp('minerva-secret-fallback-');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = await SecretStore.platform(dir.path);
+      expect(store, isA<FileSecrets>());
+      expect(store.kind, contains(dir.path));
+    });
+
+    test('HostPlatform.convertImage converts PNG to JPEG cleanly', () async {
+      final dir = await Directory.systemTemp.createTemp('minerva-convert-');
+      addTearDown(() => dir.delete(recursive: true));
+      final input = File('${dir.path}${Platform.pathSeparator}dot.png')
+        ..writeAsBytesSync(base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+        ));
+      final output = '${dir.path}${Platform.pathSeparator}dot.jpg';
+      final res = await HostPlatform.convertImage(input.path, output, format: 'jpeg', maxDimension: 128);
+      if (Platform.isMacOS || res.ok) {
+        expect(res.ok, isTrue, reason: res.error);
+        final bytes = await File(output).readAsBytes();
+        expect(bytes.sublist(0, 2), [0xFF, 0xD8]);
+      } else {
+        expect(res.error, contains('no image converter found'));
+      }
     });
 
     test('PhoneCallWorker supports Linux ttyACM and Windows USERPROFILE defaults', () {

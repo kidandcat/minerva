@@ -22,17 +22,18 @@ abstract class SecretStore {
   /// What the store is, for the log.
   String get kind;
 
-  /// The Keychain on macOS when its channel answers, else files in [fallbackDir].
+  /// The OS secret store (`minerva/keychain`) on desktop when its channel answers, else files
+  /// in [fallbackDir].
   static Future<SecretStore> platform(String fallbackDir) async {
-    if (Platform.isMacOS) {
+    if (HostPlatform.isDesktop()) {
       final k = KeychainSecrets();
       try {
         await k.read('probe');
         return k;
       } on MissingPluginException {
-        // No native side (flutter test, a tool run with dart).
+        // No native side (flutter test, a tool run with dart, or runner not wired yet).
       } on SecretStoreException {
-        // The Keychain answered, with an error: still the Keychain (the item may be locked).
+        // The OS store answered, with an error: still use it (the item may be locked).
         return k;
       }
     }

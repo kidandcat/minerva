@@ -945,7 +945,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         startProcess: (exe, args, {environment}) {
           final starter = startPhoneCallProcess ??
               (String e, List<String> a, {Map<String, String>? environment}) =>
-                  Process.start(e, a, environment: environment);
+                  Process.start(e, a, environment: environment, runInShell: HostPlatform.needsShell(e));
           return starter(exe, args, environment: environment);
         },
         resolveLaunch: () {
@@ -1158,7 +1158,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
 
     final starter = startPhoneCallProcess ??
         (String exe, List<String> cliArgs, {Map<String, String>? environment}) =>
-            Process.start(exe, cliArgs, environment: environment);
+            Process.start(exe, cliArgs, environment: environment, runInShell: HostPlatform.needsShell(exe));
     if (startPhoneCallProcess == null && !File(phoneCallExecutable).existsSync()) {
       return ToolResult.error('error: minerva-call executable not found at $phoneCallExecutable');
     }

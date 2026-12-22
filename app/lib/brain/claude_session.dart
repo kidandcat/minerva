@@ -137,7 +137,7 @@ class ClaudeSession implements BrainSession {
     if (toolSearch) env['MCP_CONNECTION_NONBLOCKING'] = '0';
     // Commands and worker-launched computer_use can run for minutes (matches Codex's tool_timeout_sec).
     env.putIfAbsent('MCP_TOOL_TIMEOUT', () => '900000');
-    final claude = findExecutable('claude', env['PATH']!);
+    final claude = findExecutable('claude', HostPlatform.pathValue(env));
     if (claude == null) throw StateError('`claude` not found. Install Claude Code and sign in first.');
     await Directory(workDir).create(recursive: true);
     // In a private file, not on the command line: `ps` shows every process's arguments to every
@@ -172,7 +172,7 @@ class ClaudeSession implements BrainSession {
       '--model', model,
     ];
     final p = await Process.start(claude, args, workingDirectory: workDir, environment: env,
-        includeParentEnvironment: false);
+        includeParentEnvironment: false, runInShell: HostPlatform.needsShell(claude));
     _proc = p;
     p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(onLine);
     p.stderr.transform(utf8.decoder).listen((s) {

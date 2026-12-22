@@ -436,7 +436,7 @@ class Telegram extends ChangeNotifier {
     if (path == null || path.isEmpty) throw TelegramException(0, 'missing file_path');
     final r = await _client.get(Uri.parse('$api/file/bot${token()}/$path')).timeout(const Duration(minutes: 2));
     if (r.statusCode != 200) throw TelegramException(r.statusCode, 'download failed');
-    final raw = (name != null && name.trim().isNotEmpty) ? name.trim() : path.split('/').last;
+    final raw = (name != null && name.trim().isNotEmpty) ? name.trim() : HostPlatform.baseName(path);
     var safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     if (safe.isEmpty) safe = 'file';
     final stamp = DateTime.now().toIso8601String().substring(0, 19).replaceAll(':', '-');
@@ -623,7 +623,7 @@ class Telegram extends ChangeNotifier {
 
   static String _mb(int bytes) => '${(bytes / 1e6).toStringAsFixed(1)} MB';
 
-  static String _name(File f) => f.path.split('/').last;
+  static String _name(File f) => HostPlatform.baseName(f.path);
 
   /// HEIC as JPEG (Telegram does not show HEIC photos); other files as they are.
   static Future<File> _photoFile(File f, List<Directory> tmp) async {
@@ -632,9 +632,9 @@ class Telegram extends ChangeNotifier {
     final d = await Directory.systemTemp.createTemp('minerva-telegram');
     tmp.add(d);
     final name = _name(f);
-    final out = '${d.path}/${name.substring(0, name.length - ext.length)}jpg';
-    final r = await Process.run('/usr/bin/sips', ['-s', 'format', 'jpeg', f.path, '--out', out]);
-    return r.exitCode == 0 && File(out).existsSync() ? File(out) : f;
+    final out = '${d.path}${Platform.pathSeparator}${name.substring(0, name.length - ext.length)}jpg';
+    final conv = await HostPlatform.convertImage(f.path, out, format: 'jpeg');
+    return conv.ok ? File(out) : f;
   }
 
   Future<String> _sendOne(int chat, File f, bool photo, String caption, List<Directory> tmp) async {

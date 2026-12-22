@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/host_platform.dart';
+
 
 /// Factory used to spawn the `minerva-call` subprocess (overridden in tests).
 typedef PhoneCallProcessStarter = Future<Process> Function(
@@ -57,7 +59,7 @@ abstract final class PhoneCallWorker {
 
   /// Default editable Markdown prompt file for incoming calls inside the Minerva project folder.
   static String defaultIncomingPromptPath(String projectsDir) {
-    final clean = projectsDir.replaceFirst(RegExp(r'/+$'), '');
+    final clean = projectsDir.replaceFirst(RegExp(r'[/\\]+$'), '');
     return '$clean/minerva/incoming_call_prompt.md';
   }
 
@@ -107,7 +109,7 @@ abstract final class PhoneCallWorker {
     try {
       final matches = <String>[];
       for (final entity in dir.listSync(followLinks: false)) {
-        final name = entity.path.split(Platform.pathSeparator).last;
+        final name = HostPlatform.baseName(entity.path);
         if (serialPortPrefixes.any(name.startsWith)) {
           matches.add(entity.path);
         }

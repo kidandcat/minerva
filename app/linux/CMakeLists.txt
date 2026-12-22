@@ -131,3 +131,14 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Optional Go webhooks helper bundled next to the binary (matches macOS build_webhooks_helper.sh).
+install(CODE "
+  execute_process(
+    COMMAND /usr/bin/env bash \"${CMAKE_CURRENT_SOURCE_DIR}/build_webhooks_helper.sh\" \"${CMAKE_INSTALL_PREFIX}\"
+    RESULT_VARIABLE _webhooks_res
+  )
+  if(NOT _webhooks_res EQUAL 0)
+    message(FATAL_ERROR \"build_webhooks_helper.sh failed with exit code \${_webhooks_res}\")
+  endif()
+  " COMPONENT Runtime)

@@ -111,3 +111,14 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Optional Go webhooks helper bundled next to minerva.exe (matches macOS build_webhooks_helper.sh).
+install(CODE "
+  execute_process(
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File \"${CMAKE_CURRENT_SOURCE_DIR}/build_webhooks_helper.ps1\" -DestDir \"${CMAKE_INSTALL_PREFIX}\"
+    RESULT_VARIABLE _webhooks_res
+  )
+  if(NOT _webhooks_res EQUAL 0)
+    message(FATAL_ERROR \"build_webhooks_helper.ps1 failed with exit code \${_webhooks_res}\")
+  endif()
+  " COMPONENT Runtime)

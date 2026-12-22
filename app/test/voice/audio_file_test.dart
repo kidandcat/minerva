@@ -114,6 +114,23 @@ void main() {
       final f = File('${tmp.path}/voice.oga')..writeAsStringSync('not audio at all');
       await expectLater(AudioFile.decode(f.path), throwsA(isA<AudioFileException>()));
     }, skip: Platform.isMacOS ? false : 'afconvert is macOS only');
+
+    test('direct Dart fallback decodes 16 kHz 16-bit PCM WAV without external decoders', () async {
+      final wav16 = wav([[0, 0.5, -0.5, 0.25]], 16000);
+      final wav44 = wav([[0, 0.5, -0.5, 0.25]], 44100);
+      final wavFloat = wav([[0, 0.5]], 16000, format: 3);
+      expect(AudioFile.is16kPcmWav(wav16), isTrue);
+      expect(AudioFile.is16kPcmWav(wav44), isFalse);
+      expect(AudioFile.is16kPcmWav(wavFloat), isFalse);
+
+      final f16 = File('${tmp.path}/ok.wav')..writeAsBytesSync(wav16);
+      final decoded = await AudioFile.decode(f16.path, externalDecoders: false);
+      expect(decoded, hasLength(4));
+      expect(decoded[1], closeTo(0.5, 1e-3));
+
+      final f44 = File('${tmp.path}/bad.wav')..writeAsBytesSync(wav44);
+      await expectLater(AudioFile.decode(f44.path, externalDecoders: false), throwsA(isA<AudioFileException>()));
+    });
   });
 
   // The real recognizer, on a phrase spoken by macOS `say`. Runs only where the speech models are

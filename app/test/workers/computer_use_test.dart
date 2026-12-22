@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 import 'package:minerva/app/assistant.dart';
 import 'package:minerva/brain/brain_session.dart';
@@ -174,7 +175,7 @@ void main() {
   test('the brain gets computer_use, with only a title and a task', () {
     final t = workers.tools.firstWhere((t) => t.name == 'computer_use');
     expect((t.inputSchema['properties'] as Map).keys, ['title', 'task']);
-    expect(t.description, contains('Mac'));
+    expect(t.description, contains(HostPlatform.deviceLabel()));
     expect(t.description, contains('phone'));
   });
 

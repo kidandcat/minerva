@@ -79,6 +79,26 @@ abstract final class HostPlatform {
   /// Separator between directories in `PATH` (`;` on Windows, `:` on POSIX).
   static String pathListSeparator([HostOs? os]) => (os ?? currentOs) == HostOs.windows ? ';' : ':';
 
+  /// Reads `PATH` from [env] case-insensitively (Windows commonly uses `Path`).
+  static String pathValue(Map<String, String> env) {
+    final direct = env['PATH'];
+    if (direct != null) return direct;
+    for (final entry in env.entries) {
+      if (entry.key.toUpperCase() == 'PATH') return entry.value;
+    }
+    return '';
+  }
+
+  /// Whether [p] contains a POSIX (`/`) or Windows (`\\`) directory separator.
+  static bool hasPathSeparator(String p) => p.contains('/') || p.contains(r'\');
+
+  /// Whether spawning [executable] requires a shell wrapper (`.cmd`/`.bat` shims on Windows).
+  static bool needsShell(String executable, {HostOs? os}) {
+    if ((os ?? currentOs) != HostOs.windows) return false;
+    final lower = executable.toLowerCase();
+    return lower.endsWith('.cmd') || lower.endsWith('.bat');
+  }
+
   /// The current user's home directory.
   static String homeDir({HostOs? os, Map<String, String>? env}) {
     final target = os ?? currentOs;
@@ -142,7 +162,7 @@ abstract final class HostPlatform {
     final e = env ?? Platform.environment;
     final exists = fileExists ?? (String p) => File(p).existsSync();
     if (target == HostOs.windows) {
-      final path = e['Path'] ?? e['PATH'] ?? '';
+      final path = pathValue(e);
       final pwsh = findExecutable('pwsh', path, os: target, env: e, fileExists: exists);
       return (
         executable: pwsh ?? 'powershell.exe',
@@ -225,7 +245,7 @@ abstract final class HostPlatform {
     final env = <String, String>{};
     if (target == HostOs.windows) {
       env.addAll(Platform.environment);
-      env.removeWhere((k, _) => k.startsWith('CLAUDE') || k == 'CLAUDECODE');
+      env.removeWhere((k, _) => k.toUpperCase().startsWith('CLAUDE'));
       return env;
     }
     final defaultShell = target == HostOs.macos
@@ -524,7 +544,7 @@ abstract final class HostPlatform {
       }
       return '${r.stdout}';
     }
-    final path = Platform.environment['PATH'] ?? '';
+    final path = pathValue(Platform.environment);
     for (final (cmd, args) in const [
       ('wl-paste', ['--no-newline']),
       ('xclip', ['-o', '-selection', 'clipboard']),
@@ -559,7 +579,7 @@ abstract final class HostPlatform {
       return '${r.stdout}'.split(' ').first.trim().toLowerCase();
     }
     if (Platform.isLinux) {
-      final exe = findExecutable('sha256sum', Platform.environment['PATH'] ?? '');
+      final exe = findExecutable('sha256sum', pathValue(Platform.environment));
       if (exe != null) {
         final r = await Process.run(exe, [path]);
         if (r.exitCode == 0) return '${r.stdout}'.split(RegExp(r'\s+')).first.trim().toLowerCase();
@@ -573,6 +593,46 @@ abstract final class HostPlatform {
     sink.close();
     final hash = await sink.hash();
     return [for (final b in hash.bytes) b.toRadixString(16).padLeft(2, '0')].join();
+  }
+
+  /// Converts [input] to [format] (e.g. `png`, `jpeg`) at [output], optionally fitting within
+  /// [maxDimension] pixels on its longest side.
+  static Future<({bool ok, String error})> convertImage(
+    String input,
+    String output, {
+    required String format,
+    int? maxDimension,
+  }) async {
+    if (Platform.isMacOS) {
+      final args = [
+        '-s',
+        'format',
+        format,
+        if (maxDimension != null) ...['-Z', '$maxDimension'],
+        input,
+        '--out',
+        output,
+      ];
+      final r = await Process.run('/usr/bin/sips', args);
+      if (r.exitCode == 0 && File(output).existsSync()) return (ok: true, error: '');
+      return (ok: false, error: '${r.stderr}'.trim());
+    }
+    final pathEnv = pathValue(Platform.environment);
+    final resize = maxDimension == null ? const <String>[] : ['-resize', '${maxDimension}x$maxDimension>'];
+    final vf = maxDimension == null
+        ? const <String>[]
+        : ['-vf', 'scale=min($maxDimension\\,iw):min($maxDimension\\,ih):force_original_aspect_ratio=decrease'];
+    for (final (cmd, args) in [
+      ('magick', [input, ...resize, output]),
+      ('convert', [input, ...resize, output]),
+      ('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-i', input, ...vf, '-frames:v', '1', output]),
+    ]) {
+      final exe = findExecutable(cmd, pathEnv);
+      if (exe == null) continue;
+      final r = await Process.run(exe, args);
+      if (r.exitCode == 0 && File(output).existsSync()) return (ok: true, error: '');
+    }
+    return (ok: false, error: 'no image converter found (install ImageMagick or ffmpeg)');
   }
 
   /// Extracts a `.tar.bz2` archive at [archivePath] into [destDir].
