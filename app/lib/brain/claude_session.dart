@@ -340,7 +340,7 @@ class ClaudeSession implements BrainSession {
 
   @override
   void dispose() {
-    _proc?.kill();
+    HostPlatform.stopProcess(_proc);
     _proc = null;
   }
 

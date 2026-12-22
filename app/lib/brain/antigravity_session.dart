@@ -339,7 +339,7 @@ Tools in this session:
     final p = _proc;
     _proc = null;
     _ready = false;
-    p?.kill();
+    HostPlatform.stopProcess(p);
     for (final c in _pending.values) {
       if (!c.isCompleted) c.completeError(AcpError(-1, 'closed'));
     }

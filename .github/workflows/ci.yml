@@ -59,14 +59,21 @@ jobs:
         with:
           go-version-file: relay/go.mod
           cache-dependency-path: relay/go.sum
-      - name: Analyze, test and build Linux release
+      - name: Enable Linux desktop
         working-directory: app
-        run: |
-          flutter config --enable-linux-desktop
-          flutter pub get
-          flutter analyze
-          flutter test
-          flutter build linux --release
+        run: flutter config --enable-linux-desktop
+      - name: Get dependencies
+        working-directory: app
+        run: flutter pub get
+      - name: Analyze
+        working-directory: app
+        run: flutter analyze
+      - name: Test
+        working-directory: app
+        run: flutter test
+      - name: Build Linux release
+        working-directory: app
+        run: flutter build linux --release
       - name: Verify bundled minerva-webhooks helper (linux/amd64)
         working-directory: app
         run: test -x build/linux/x64/release/bundle/minerva-webhooks
@@ -85,15 +92,26 @@ jobs:
         with:
           go-version-file: relay/go.mod
           cache-dependency-path: relay/go.sum
-      - name: Analyze, test and build Windows release
+      - name: Enable Windows desktop
         working-directory: app
         shell: pwsh
-        run: |
-          flutter config --enable-windows-desktop
-          flutter pub get
-          flutter analyze
-          flutter test
-          flutter build windows --release
+        run: flutter config --enable-windows-desktop
+      - name: Get dependencies
+        working-directory: app
+        shell: pwsh
+        run: flutter pub get
+      - name: Analyze
+        working-directory: app
+        shell: pwsh
+        run: flutter analyze
+      - name: Test
+        working-directory: app
+        shell: pwsh
+        run: flutter test
+      - name: Build Windows release
+        working-directory: app
+        shell: pwsh
+        run: flutter build windows --release
       - name: Verify bundled minerva-webhooks helper (windows/amd64)
         working-directory: app
         shell: pwsh

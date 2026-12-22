@@ -55,9 +55,10 @@ void main() {
     expect(p.samples, VoiceProfile.enrollSamples + 1);
     // Too short to tell.
     expect(p.hear(voiceLike(other, r), 0.8), VoiceMatch.unsure);
+    await p.saved;
   });
 
-  test('keeps the last score, and learns from an utterance the owner confirmed', () {
+  test('keeps the last score, and learns from an utterance the owner confirmed', () async {
     final p = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
     // Not judged while enrolling.
     p.hear(voiceLike(owner, r), 2);
@@ -85,6 +86,7 @@ void main() {
     // Wrong size (another model's embedding): ignored.
     p.confirmed(Float32List(10), 2);
     expect(p.samples, learned + 1);
+    await p.saved;
   });
 
   test('phone channel profile warms up safely, scores max(mac, phone), persists, and resets', () async {
@@ -166,11 +168,12 @@ void main() {
     }
   });
 
-  test('a voice unlike the first ones does not enroll', () {
+  test('a voice unlike the first ones does not enroll', () async {
     final p = VoiceProfile('${tmp.path}/voice_profile.json', model: 'm');
     p.hear(voiceLike(owner, r), 2);
     p.hear(voiceLike(other, r), 2);
     expect(p.samples, 1);
+    await p.saved;
   });
 
   test('is saved on disk only for its model, and forgotten on reset', () async {

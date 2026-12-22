@@ -7,6 +7,8 @@ import 'package:minerva/voice/speaker_id.dart';
 import 'package:minerva/voice/voice_profile.dart';
 import 'package:minerva/voice/voice_speakers.dart';
 
+import '../support/file_mode.dart';
+
 /// An embedding: [parts] (axis → weight) of a 192-dimension space, so scores are exact
 /// (a voice per axis; cos θ·axis a + sin θ·axis b scores cos θ against a).
 Float32List vec(Map<int, double> parts) {
@@ -505,7 +507,7 @@ void main() {
       others.setLevel(a, 1);
       await others.saved;
       final f = File('${tmp.path}/voice_speakers.json');
-      expect(f.statSync().modeString(), 'rw-------');
+      expectPosixMode(f.path, '600');
       final again = VoiceSpeakers(f.path, model: 'm');
       await again.load();
       expect(again.all.single.name, 'Ana');

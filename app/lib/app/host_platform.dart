@@ -471,6 +471,22 @@ abstract final class HostPlatform {
     return Process.run(_posixBin('chmod'), ['-R', 'go-rwx', dir]);
   }
 
+  /// Terminates a spawned [Process] cleanly (closing stdin and killing the full process tree on
+  /// Windows so `.cmd`/`.bat` shims do not leave orphaned child processes).
+  static void stopProcess(Process? p) {
+    if (p == null) return;
+    try {
+      unawaited(p.stdin.close().catchError((_) {}));
+    } catch (_) {}
+    if (Platform.isWindows) {
+      unawaited(killProcessTree(p));
+    } else {
+      try {
+        p.kill();
+      } catch (_) {}
+    }
+  }
+
   /// Kills [p] and any descendant processes it spawned.
   static Future<void> killProcessTree(Process p) async {
     final root = p.pid;

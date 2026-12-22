@@ -202,7 +202,7 @@ void main() {
     );
 
     // Add ESP32 USB-UART device -> now detected.
-    final serialPort = File('${fakeDev.path}/cu.usbserial-0001')..createSync();
+    final serialPort = File('${fakeDev.path}${Platform.pathSeparator}cu.usbserial-0001')..createSync();
     expect(PhoneCallWorker.detectSerialPort(devDir: fakeDev.path, environment: const {}), serialPort.path);
     expect(
       PhoneCallWorker.isAvailable(executable: fakeBin.path, devDir: fakeDev.path, environment: const {}),

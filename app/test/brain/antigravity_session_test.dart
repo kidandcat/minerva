@@ -79,9 +79,17 @@ void main() {
     session = make();
   });
 
-  tearDown(() {
+  tearDown(() async {
     session.dispose();
-    dir.deleteSync(recursive: true);
+    for (var attempt = 0; attempt < 30; attempt++) {
+      try {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+        break;
+      } on FileSystemException {
+        if (attempt == 29) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
   });
 
   Future<(TurnDone, String)> turn(String text) async {

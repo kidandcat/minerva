@@ -48,7 +48,7 @@ void main() {
     write('${tmp.path}/projects/Casa/README.md', 'Obra.');
     Directory('${tmp.path}/code/app').createSync(recursive: true);
     expect(projects.resolve('casa'), '${tmp.path}/projects/Casa');
-    expect(projects.resolve('~/code/app/'), '${tmp.path}/code/app');
+    expect(projects.resolve('~/code/app/'), '${tmp.path}${Platform.pathSeparator}code/app');
     expect(projects.resolve('${tmp.path}/code'), '${tmp.path}/code');
     expect(projects.resolve('nope'), isNull);
     expect(projects.resolve('~/nope'), isNull);
