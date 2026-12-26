@@ -530,4 +530,46 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('the phone switches to oMLX and picks Muse-Glimmer at 360px without overflow', (tester) async {
+    tester.view.physicalSize = const Size(360, 702);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final a = RemoteAssistant(relay: 'wss://example.invalid', key: 'k' * 43);
+    addTearDown(a.dispose);
+    final settings = _settings()
+      ..['catalogs'] = {
+        'claude': _settings()['catalog'],
+        'omlx': {
+          'provider': 'omlx',
+          'version': '127.0.0.1:8000',
+          'models': [
+            {'value': defaultOmlxModelId, 'displayName': defaultOmlxModelId},
+          ],
+        },
+      }
+      ..['unavailable'] = <String>['antigravity', 'codex'];
+    a
+      ..handleMessage({'t': 'hello'})
+      ..handleMessage(settings);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('es'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: RemoteSettingsPage(assistant: a),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Conversación'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('oMLX'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(a.brainModel.provider, BrainProvider.omlx);
+    expect(a.brainModel.model, defaultOmlxModelId);
+    expect(find.text(defaultOmlxModelId), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
 }

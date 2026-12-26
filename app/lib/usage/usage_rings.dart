@@ -357,6 +357,8 @@ class _LogoPainter extends CustomPainter {
         _knot(canvas, c, r);
       case BrainProvider.antigravity:
         _star(canvas, c, r);
+      case BrainProvider.omlx:
+        _chip(canvas, c, r);
     }
   }
 
@@ -410,6 +412,27 @@ class _LogoPainter extends CustomPainter {
         colors: [Color(0xFF4796E3), Color(0xFF9177C7), Color(0xFFCA6673)],
       ).createShader(Rect.fromCircle(center: c, radius: r));
     canvas.drawPath(path, paint);
+  }
+
+  /// oMLX: minimal local silicon chip mark.
+  static void _chip(Canvas canvas, Offset c, double r) {
+    final stroke = Paint()
+      ..color = const Color(0xFF34D399)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = r * 0.14
+      ..strokeCap = StrokeCap.round;
+    final core = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: c, width: r * 1.12, height: r * 1.12),
+      Radius.circular(r * 0.24),
+    );
+    canvas.drawRRect(core, stroke);
+    canvas.drawCircle(c, r * 0.2, Paint()..color = const Color(0xFF34D399));
+    for (final d in const [-0.28, 0.28]) {
+      canvas.drawLine(c + Offset(r * d, -r * 0.58), c + Offset(r * d, -r * 0.88), stroke);
+      canvas.drawLine(c + Offset(r * d, r * 0.58), c + Offset(r * d, r * 0.88), stroke);
+      canvas.drawLine(c + Offset(-r * 0.58, r * d), c + Offset(-r * 0.88, r * d), stroke);
+      canvas.drawLine(c + Offset(r * 0.58, r * d), c + Offset(r * 0.88, r * d), stroke);
+    }
   }
 
   @override

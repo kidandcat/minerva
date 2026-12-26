@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:typed_data';
 import '../app/host_platform.dart';
+import '../mcp/display_mcp_server.dart';
 
 import 'antigravity_session.dart';
 import 'claude_session.dart';
 import 'codex_session.dart';
 import 'fallback.dart';
 import 'models.dart';
+import 'omlx_session.dart';
 
 /// Events from a brain's turn, as the app needs them.
 sealed class BrainEvent {}
@@ -118,6 +121,12 @@ abstract interface class BrainSession {
     bool toolSearch = false,
     String autocompact = '100k',
     bool replayUserMessages = false,
+    OmlxConfig? omlxConfig,
+    List<McpTool> tools = const [],
+    ToolHandler? toolHandler,
+    Future<Uint8List?> Function(Uint8List png)? toJpeg,
+    String? omlxSessionsDir,
+    OmlxStreamPost? omlxPost,
   }) {
     switch (provider) {
       case BrainProvider.claude:
@@ -162,6 +171,24 @@ abstract interface class BrainSession {
           onSessionId: onSessionId,
           fileTools: fileTools,
           replayUserMessages: replayUserMessages,
+        );
+      case BrainProvider.omlx:
+        if (omlxConfig == null) {
+          throw StateError('oMLX provider is not configured (set omlx.api_key / omlx.base_url)');
+        }
+        return OmlxSession(
+          config: omlxConfig,
+          model: model,
+          describe: describe,
+          systemPrompt: systemPrompt,
+          tools: tools,
+          handler: toolHandler,
+          toJpeg: toJpeg,
+          sessionId: sessionId,
+          onSessionId: onSessionId,
+          sessionsDir: omlxSessionsDir,
+          replayUserMessages: replayUserMessages,
+          streamPost: omlxPost,
         );
     }
   }

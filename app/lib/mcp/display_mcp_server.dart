@@ -161,6 +161,38 @@ class DisplayMcpServer {
     return server;
   }
 
+  /// Invokes [name] directly in-process (for non-MCP brains such as [OmlxSession]),
+  /// honoring loader-mode `load_tools`/`use_tool`, [onCall] and [toJpeg].
+  Future<ToolResult> invokeTool(String name, Map<String, dynamic> args) async {
+    if (loader && deferred.isNotEmpty) {
+      if (name == 'load_tools') {
+        final r = _loadResult(args['names']);
+        return ToolResult(r.text, isError: r.isError);
+      }
+      if (name == 'use_tool') {
+        final target = args['name'];
+        if (!tools.any((t) => t.name == target)) {
+          return ToolResult.error('error: no such tool: $target (the "More tools" list has them)');
+        }
+        return invokeTool('$target', args['args'] is Map ? Map<String, dynamic>.from(args['args'] as Map) : {});
+      }
+    }
+    onCall?.call(name);
+    ToolResult r;
+    try {
+      r = await handler(name, args);
+    } catch (e) {
+      r = ToolResult.error('error: $e');
+    }
+    var png = r.png, jpeg = r.jpeg;
+    final encode = toJpeg;
+    if (png != null && jpeg == null && encode != null) {
+      final smaller = await encode(png);
+      if (smaller != null && smaller.length < png.length) (png, jpeg) = (null, smaller);
+    }
+    return ToolResult(r.text, png: png, jpeg: jpeg, isError: r.isError);
+  }
+
   Future<CallToolResult> _run(String name, Map<String, dynamic> args, [RequestHandlerExtra? extra]) async {
     onCall?.call(name);
     Timer? heartbeat;
@@ -204,23 +236,27 @@ class DisplayMcpServer {
   McpTool? _deferredTool(Object? name) =>
       deferred.contains(name) ? tools.where((t) => t.name == name).firstOrNull : null;
 
-  /// The descriptions and schemas of the deferred tools among [names], one JSON object a line.
-  Future<CallToolResult> _load(Object? names) async {
+  ({String text, bool isError}) _loadResult(Object? names) {
     final wanted = [if (names is List) for (final n in names) '$n'];
     final found = [for (final n in wanted) ?_deferredTool(n)];
     final missing = [for (final n in wanted) if (_deferredTool(n) == null) n];
-    if (found.isEmpty) return _error('error: no such tools: ${missing.join(', ')} (the "More tools" list has them)');
-    return CallToolResult(
-      content: [
-        TextContent(
-          text: [
-            for (final t in found)
-              jsonEncode({'name': t.name, 'description': t.description, 'input_schema': portableSchema(t.inputSchema)}),
-            if (missing.isNotEmpty) 'no such tools: ${missing.join(', ')}',
-          ].join('\n'),
-        ),
-      ],
+    if (found.isEmpty) {
+      return (text: 'error: no such tools: ${missing.join(', ')} (the "More tools" list has them)', isError: true);
+    }
+    return (
+      text: [
+        for (final t in found)
+          jsonEncode({'name': t.name, 'description': t.description, 'input_schema': portableSchema(t.inputSchema)}),
+        if (missing.isNotEmpty) 'no such tools: ${missing.join(', ')}',
+      ].join('\n'),
+      isError: false,
     );
+  }
+
+  /// The descriptions and schemas of the deferred tools among [names], one JSON object a line.
+  Future<CallToolResult> _load(Object? names) async {
+    final r = _loadResult(names);
+    return r.isError ? _error(r.text) : CallToolResult(content: [TextContent(text: r.text)]);
   }
 
   /// Calls [name], deferred or not (a model may call a listed tool through use_tool too).

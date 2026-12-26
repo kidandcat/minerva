@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../audio/native_audio.dart';
 import 'desktop_window.dart';
 import 'dev_env.dart';
+import 'host_platform.dart';
 import '../brain/antigravity_session.dart';
 import '../brain/brain_session.dart';
 import '../brain/gemini_computer_session.dart';
@@ -17,6 +18,7 @@ import '../brain/codex_session.dart';
 import '../brain/fallback.dart';
 import '../brain/idle_compaction.dart';
 import '../brain/models.dart';
+import '../brain/omlx_session.dart';
 import '../brain/system_prompt.dart';
 import '../brain/untrusted.dart';
 import '../camera/camera_tools.dart';
@@ -565,6 +567,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   /// Minerva's own secrets, which the file and command tools don't touch.
   List<String> get _protectedFiles => [
+        '${HostPlatform.homeDir()}/.config/minerva/omlx.json',
+        '${store.dir}/omlx_sessions',
         '${store.dir}/vault',
         '${store.dir}/secrets',
         '${store.dir}/voice_pin.json',
@@ -815,8 +819,29 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         }
       }
 
+      // Auto-import local ~/.config/minerva/omlx.json into the vault if omlx.api_key is not saved yet.
+      final seedOmlx = OmlxConfig.readConfigFile();
+      if (seedOmlx != null && seedOmlx.apiKey.isNotEmpty && vault.value(OmlxConfig.vaultName, OmlxConfig.vaultApiKeyField) == null) {
+        try {
+          await vault.save(
+            OmlxConfig.vaultName,
+            'oMLX server (OpenAI-compatible API)',
+            [
+              VaultField(OmlxConfig.vaultApiKeyField, seedOmlx.apiKey, secret: true),
+              VaultField(OmlxConfig.vaultBaseUrlField, seedOmlx.baseUrl, secret: false),
+            ],
+          );
+        } catch (e) {
+          debugPrint('omlx: could not import config file into vault: $e');
+        }
+      }
       // Tokens and keys exported by the login shell reach every command: scrubbed like the vault's.
-      vault.scrubEnvironment(await loginEnvironment());
+      final loginEnv = await loginEnvironment();
+      if (seedOmlx != null && seedOmlx.apiKey.isNotEmpty && vault.value(OmlxConfig.vaultName, OmlxConfig.vaultApiKeyField) == null) {
+        vault.scrubEnvironment({...loginEnv, 'OMLX_API_KEY': seedOmlx.apiKey});
+      } else {
+        vault.scrubEnvironment(loginEnv);
+      }
 
       // OAuth sign-ins of HTTP MCP servers live in the vault, encrypted and scrubbed like its secrets.
       externalMcp = ExternalMcp('${store.dir}/mcp_servers.json',
@@ -855,6 +880,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (ComputerTools.needsScreen(name, args)) await _useMac(true);
         },
         geminiApiKey: () => vault.value(GeminiComputerSession.vaultName, GeminiComputerSession.vaultField),
+        omlxConfig: _omlxConfig,
         assistantName: () => assistantName,
         defaultLanguage: () => speechLanguage,
         phoneCallAvailable: () => phoneCallAvailable,
@@ -976,6 +1002,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       }
       unawaited(_listModels(BrainProvider.antigravity, AntigravitySession.listModels));
       unawaited(_listModels(BrainProvider.codex, CodexSession.listModels));
+      _lastOmlxFingerprint = _omlxConfig()?.fingerprint;
+      unawaited(_listOmlxModels());
+      vault.addListener(_onOmlxVaultChange);
       usage = UsageMonitor(
           providers: () => {for (final c in [...brainChain, ...workers.chain, ...workers.computerChain]) c.provider})
         ..addListener(_pushUsage)
@@ -1562,6 +1591,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
             BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
             BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
             BrainProvider.codex => '',
+            BrainProvider.omlx => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
           },
         ],
         assistantName: assistantName,
@@ -1571,6 +1601,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       workDir: '${store.dir}/brain',
       sessionId: store.get(key),
       onSessionId: (id) => store.set(key, id),
+      omlxConfig: choice.provider == BrainProvider.omlx ? _omlxConfig() : null,
+      tools: choice.provider == BrainProvider.omlx ? _mcpLoader.listed : const [],
+      toolHandler: choice.provider == BrainProvider.omlx ? _mcpLoader.invokeTool : null,
+      toJpeg: ToolImages.jpeg,
+      omlxSessionsDir: '${store.dir}/omlx_sessions',
     );
   }
 
@@ -1634,7 +1669,29 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _applyWorkerModel();
   }
 
-  /// The models of Antigravity or Codex, for the pickers, whatever the conversation runs on.
+  String? _lastOmlxFingerprint;
+
+  OmlxConfig? _omlxConfig() => OmlxConfig.resolve(vault: vault, store: store);
+
+  void _onOmlxVaultChange() {
+    if (_disposed || !ready) return;
+    final next = _omlxConfig()?.fingerprint;
+    if (next == _lastOmlxFingerprint) return;
+    _lastOmlxFingerprint = next;
+    unawaited(_listOmlxModels());
+  }
+
+  Future<void> _listOmlxModels() async {
+    final cfg = _omlxConfig();
+    if (cfg == null) {
+      unavailableProviders.add(BrainProvider.omlx);
+      notifyListeners();
+      return;
+    }
+    await _listModels(BrainProvider.omlx, () => OmlxSession.listModels(cfg));
+  }
+
+  /// The models of Antigravity, Codex or oMLX, for the pickers, whatever the conversation runs on.
   Future<void> _listModels(BrainProvider provider, Future<ModelCatalog?> Function() list) async {
     final c = await list();
     if (c != null && c.all.isNotEmpty) {
@@ -2915,6 +2972,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           sessionId: null,
           fileTools: false,
           toolSearch: false,
+          omlxConfig: choice.provider == BrainProvider.omlx ? _omlxConfig() : null,
         );
         final text = StringBuffer();
         final done = Completer<TurnDone>();
@@ -3483,6 +3541,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     unawaited(closePairing());
     webhooks?.dispose();
     if (ready) {
+      vault.removeListener(_onOmlxVaultChange);
       usage.dispose();
       todos.dispose();
       projectViews.dispose();

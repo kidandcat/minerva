@@ -477,7 +477,8 @@ void main() {
     final window = UsageWindow(kind: UsageKind.session, used: 40, resetsAt: now.add(const Duration(hours: 4)));
     final sent = SentUsage()
       ..apply([
-        for (final p in BrainProvider.values) ProviderUsage(p, [window], readAt: now).toJson(),
+        for (final p in const [BrainProvider.claude, BrainProvider.antigravity, BrainProvider.codex])
+          ProviderUsage(p, [window], readAt: now).toJson(),
       ]);
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -498,6 +499,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('60% left'), findsNothing);
     sent.dispose();
+  });
+
+  testWidgets('ProviderLogo renders oMLX chip mark without exceptions', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: Center(child: SizedBox.square(dimension: 32, child: ProviderLogo(BrainProvider.omlx)))),
+    ));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Antigravity dial stays green on healthy Gemini while detail card shows spent Claude/GPT', (tester) async {

@@ -211,4 +211,16 @@ void main() {
     expect(ModelCatalog.fromJson(jsonDecode(jsonEncode(codex.toJson())))!.find('gpt-6-astra')!.fast, isTrue);
     expect(BrainProvider.parse('codex'), BrainProvider.codex);
   });
+
+  test("oMLX catalog and choice resolve directly with no effort or fast mode", () {
+    final omlx = ModelCatalog.omlx(version: '127.0.0.1:8000', models: const [defaultOmlxModelId, 'Other']);
+    expect(omlx.provider, BrainProvider.omlx);
+    expect([for (final m in omlx.all) m.value], [defaultOmlxModelId, 'Other']);
+    expect(omlx.previous, isEmpty);
+    expect(omlxWorkerModel.copyWith(fast: true).resolve(omlx), (model: defaultOmlxModelId, effort: null, fast: false));
+    expect(defaultModel(BrainProvider.omlx, role: ModelRole.workers, catalog: omlx).model, defaultOmlxModelId);
+    final custom = ModelCatalog.omlx(version: '127.0.0.1:8000', models: const ['Custom-Local']);
+    expect(defaultModel(BrainProvider.omlx, role: ModelRole.conversation, catalog: custom).model, 'Custom-Local');
+    expect(BrainProvider.parse('omlx'), BrainProvider.omlx);
+  });
 }

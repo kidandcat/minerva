@@ -8,7 +8,8 @@ import '../store/store.dart';
 enum BrainProvider {
   claude('Claude', 'Claude Code'),
   antigravity('Antigravity', 'Antigravity CLI'),
-  codex('Codex', 'Codex CLI');
+  codex('Codex', 'Codex CLI'),
+  omlx('oMLX', 'oMLX Server');
 
   const BrainProvider(this.label, this.agent);
 
@@ -196,6 +197,17 @@ class ModelCatalog {
     );
   }
 
+  /// From an OpenAI-compatible oMLX server's `/v1/models` response.
+  factory ModelCatalog.omlx({String version = '', required List<String> models}) => ModelCatalog(
+        version: version,
+        provider: BrainProvider.omlx,
+        models: [
+          for (final id in models)
+            if (id.trim().isNotEmpty)
+              BrainModel(value: id.trim(), resolved: id.trim(), name: id.trim()),
+        ],
+      );
+
   static final _level = RegExp(r'-(low|medium|high|xhigh|max)$');
 
   static const _families = ['opus', 'sonnet', 'haiku', 'fable'];
@@ -297,6 +309,12 @@ const antigravityWorkerModel =
 const codexBrainModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'low');
 const codexWorkerModel = ModelChoice(provider: BrainProvider.codex, model: 'gpt-6-astra', effort: 'medium');
 
+/// Default model id for a local/LAN oMLX server (OpenAI-compatible `/v1/chat/completions`).
+const defaultOmlxModelId = 'Muse-Glimmer-1.5-30B-oQ4e';
+const omlxBrainModel = ModelChoice(provider: BrainProvider.omlx, model: defaultOmlxModelId, effort: 'medium');
+const omlxWorkerModel = ModelChoice(provider: BrainProvider.omlx, model: defaultOmlxModelId, effort: 'medium');
+const omlxComputerModel = ModelChoice(provider: BrainProvider.omlx, model: defaultOmlxModelId, effort: 'medium');
+
 /// What computer use runs on unless the user picks otherwise: a fast model, as it takes many short
 /// steps (read the tree or look, click, check), at medium thinking: at low it guessed targets and
 /// skipped checks (worker 175). On Antigravity out of the box, with Claude's as its backup
@@ -323,6 +341,9 @@ ModelChoice defaultModel(BrainProvider provider, {required ModelRole role, Model
     (BrainProvider.codex, ModelRole.conversation) => codexBrainModel,
     (BrainProvider.codex, ModelRole.workers) => codexWorkerModel,
     (BrainProvider.codex, ModelRole.computer) => codexComputerModel,
+    (BrainProvider.omlx, ModelRole.conversation) => omlxBrainModel,
+    (BrainProvider.omlx, ModelRole.workers) => omlxWorkerModel,
+    (BrainProvider.omlx, ModelRole.computer) => omlxComputerModel,
   };
   if (catalog == null || catalog.all.isEmpty || catalog.find(d.model) != null) return d;
   return d.copyWith(model: catalog.all.first.value);
@@ -400,6 +421,7 @@ class ModelChoice {
       BrainProvider.claude => (model: model, effort: e, fast: fast && (m?.fast ?? true)),
       BrainProvider.antigravity => (model: e == null ? model : '$model-$e', effort: null, fast: false),
       BrainProvider.codex => (model: model, effort: e, fast: fast && (m?.fast ?? false)),
+      BrainProvider.omlx => (model: model, effort: null, fast: false),
     };
   }
 }

@@ -229,11 +229,17 @@ class _ModelPickerState extends State<ModelPicker> {
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         child: SegmentedButton<BrainProvider>(
           showSelectedIcon: false,
+          style: narrow
+              ? SegmentedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  visualDensity: VisualDensity.compact,
+                )
+              : null,
           segments: [
             for (final p in BrainProvider.values)
               ButtonSegment(
                 value: p,
-                label: Text(p.label),
+                label: _tabLabel(p.label),
                 // An agent that is not there can't be picked (but stays shown when in use).
                 enabled: p == provider || !_a.unavailableProviders.contains(p),
               ),
