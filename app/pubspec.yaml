@@ -17,7 +17,7 @@ dependencies:
 
   cupertino_icons: ^1.0.8
   sherpa_onnx: ^2.0.3
-  mcp_dart: ^2.4.4
+  mcp_dart: ^2.4.5
   genui: ^0.10.4
   video_player: ^2.14.1
   path_provider: ^2.1.6
