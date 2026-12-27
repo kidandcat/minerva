@@ -43,6 +43,16 @@ Stream<String> _sse(List<String> lines) => Stream<String>.fromIterable([
       for (final l in lines) '$l\n\n',
     ]);
 
+Future<void> _waitUntil(bool Function() cond, {Duration timeout = const Duration(seconds: 5)}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!cond()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('timed out waiting for condition after ${timeout.inMilliseconds}ms');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   group('OmlxConfig', () {
     test('normalizes base URLs cleanly', () {
@@ -230,13 +240,13 @@ void main() {
       s.events.where((e) => e is TurnDone).cast<TurnDone>().listen(doneEvents.add);
 
       await s.send('first');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => doneEvents.isNotEmpty);
       expect(doneEvents.first.error, isNull);
       expect(doneEvents.first.result, 'OMLX_OK');
       expect(s.contextUse?.tokens, 128);
 
       await s.send('second');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await _waitUntil(() => doneEvents.length >= 2);
       expect(doneEvents.last.error, contains('max length'));
     });
 
@@ -299,7 +309,7 @@ void main() {
       final events = <BrainEvent>[];
       s.events.listen(events.add);
       await s.send('Weather in Madrid?');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitUntil(() => events.any((e) => e is TurnDone));
 
       expect(events.whereType<ToolStart>().map((e) => e.name).toList(), ['get_weather', 'ping', 'get_weather']);
       expect(events.whereType<ToolInput>().map((e) => e.partialJson), contains('{"city":"Madrid"}'));
@@ -364,8 +374,9 @@ void main() {
       );
       addTearDown(s.dispose);
 
+      final done = s.events.where((e) => e is TurnDone).first;
       await s.send('look twice');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await done;
 
       final thirdMsgs = (seenRequests[2]['messages'] as List).cast<Map<String, dynamic>>();
       final imgMsgs = thirdMsgs.where((m) => m['role'] == 'user' && m['content'] is List).toList();
@@ -470,7 +481,7 @@ void main() {
       addTearDown(sInt.dispose);
       final doneInt = sInt.events.where((e) => e is TurnDone).cast<TurnDone>().first;
       await sInt.send('slow');
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await _waitUntil(() => ctrl.hasListener);
       sInt.interrupt();
       ctrl.add('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
       expect((await doneInt).interrupted, isTrue);
@@ -539,7 +550,7 @@ void main() {
       final started = await w.call('start_worker', {'title': 'Tiempo', 'task': 'Mira Sevilla', 'model': 'muse'});
       expect(started.isError, isFalse);
       expect(started.text, contains(defaultOmlxModelId));
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _waitUntil(() => notes.isNotEmpty);
       expect(notes.single, contains('Sunny 24C in Sevilla'));
       expect(modelCalls.first['model'], defaultOmlxModelId);
       final systemMsg = ((modelCalls.first['messages'] as List).first as Map)['content'] as String;
@@ -548,7 +559,7 @@ void main() {
       // Resume finished worker via message_worker.
       final resumed = await w.call('message_worker', {'id': 1, 'text': 'Gracias, añade resumen'});
       expect(resumed.isError, isFalse);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _waitUntil(() => notes.length >= 2);
       expect(notes, hasLength(2));
       expect(notes.last, contains('Seguimiento completado.'));
       final resumeMsgs = (modelCalls.last['messages'] as List).cast<Map>();
