@@ -8,6 +8,8 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
+  "keychain.cpp"
+  "keychain_store.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -33,8 +35,21 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib" "crypt32.lib" "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Standalone native test for Windows Credential Manager + DPAPI helpers.
+add_executable(keychain_test EXCLUDE_FROM_ALL
+  "keychain_store.cpp"
+  "keychain_test.cpp"
+)
+apply_standard_settings(keychain_test)
+target_compile_definitions(keychain_test PRIVATE "NOMINMAX")
+target_link_libraries(keychain_test PRIVATE "advapi32.lib" "crypt32.lib")
+target_include_directories(keychain_test PRIVATE "${CMAKE_SOURCE_DIR}")
+set_target_properties(keychain_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)

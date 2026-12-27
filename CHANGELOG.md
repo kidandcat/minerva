@@ -5,6 +5,10 @@ UTC. The full history is in the git log.
 
 ## [Unreleased]
 
+### Added
+
+- **Native `minerva/keychain` for Windows and Linux**: implemented the `minerva/keychain` method channel on Windows using Windows Credential Manager sealed with DPAPI (`app/windows/runner/keychain*`) and on Linux using async `libsecret` / Secret Service (`app/linux/runner/keychain*`), keeping macOS `Keychain.swift` unchanged. `SecretStore.platform` now uses OS-specific display names and falls back to `FileSecrets` when a host explicitly reports `unavailable` (such as headless Linux without `org.freedesktop.secrets`) while still failing closed on locked keyrings. Added Dart unit tests (`app/test/store/secrets_test.dart`) and standalone native CI tests (`keychain_test`) on Linux and Windows.
+
 ## [1.7.0] - 2026-12-22
 
 ### Added

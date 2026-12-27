@@ -7,6 +7,8 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME}
+  "keychain.cc"
+  "keychain_store.cc"
   "main.cc"
   "my_application.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -22,5 +24,18 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 # Add dependency libraries. Add any application-specific dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::LIBSECRET)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Standalone native test for libsecret helpers and unavailable-error mapping.
+add_executable(keychain_test EXCLUDE_FROM_ALL
+  "keychain_store.cc"
+  "keychain_test.cc"
+)
+apply_standard_settings(keychain_test)
+target_link_libraries(keychain_test PRIVATE PkgConfig::LIBSECRET)
+target_include_directories(keychain_test PRIVATE "${CMAKE_SOURCE_DIR}")
+set_target_properties(keychain_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)

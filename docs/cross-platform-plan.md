@@ -49,7 +49,7 @@ All hardcoded POSIX/macOS CLI assumptions in Dart have been abstracted behind `H
 | `minerva/audio` + `minerva/audio_events` | `MainFlutterWindow.swift` (`AVAudioEngine` Voice Processing IO: full-duplex 16 kHz AEC capture + playback queue + idle/mute/interruption) | App boots without local mic/speaker (phone remote, Telegram, workers still work) | WASAPI + Windows AEC (`AudioClient` / WebRTC AEC3) or shared C++ `miniaudio` + WebRTC AEC3 | PipeWire/PulseAudio (`module-echo-cancel` / `webrtc`) or shared C++ `miniaudio` + WebRTC AEC3 | **High (P0)** |
 | `minerva/window` | `MainFlutterWindow.swift` + `AppDelegate.swift` + `SkyLight.swift` (transparent click-through overlay, hit-rects, floating orb, menu bar tray, `outputSilent` watcher) | Always-open standard desktop window (`MissingPluginException` caught) | Win32 layered window / `WS_EX_TRANSPARENT` hit-test + `Shell_NotifyIcon` tray + `IAudioEndpointVolume` mute watcher | GTK3 window + system tray (`libayatana-appindicator3` / SNI) + PulseAudio/PipeWire sink mute watcher; overlay orb on X11 (limited on Wayland) | **High (P1)** |
 | `minerva/computer` | `ComputerControl.swift` + `GhostCursor.swift` (`ScreenCaptureKit`/`CGWindowList`, `AXUIElement`, `CGEvent` background input) | Returns clear error string | DXGI Desktop Duplication / GDI + UI Automation (`IUIAutomation`) + `SendInput` (note: background input without focus steal is limited on Windows) | X11 (`XGetImage` + `XTest` + AT-SPI2) and Wayland (`xdg-desktop-portal` ScreenCast + RemoteDesktop + AT-SPI2) | **Very High (P2)** |
-| `minerva/keychain` | `Keychain.swift` (`SecItem*` login Keychain) | `FileSecrets` (0600 files; already works) | DPAPI (`CryptProtectData`) or Windows Credential Manager (`CredReadW`/`CredWriteW`) | `libsecret` (`org.freedesktop.secrets` D-Bus) | **Low (P1)** |
+| `minerva/keychain` | `Keychain.swift` (`SecItem*` login Keychain) | **Implemented** on macOS, Windows & Linux (`FileSecrets` 0600 fallback when unavailable) | **Done:** Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`) + DPAPI (`CryptProtectData`) in `windows/runner/keychain*` | **Done:** `libsecret` (`org.freedesktop.secrets` D-Bus, async) in `linux/runner/keychain*` | **Done** |
 | `minerva/auth` | `Biometrics.swift` (`LAContext` Touch ID) | Falls back to phone biometrics or PIN pad | Windows Hello (`UserConsentVerifier`) | `polkit` / `fprintd` (optional; PIN + phone biometrics already cover it) | **Low (P2)** |
 | `minerva/camera` | `CameraCapture.swift` (`AVCaptureSession` + CoreImage EXIF prepare) | Returns clear error; phone camera still works | Media Foundation (`IMFSourceReader`) + WIC | V4L2 (`libv4l2` / GStreamer / `ffmpeg`) | **Medium (P2)** |
 | `minerva/image` | `ImageCodec.swift` (`CGImageDestination` PNG→JPEG) | Sends PNG as-is (`ToolImages.jpeg` catches exceptions) | WIC (`IWICBitmapEncoder`) or `stb_image_write` | `libjpeg-turbo` or `stb_image_write` | **Low (P1)** |
@@ -99,12 +99,12 @@ Before writing native Windows/Linux runner code, four design calls should be con
 ### Phase 3 — Native Desktop Window, System Tray, Mute Watcher & Secret Store *(~1 week)*
 - **Windows (`windows/runner/`)**:
   - `minerva/window`: system tray (`Shell_NotifyIcon`), close-to-tray, global mute shortcut (`RegisterHotKey`), output mute/volume watcher (`IAudioEndpointVolume`), optional floating orb window.
-  - `minerva/keychain`: DPAPI / Windows Credential Manager (`CredReadW`/`CredWriteW`).
+  - [x] `minerva/keychain`: Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`) + DPAPI (`CryptProtectData`) in `app/windows/runner/keychain*`.
   - `minerva/auth`: Windows Hello (`UserConsentVerifier`).
   - `minerva/image`: WIC PNG→JPEG encoder.
 - **Linux (`linux/runner/`)**:
   - `minerva/window`: GTK3 tray (`libayatana-appindicator3` / StatusNotifierItem), close-to-tray, PulseAudio/PipeWire sink mute watcher (`pactl` / `libpulse`), X11 floating orb.
-  - `minerva/keychain`: `libsecret` (`secret_password_store_sync` / `lookup_sync`).
+  - [x] `minerva/keychain`: `libsecret` async (`secret_password_storev` / `lookupv` / `clearv`) in `app/linux/runner/keychain*`, falling back to `FileSecrets` on `unavailable`.
   - `minerva/image`: `libjpeg-turbo` / `gdk-pixbuf` PNG→JPEG encoder.
 
 ### Phase 4 — Native Computer Use & Webcam (`minerva/computer`, `minerva/camera`) *(~2–3 weeks)*
