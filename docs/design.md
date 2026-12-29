@@ -763,6 +763,21 @@ the project note `background-computer-use-2026-12-01.md`) to `macos/Runner/SkyLi
   keyboard state), right/middle clicks on web content (Chromium turns synthetic ones into left clicks),
   a modifier scroll, and every action when SkyLight's `SLEventPostToPid` is missing. Only these shrink
   Minerva to the orb (`ComputerTools.needsScreen`).
+- **User-activity yielding (`UserActivityMonitor` + `UserActivityGuard`, 2026-12-29):** while a
+  computer-use worker runs on macOS, `UserActivityMonitor` (inside `ComputerControl.swift`) watches
+  real human input (mouse movement with jitter filtering, clicks/drags, non-zero scroll wheel, and
+  keyboard events) on a dedicated run-loop thread, ignoring Minerva's own synthetic events via
+  `eventSourceUserData == ComputerControl.syntheticEventTag` and own-action windows when falling
+  back to HID idle polling (with Input Monitoring it uses a passive `.listenOnly` tap; without it,
+  it never triggers an unexpected Input Monitoring prompt and falls back cleanly to `.defaultTap` /
+  mouse-only tap / HID polling). Dart's cross-platform `UserActivityGuard`
+  (`lib/computer/user_activity_guard.dart`) checks before every action and observation: if Jairo
+  interacts, Minerva pauses until ~2.8 s of human idle (resetting whenever more input arrives),
+  checks `baselineSeq` mid-action to abort safely with `user_active` (releasing held drag buttons
+  and stopping focus-restore loops), and skips stale remaining `batch` or multi-call turn actions.
+  Upon resuming, it automatically re-observes the updated `ui_tree` and/or `screen` and returns a
+  note (`ToolResult.yielded = true`) telling the model to inspect what changed before continuing.
+  Platforms without a native monitor return `null`/`MissingPluginException` and continue cleanly.
 - **Ghost cursor** (`macos/Runner/GhostCursor.swift`): a small violet arrow in a click-through panel at
   screen-saver level shows where a background action lands (glides between points, pulses on clicks,
   fades 2.5 s after the last one). It is drawn by Minerva; the real pointer never moves.

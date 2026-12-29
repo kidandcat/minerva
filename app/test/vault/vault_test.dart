@@ -224,6 +224,7 @@ void main() {
       final typed = <String>[];
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (c) async {
+        if (c.method != 'type') throw MissingPluginException();
         final text = (c.arguments as Map)['text'] as String;
         typed.add(text);
         return 'typed ${text.length} characters';
@@ -252,6 +253,9 @@ void main() {
       final r = v.scrubResult(const ToolResult('out $_secret', isError: true));
       expect(r.text, 'out {{vault:github.password}}');
       expect(r.isError, isTrue);
+      final y = v.scrubResult(const ToolResult('pw $_secret', yielded: true));
+      expect(y.text, 'pw {{vault:github.password}}');
+      expect(y.yielded, isTrue);
     });
 
     test('encoded forms of a value and basic auth are scrubbed too', () async {

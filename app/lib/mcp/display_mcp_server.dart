@@ -17,17 +17,22 @@ class McpTool {
 
 /// What a tool returns: text, optionally an image (PNG or JPEG), and an error flag.
 class ToolResult {
-  const ToolResult(this.text, {this.png, this.jpeg, this.isError = false});
+  const ToolResult(this.text, {this.png, this.jpeg, this.isError = false, this.yielded = false});
 
   const ToolResult.error(this.text)
       : png = null,
         jpeg = null,
-        isError = true;
+        isError = true,
+        yielded = false;
 
   final String text;
   final Uint8List? png;
   final Uint8List? jpeg;
   final bool isError;
+
+  /// True when an action paused because the user interacted with the screen and returned a fresh
+  /// observation instead of running the stale action.
+  final bool yielded;
 }
 
 typedef ToolHandler = FutureOr<ToolResult> Function(String name, Map<String, dynamic> args);

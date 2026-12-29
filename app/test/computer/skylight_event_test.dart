@@ -122,6 +122,104 @@ let e2 = try ComputerControl.mouseEvent(
   .leftMouseUp, at: CGPoint(x: 250, y: 180), in: win, button: .left, clickState: 1, phase: 3, source: src)
 check(e2.timestamp > e1.timestamp, "expected e2.timestamp (\(e2.timestamp)) > e1.timestamp (\(e1.timestamp))")
 
+// 5. UserActivityMonitor filters synthetic events and mouse jitter, tracks human input and HID windows.
+let monitor = UserActivityMonitor()
+monitor.resetForTesting(monitorStart: 100.0)
+
+func tagSynthetic(_ e: CGEvent) -> CGEvent {
+  e.setIntegerValueField(.eventSourceUserData, value: ComputerControl.syntheticEventTag)
+  return e
+}
+
+let synthMouse = tagSynthetic(
+  CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 50, y: 50), mouseButton: .left)!)
+synthMouse.setIntegerValueField(.mouseEventDeltaX, value: 40)
+check(!monitor.recordEvent(.mouseMoved, event: synthMouse, now: 101.0), "synthetic mouseMove must be ignored")
+
+let synthClick = tagSynthetic(
+  CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 50, y: 50), mouseButton: .left)!)
+check(!monitor.recordEvent(.leftMouseDown, event: synthClick, now: 101.1), "synthetic click must be ignored")
+
+let synthDrag = tagSynthetic(
+  CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: CGPoint(x: 70, y: 70), mouseButton: .left)!)
+check(!monitor.recordEvent(.leftMouseDragged, event: synthDrag, now: 101.2), "synthetic drag must be ignored")
+
+let synthScroll = tagSynthetic(
+  CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -2, wheel2: 0, wheel3: 0)!)
+check(!monitor.recordEvent(.scrollWheel, event: synthScroll, now: 101.3), "synthetic scroll must be ignored")
+
+let synthKey = tagSynthetic(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true)!)
+check(!monitor.recordEvent(.keyDown, event: synthKey, now: 101.4), "synthetic key must be ignored")
+check(monitor.currentSeq() == 0, "synthetic events must not bump seq")
+
+// Zero-delta mouse move and tiny jitter (<4 px step, <6 px net, <10 px path) ignored.
+let zeroMove = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+check(!monitor.recordEvent(.mouseMoved, event: zeroMove, now: 102.0), "zero-delta move ignored")
+
+let jitter1 = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+jitter1.setIntegerValueField(.mouseEventDeltaX, value: 2)
+check(!monitor.recordEvent(.mouseMoved, event: jitter1, now: 102.1), "2px move should be ignored as jitter")
+
+// Accumulated small movements (>=6px net) trigger.
+let jitter2 = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+jitter2.setIntegerValueField(.mouseEventDeltaX, value: 2)
+check(!monitor.recordEvent(.mouseMoved, event: jitter2, now: 102.2), "4px net should still wait")
+let jitter3 = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+jitter3.setIntegerValueField(.mouseEventDeltaX, value: 2)
+check(monitor.recordEvent(.mouseMoved, event: jitter3, now: 102.3), "6px accumulated move must trigger")
+let s1 = monitor.snapshot(sinceSeq: 0, now: 102.8)
+check((s1["seq"] as? Int) == 1, "expected seq 1 after accumulated move")
+check((s1["idleMs"] as? Int) == 500, "expected idleMs 500")
+check((s1["kinds"] as? [String]) == ["mouse"], "expected kinds [mouse]")
+
+// Single >= 4px step triggers immediately.
+let bigMove = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+bigMove.setIntegerValueField(.mouseEventDeltaY, value: 5)
+check(monitor.recordEvent(.mouseMoved, event: bigMove, now: 103.0), "5px step must trigger")
+
+// Zero-delta scroll ignored, non-zero scroll recorded.
+let zeroScroll = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0)!
+check(!monitor.recordEvent(.scrollWheel, event: zeroScroll, now: 103.1), "zero scroll must be ignored")
+let realScroll = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: -1, wheel2: 0, wheel3: 0)!
+check(monitor.recordEvent(.scrollWheel, event: realScroll, now: 103.2), "real scroll must trigger")
+
+// Click, drag and keyboard recorded immediately.
+let realClick = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!
+check(monitor.recordEvent(.leftMouseDown, event: realClick, now: 103.3), "real click must trigger")
+let realDrag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: .zero, mouseButton: .left)!
+check(monitor.recordEvent(.leftMouseDragged, event: realDrag, now: 103.4), "real drag must trigger")
+let realKey = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+check(monitor.recordEvent(.keyDown, event: realKey, now: 103.5), "real key must trigger")
+check(monitor.hasHumanActivity(since: 1), "hasHumanActivity(since: 1) must be true")
+let sAll = monitor.snapshot(sinceSeq: 1, now: 104.0)
+check((sAll["kinds"] as? [String]) == ["mouse", "click", "scroll", "keyboard"], "expected all kinds")
+
+// Pre-monitor HID idle seeds idleMs without bumping seq.
+monitor.resetForTesting(monitorStart: 200.0)
+check(!monitor.applyHidIdle(kind: "keyboard", idleSeconds: 1.0, now: 200.0), "pre-monitor HID must not bump seq")
+check(monitor.currentSeq() == 0, "pre-monitor HID kept seq at 0")
+let seeded = monitor.snapshot(sinceSeq: 0, now: 200.5)
+check((seeded["idleMs"] as? Int) == 1500, "seeded idleMs expected 1500, got \(String(describing: seeded["idleMs"]))")
+
+// withOwnMouse / withOwnKey suppress HID fallback during synthetic window, allow genuine input after.
+let tStart = ProcessInfo.processInfo.systemUptime
+monitor.resetForTesting(monitorStart: tStart - 5.0)
+monitor.withOwnMouse {
+  let mid = ProcessInfo.processInfo.systemUptime
+  check(!monitor.applyHidIdle(kind: "mouse", idleSeconds: 0.0, now: mid), "HID mouse during ownMouse suppressed")
+}
+let afterOwnMouse = ProcessInfo.processInfo.systemUptime
+check(!monitor.applyHidIdle(kind: "mouse", idleSeconds: 0.0, now: afterOwnMouse + 0.1), "HID mouse inside 0.35s tail suppressed")
+check(monitor.applyHidIdle(kind: "mouse", idleSeconds: 0.0, now: afterOwnMouse + 1.0), "HID mouse after tail triggers")
+
+monitor.withOwnKey {
+  let mid = ProcessInfo.processInfo.systemUptime
+  check(!monitor.applyHidIdle(kind: "keyboard", idleSeconds: 0.0, now: mid), "HID key during ownKey suppressed")
+}
+let afterOwnKey = ProcessInfo.processInfo.systemUptime
+check(!monitor.applyHidIdle(kind: "keyboard", idleSeconds: 0.0, now: afterOwnKey + 0.1), "HID key inside 0.35s tail suppressed")
+check(monitor.applyHidIdle(kind: "keyboard", idleSeconds: 0.0, now: afterOwnKey + 1.0), "HID key after tail triggers")
+
 print("OK")
 ''');
 

@@ -279,6 +279,7 @@ class GeminiComputerSession implements BrainSession {
         final responseParts = <Map<String, Object?>>[];
         var shouldEscalate = false;
         String? escalateReason;
+        var yieldedInTurn = false;
 
         for (final fc in calls) {
           if (_interrupted || _disposed) {
@@ -288,6 +289,16 @@ class GeminiComputerSession implements BrainSession {
           final name = '${fc['name'] ?? ''}';
           final callId = fc['id'] as String?;
           final args = fc['args'] is Map ? (fc['args'] as Map).cast<String, dynamic>() : <String, dynamic>{};
+
+          if (yieldedInTurn) {
+            const skipped = ToolResult(
+              'Skipped: an earlier action in this turn paused because the user interacted with the screen. '
+              'Review the updated screen/ui_tree from that result before continuing.',
+              yielded: true,
+            );
+            responseParts.add(await _functionResponsePart(name, callId, skipped));
+            continue;
+          }
 
           final idx = _toolSeq++;
           if (!_events.isClosed) {
@@ -307,8 +318,11 @@ class GeminiComputerSession implements BrainSession {
             return;
           }
 
-          // Check escalation signals while running on the fast model.
-          if (hybrid && !_escalated && activeModel == fastModel) {
+          if (res.yielded) yieldedInTurn = true;
+
+          // Check escalation signals while running on the fast model (skip repeated-call tracking
+          // after a user-activity yield so retrying after reviewing the screen does not escalate).
+          if (hybrid && !_escalated && activeModel == fastModel && !res.yielded) {
             final sig = '$name:${jsonEncode(args)}';
             if (res.isError) {
               shouldEscalate = true;

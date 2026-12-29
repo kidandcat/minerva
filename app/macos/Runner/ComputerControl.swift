@@ -38,6 +38,9 @@ import ScreenCaptureKit
 ///   scroll {dx, dy, x?, y?, windowId?, modifiers?, visible?} -> String
 ///   open {target, visible?}                 -> String
 ///   activate {pid, visible?}                -> String
+///   startActivityMonitor                    -> {seq, idleMs, kinds, monitoring, mode}
+///   stopActivityMonitor                     -> nil
+///   userActivity {sinceSeq?}                -> {seq, idleMs, kinds, monitoring, mode}
 ///
 /// modifiers is a combo of modifier keys such as "cmd" or "cmd+shift", held during the action.
 /// windowId is the window a point belongs to (the last screenshot's, when it was of a window):
@@ -51,6 +54,8 @@ final class ComputerControl: NSObject {
   /// The app the worker works in: the last one it read, clicked, opened or activated. Keys,
   /// scrolls without a point and ui_tree without a pid go to it while it runs.
   private var workApp: pid_t?
+  /// Tracks real human input so computer-use workers yield immediately and resume after idle.
+  let activityMonitor = UserActivityMonitor()
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "minerva/computer", binaryMessenger: messenger)
@@ -66,6 +71,10 @@ final class ComputerControl: NSObject {
     super.init()
   }
 
+  deinit {
+    activityMonitor.stop(force: true)
+  }
+
   // MARK: - Dispatch
 
   private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
@@ -77,6 +86,27 @@ final class ComputerControl: NSObject {
         region = CGRect(x: r[0].doubleValue, y: r[1].doubleValue, width: r[2].doubleValue, height: r[3].doubleValue)
       }
       screenshot(windowId: (args["windowId"] as? NSNumber)?.uint32Value, region: region) { reply($0) }
+      return
+    }
+    if call.method == "startActivityMonitor" || call.method == "stopActivityMonitor"
+      || call.method == "userActivity"
+    {
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        guard let self = self else {
+          reply(nil)
+          return
+        }
+        switch call.method {
+        case "startActivityMonitor":
+          reply(self.activityMonitor.start())
+        case "stopActivityMonitor":
+          self.activityMonitor.stop()
+          reply(nil)
+        default:
+          let since = (args["sinceSeq"] as? NSNumber)?.uint64Value
+          reply(self.activityMonitor.snapshot(sinceSeq: since))
+        }
+      }
       return
     }
     queue.async { [weak self] in
@@ -98,7 +128,15 @@ final class ComputerControl: NSObject {
     func str(_ k: String) -> String? { args[k] as? String }
     let visible = args["visible"] as? Bool ?? false
     let windowId = (args["windowId"] as? NSNumber)?.uint32Value
+    let baselineSeq = (args["baselineSeq"] as? NSNumber)?.uint64Value
     switch method {
+    case "startActivityMonitor":
+      return activityMonitor.start()
+    case "stopActivityMonitor":
+      activityMonitor.stop()
+      return nil
+    case "userActivity":
+      return activityMonitor.snapshot(sinceSeq: (args["sinceSeq"] as? NSNumber)?.uint64Value)
     case "permissions":
       return permissions()
     case "requestPermissions":
@@ -121,38 +159,43 @@ final class ComputerControl: NSObject {
       let count = max(1, min(3, int("count") ?? 1))
       let flags = try modifiers(str("modifiers"))
       if let index = int("index") {
-        return try click(index: index, button: button, count: count, flags: flags, visible: visible)
+        return try click(
+          index: index, button: button, count: count, flags: flags, visible: visible, baselineSeq: baselineSeq)
       }
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
       return try click(
-        at: CGPoint(x: x, y: y), windowId: windowId, button: button, count: count, flags: flags, visible: visible)
+        at: CGPoint(x: x, y: y), windowId: windowId, button: button, count: count, flags: flags, visible: visible,
+        baselineSeq: baselineSeq)
     case "move":
-      if let index = int("index") { return try move(index: index, visible: visible) }
+      if let index = int("index") { return try move(index: index, visible: visible, baselineSeq: baselineSeq) }
       guard let x = num("x"), let y = num("y") else { throw ComputerError.badArgs("index or x,y is required") }
-      return try move(to: CGPoint(x: x, y: y), windowId: windowId, visible: visible)
+      return try move(to: CGPoint(x: x, y: y), windowId: windowId, visible: visible, baselineSeq: baselineSeq)
     case "drag":
       guard let x = num("x"), let y = num("y"), let toX = num("toX"), let toY = num("toY") else {
         throw ComputerError.badArgs("x, y, toX and toY are required")
       }
-      return try drag(from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), flags: try modifiers(str("modifiers")))
+      return try drag(
+        from: CGPoint(x: x, y: y), to: CGPoint(x: toX, y: toY), flags: try modifiers(str("modifiers")),
+        baselineSeq: baselineSeq)
     case "type":
       guard let text = str("text") else { throw ComputerError.badArgs("text is required") }
-      return try type(text, index: int("index"), visible: visible)
+      return try type(text, index: int("index"), visible: visible, baselineSeq: baselineSeq)
     case "key":
       guard let combo = str("combo") else { throw ComputerError.badArgs("combo is required") }
-      return try key(combo, repeat: max(1, min(50, int("repeat") ?? 1)), visible: visible)
+      return try key(
+        combo, repeat: max(1, min(50, int("repeat") ?? 1)), visible: visible, baselineSeq: baselineSeq)
     case "scroll":
       var at: CGPoint?
       if let x = num("x"), let y = num("y") { at = CGPoint(x: x, y: y) }
       return try scroll(
         dx: int("dx") ?? 0, dy: int("dy") ?? 0, at: at, windowId: windowId, flags: try modifiers(str("modifiers")),
-        visible: visible)
+        visible: visible, baselineSeq: baselineSeq)
     case "open":
       guard let target = str("target"), !target.isEmpty else { throw ComputerError.badArgs("target is required") }
-      return try open(target, visible: visible)
+      return try open(target, visible: visible, baselineSeq: baselineSeq)
     case "activate":
       guard let pid = int("pid") else { throw ComputerError.badArgs("pid is required") }
-      return try activate(pid_t(pid), visible: visible)
+      return try activate(pid_t(pid), visible: visible, baselineSeq: baselineSeq)
     default:
       throw ComputerError(code: "not_implemented", message: "unknown method \(method)")
     }
@@ -852,7 +895,19 @@ final class ComputerControl: NSObject {
   /// without raising it (only when the user is in another app), and afterwards the user gets
   /// back whatever moved: their front app if the target activated itself, the keyboard if it
   /// went to the target.
-  private func inBackground<T>(_ w: Win, focus: Bool = true, _ body: () throws -> T) rethrows -> T {
+  private func checkNotInterrupted(since baseline: UInt64?) throws {
+    if let b = baseline, activityMonitor.hasHumanActivity(since: b) {
+      throw ComputerError.userActive
+    }
+  }
+
+  private func effectiveBaseline(_ baselineSeq: UInt64?) -> UInt64? {
+    baselineSeq ?? (activityMonitor.isMonitoring ? activityMonitor.currentSeq() : nil)
+  }
+
+  private func inBackground<T>(
+    _ w: Win, focus: Bool = true, baseline: UInt64? = nil, _ body: () throws -> T
+  ) rethrows -> T {
     let user = userFocus()
     workApp = w.pid
     if focus, user.front != w.pid, SkyLight.canFocus {
@@ -860,19 +915,23 @@ final class ComputerControl: NSObject {
       // Lets AppKit update its key window before the events arrive (cua-driver: 50 ms).
       usleep(50_000)
     }
-    defer { giveBack(user, from: w) }
+    defer { giveBack(user, from: w, baseline: baseline) }
     return try body()
   }
 
   /// [watch]: how long to keep watching for the target coming to the front by itself (it does
-  /// so a moment after the input).
-  private func giveBack(_ user: UserFocus, from w: Win, watch: TimeInterval = 0.2) {
+  /// so a moment after the input). Stops immediately if the user started interacting so focus is
+  /// never yanked back from them.
+  private func giveBack(_ user: UserFocus, from w: Win, watch: TimeInterval = 0.2, baseline: UInt64? = nil) {
     guard user.front != w.pid else { return }
+    if let b = baseline, activityMonitor.hasHumanActivity(since: b) { return }
     let until = Date().addingTimeInterval(watch)
     while Date() < until {
       usleep(50_000)
+      if let b = baseline, activityMonitor.hasHumanActivity(since: b) { return }
       if Self.frontPid() == w.pid { giveBackFront(user.front) }
     }
+    if let b = baseline, activityMonitor.hasHumanActivity(since: b) { return }
     if let key = user.key, let window = user.window, let now = SkyLight.keyFocusPid(), now != key {
       SkyLight.giveFocusBack(pid: w.pid, window: w.id, userPid: key, userWindow: window)
     }
@@ -913,35 +972,42 @@ final class ComputerControl: NSObject {
   /// off-screen at (-1,-1) that wakes Chromium's user-activation gate without hitting the page,
   /// then the real down/up pairs, all posted to [w]'s app. Right and middle clicks: the move and
   /// one down/up.
-  private func backgroundClick(at p: CGPoint, in w: Win, button: CGMouseButton, count: Int) throws {
+  private func backgroundClick(
+    at p: CGPoint, in w: Win, button: CGMouseButton, count: Int, baseline: UInt64? = nil
+  ) throws {
     let src = CGEventSource(stateID: .hidSystemState)
     func send(_ type: CGEventType, at q: CGPoint, local: CGPoint? = nil, state: Int64, phase: Int64?) throws {
       let e = try Self.mouseEvent(
         type, at: q, in: w, button: button, local: local, clickState: state, phase: phase, source: src)
       SkyLight.post(e, to: w.pid)
     }
-    try inBackground(w) {
-      GhostCursor.shared.show(at: p, click: true)
-      try send(.mouseMoved, at: p, state: 0, phase: 2)
-      usleep(15_000)
-      guard button == .left else {
-        let (down, up): (CGEventType, CGEventType) =
-          button == .right ? (.rightMouseDown, .rightMouseUp) : (.otherMouseDown, .otherMouseUp)
-        try send(down, at: p, state: 1, phase: nil)
-        usleep(28_000)
-        try send(up, at: p, state: 1, phase: nil)
-        return
-      }
-      let off = CGPoint(x: -1, y: -1)
-      try send(.leftMouseDown, at: off, local: off, state: 1, phase: 1)
-      usleep(1_000)
-      try send(.leftMouseUp, at: off, local: off, state: 1, phase: 2)
-      usleep(100_000)
-      for i in 1...count {
-        try send(.leftMouseDown, at: p, state: Int64(i), phase: 3)
+    try inBackground(w, baseline: baseline) {
+      try checkNotInterrupted(since: baseline)
+      try activityMonitor.withOwnMouse {
+        GhostCursor.shared.show(at: p, click: true)
+        try send(.mouseMoved, at: p, state: 0, phase: 2)
+        usleep(15_000)
+        try checkNotInterrupted(since: baseline)
+        guard button == .left else {
+          let (down, up): (CGEventType, CGEventType) =
+            button == .right ? (.rightMouseDown, .rightMouseUp) : (.otherMouseDown, .otherMouseUp)
+          try send(down, at: p, state: 1, phase: nil)
+          usleep(28_000)
+          try send(up, at: p, state: 1, phase: nil)
+          return
+        }
+        let off = CGPoint(x: -1, y: -1)
+        try send(.leftMouseDown, at: off, local: off, state: 1, phase: 1)
         usleep(1_000)
-        try send(.leftMouseUp, at: p, state: Int64(i), phase: 3)
-        if i < count { usleep(80_000) }
+        try send(.leftMouseUp, at: off, local: off, state: 1, phase: 2)
+        usleep(100_000)
+        for i in 1...count {
+          try checkNotInterrupted(since: baseline)
+          try send(.leftMouseDown, at: p, state: Int64(i), phase: 3)
+          usleep(1_000)
+          try send(.leftMouseUp, at: p, state: Int64(i), phase: 3)
+          if i < count { usleep(80_000) }
+        }
       }
       // The page handles the click before the focus goes back.
       usleep(60_000)
@@ -974,10 +1040,13 @@ final class ComputerControl: NSObject {
   /// a plain left click on a native button, link, checkbox… is an AXPress. [visible]: its app
   /// and window come to the front and the real pointer glides there, as a hand would; only a
   /// native pressable that something covers (or that is out of sight) is an AXPress then.
-  func click(index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = [], visible: Bool = false) throws
-    -> String
-  {
+  func click(
+    index: Int, button: CGMouseButton, count: Int, flags: CGEventFlags = [], visible: Bool = false,
+    baselineSeq: UInt64? = nil
+  ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let el = try cached(index)
     let n = read(el)
     var pid: pid_t = 0
@@ -998,25 +1067,32 @@ final class ComputerControl: NSObject {
       }
       if let p = aimed.point, let w = window(of: el, ancestors: aimed.ancestors, pid: pid) {
         let blocker = covering(el, at: p, ancestors: aimed.ancestors, in: pid)
-        try backgroundClick(at: p, in: w, button: button, count: count)
+        try backgroundClick(at: p, in: w, button: button, count: count, baseline: activeBaseline)
         let on = blocker.map { "\n\(Self.describe(read($0))) was on top of it there" } ?? ""
         return "clicked [\(index)] \(Self.describe(n))\(on)"
       }
       guard aimed.point != nil else { throw Self.outOfSight(index) }
       // No window to send it to: a hand on the mouse instead.
     }
+    try checkNotInterrupted(since: activeBaseline)
     bringToFront(pid)
+    try checkNotInterrupted(since: activeBaseline)
     let shown = try aim(el)
     let blocker = shown.point.flatMap { covering(el, at: $0, ancestors: shown.ancestors) }
     if shown.point == nil || blocker != nil, plain {
       // Pressed directly, but the pointer still goes there first.
-      if let p = shown.point { try passingThroughOwnWindows { glide(to: p) } }
+      if let p = shown.point {
+        try activityMonitor.withOwnMouse {
+          try passingThroughOwnWindows { try glide(to: p, baseline: activeBaseline) }
+        }
+      }
+      try checkNotInterrupted(since: activeBaseline)
       if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
         return "pressed [\(index)] \(Self.describe(n))"
       }
     }
     guard let p = shown.point else { throw Self.outOfSight(index) }
-    try postClick(at: p, button: button, count: count, flags: flags)
+    try postClick(at: p, button: button, count: count, flags: flags, baseline: activeBaseline)
     // On a line of its own (labels never hold one), so Dart can pass it on after its own line.
     let on = blocker.map { "\n\(Self.describe(read($0))) was on top of it there" } ?? ""
     return "clicked [\(index)] \(Self.describe(n))\(on)"
@@ -1026,9 +1102,11 @@ final class ComputerControl: NSObject {
   /// last screenshot's) when the point is in it, else to the app window on top there.
   func click(
     at p: CGPoint, windowId: CGWindowID? = nil, button: CGMouseButton, count: Int, flags: CGEventFlags = [],
-    visible: Bool = false
+    visible: Bool = false, baselineSeq: UInt64? = nil
   ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     if !visible, flags.isEmpty, Self.background,
       let w = windowId.flatMap(Self.window).flatMap({ $0.frame.contains(p) ? $0 : nil }) ?? Self.window(at: p)
     {
@@ -1036,19 +1114,24 @@ final class ComputerControl: NSObject {
       if button == .left || !(hit.map { inWebArea($0.0) } ?? false) {
         // A few points off, as a hand lands, but never off the element there.
         let at = Self.landing(near: p, in: hit.map { read($0.0).frame })
-        try backgroundClick(at: at, in: w, button: button, count: count)
+        try backgroundClick(at: at, in: w, button: button, count: count, baseline: activeBaseline)
         return "clicked at (\(Int(p.x)),\(Int(p.y))) in \(appName(w.pid))"
       }
     }
     // A click on a background window often only activates it; bring its app to front first.
     let hit = element(at: p)
+    try checkNotInterrupted(since: activeBaseline)
     if let pid = hit?.1 { bringToFront(pid) }
+    try checkNotInterrupted(since: activeBaseline)
     let frame = hit.map { read($0.0).frame }
-    try postClick(at: Self.landing(near: p, in: frame), button: button, count: count, flags: flags)
+    try postClick(
+      at: Self.landing(near: p, in: frame), button: button, count: count, flags: flags, baseline: activeBaseline)
     return "clicked at (\(Int(p.x)),\(Int(p.y)))"
   }
 
-  private func postClick(at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags) throws {
+  private func postClick(
+    at p: CGPoint, button: CGMouseButton, count: Int, flags: CGEventFlags, baseline: UInt64? = nil
+  ) throws {
     let src = CGEventSource(stateID: .combinedSessionState)
     let (down, up): (CGEventType, CGEventType) =
       switch button {
@@ -1056,19 +1139,23 @@ final class ComputerControl: NSObject {
       case .center: (.otherMouseDown, .otherMouseUp)
       default: (.leftMouseDown, .leftMouseUp)
       }
-    try passingThroughOwnWindows {
-      glide(to: p)
-      usleep(UInt32.random(in: 30_000...70_000))
-      try holding(flags) {
-        for i in 1...count {
-          for type in [down, up] {
-            guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: button)
-            else { throw ComputerError(code: "event", message: "Could not create a mouse event") }
-            e.setIntegerValueField(.mouseEventClickState, value: Int64(i))
-            e.flags = flags
-            Self.post(e)
-            // Held a moment, as a finger does; short enough for a double click.
-            usleep(UInt32.random(in: type == down ? 25_000...60_000 : 20_000...45_000))
+    try activityMonitor.withOwnMouse {
+      try passingThroughOwnWindows {
+        try glide(to: p, baseline: baseline)
+        try checkNotInterrupted(since: baseline)
+        usleep(UInt32.random(in: 30_000...70_000))
+        try holding(flags) {
+          for i in 1...count {
+            try checkNotInterrupted(since: baseline)
+            for type in [down, up] {
+              guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: button)
+              else { throw ComputerError(code: "event", message: "Could not create a mouse event") }
+              e.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+              e.flags = flags
+              Self.post(e)
+              // Held a moment, as a finger does; short enough for a double click.
+              usleep(UInt32.random(in: type == down ? 25_000...60_000 : 20_000...45_000))
+            }
           }
         }
       }
@@ -1077,8 +1164,10 @@ final class ComputerControl: NSObject {
 
   /// Hovers element [index] of the last tree: in the background a pointer move posted to its
   /// window; [visible]: the real pointer goes there and stays.
-  func move(index: Int, visible: Bool = false) throws -> String {
+  func move(index: Int, visible: Bool = false, baselineSeq: UInt64? = nil) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let el = try cached(index)
     var pid: pid_t = 0
     AXUIElementGetPid(el, &pid)
@@ -1087,26 +1176,36 @@ final class ComputerControl: NSObject {
       let aimed = try aim(el, raise: false)
       guard let p = aimed.point else { throw Self.outOfSight(index) }
       if let w = window(of: el, ancestors: aimed.ancestors, pid: pid) {
+        try checkNotInterrupted(since: activeBaseline)
         try backgroundMove(to: p, in: w)
         return "hovered [\(index)] \(line)"
       }
     }
+    try checkNotInterrupted(since: activeBaseline)
     bringToFront(pid)
     let p = try target(el, index)
-    try passingThroughOwnWindows { glide(to: p) }
+    try activityMonitor.withOwnMouse {
+      try passingThroughOwnWindows { try glide(to: p, baseline: activeBaseline) }
+    }
     return "moved the pointer to [\(index)] \(line)"
   }
 
   /// Hovers the screen point [p] (tooltips, menus that open on hover), like [click(at:)].
-  func move(to p: CGPoint, windowId: CGWindowID? = nil, visible: Bool = false) throws -> String {
+  func move(
+    to p: CGPoint, windowId: CGWindowID? = nil, visible: Bool = false, baselineSeq: UInt64? = nil
+  ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     if !visible, Self.background,
       let w = windowId.flatMap(Self.window).flatMap({ $0.frame.contains(p) ? $0 : nil }) ?? Self.window(at: p)
     {
       try backgroundMove(to: p, in: w)
       return "hovered (\(Int(p.x)),\(Int(p.y))) in \(appName(w.pid))"
     }
-    try passingThroughOwnWindows { glide(to: p) }
+    try activityMonitor.withOwnMouse {
+      try passingThroughOwnWindows { try glide(to: p, baseline: activeBaseline) }
+    }
     return "moved the pointer to (\(Int(p.x)),\(Int(p.y)))"
   }
 
@@ -1116,14 +1215,20 @@ final class ComputerControl: NSObject {
     workApp = w.pid
     // Best effort: Chrome seems to show hover states only while the real pointer is over its
     // window (it worked live only then), so hover menus may need visible: true.
-    SkyLight.post(e, to: w.pid)
-    e.postToPid(w.pid)
+    activityMonitor.withOwnMouse {
+      SkyLight.post(e, to: w.pid)
+      e.postToPid(w.pid)
+    }
   }
 
   /// Presses the left button at [start], glides to [end] with it held, and lets go there. Always
   /// with the real pointer: Chromium reads the real buttons' state during a drag.
-  func drag(from start: CGPoint, to end: CGPoint, flags: CGEventFlags = []) throws -> String {
+  func drag(
+    from start: CGPoint, to end: CGPoint, flags: CGEventFlags = [], baselineSeq: UInt64? = nil
+  ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let src = CGEventSource(stateID: .combinedSessionState)
     func post(_ type: CGEventType, _ p: CGPoint) throws {
       guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
@@ -1132,16 +1237,28 @@ final class ComputerControl: NSObject {
       Self.post(e)
     }
     if let pid = element(at: start)?.1 { bringToFront(pid) }
-    try passingThroughOwnWindows {
-      glide(to: start)
-      usleep(UInt32.random(in: 30_000...70_000))
-      try holding(flags) {
-        try post(.leftMouseDown, start)
-        // Apps start a drag only once the pointer moves a little after the press.
-        usleep(120_000)
-        glide(to: end, dragging: flags)
-        usleep(120_000)
-        try post(.leftMouseUp, end)
+    try checkNotInterrupted(since: activeBaseline)
+    try activityMonitor.withOwnMouse {
+      try passingThroughOwnWindows {
+        try glide(to: start, baseline: activeBaseline)
+        try checkNotInterrupted(since: activeBaseline)
+        usleep(UInt32.random(in: 30_000...70_000))
+        try checkNotInterrupted(since: activeBaseline)
+        try holding(flags) {
+          try post(.leftMouseDown, start)
+          // Apps start a drag only once the pointer moves a little after the press.
+          usleep(120_000)
+          do {
+            try glide(to: end, dragging: flags, baseline: activeBaseline)
+            usleep(120_000)
+            try post(.leftMouseUp, end)
+          } catch {
+            // Never leave the left mouse button stuck down when yielding mid-drag.
+            let releaseAt = CGEvent(source: nil)?.location ?? start
+            try? post(.leftMouseUp, releaseAt)
+            throw error
+          }
+        }
       }
     }
     return "dragged from (\(Int(start.x)),\(Int(start.y))) to (\(Int(end.x)),\(Int(end.y)))"
@@ -1152,7 +1269,7 @@ final class ComputerControl: NSObject {
   /// slowing down, with a small wobble and uneven steps, in 150–400 ms depending on the distance.
   /// Runs inside [passingThroughOwnWindows], so the moves never reach Minerva's own windows. With
   /// [dragging] (the modifier flags held), the left button is down: the moves are drags.
-  private func glide(to end: CGPoint, dragging: CGEventFlags? = nil) {
+  private func glide(to end: CGPoint, dragging: CGEventFlags? = nil, baseline: UInt64? = nil) throws {
     let src = CGEventSource(stateID: .combinedSessionState)
     var last = CGEvent(source: nil)?.location ?? end
     func move(to p: CGPoint) {
@@ -1167,7 +1284,10 @@ final class ComputerControl: NSObject {
     let start = last
     let dx = end.x - start.x, dy = end.y - start.y
     let distance = hypot(dx, dy)
-    guard distance >= 3 else { return move(to: end) }
+    guard distance >= 3 else {
+      try checkNotInterrupted(since: baseline)
+      return move(to: end)
+    }
     let duration = min(0.4, max(0.15, (0.15 + distance / 6000) * Double.random(in: 0.9...1.1)))
     // The unit normal of the straight line: the side the path bends and wobbles to.
     let nx = -dy / distance, ny = dx / distance
@@ -1179,6 +1299,7 @@ final class ComputerControl: NSObject {
     while elapsed < duration {
       let step = min(Double.random(in: 0.006...0.016), duration - elapsed)
       usleep(UInt32(step * 1_000_000))
+      try checkNotInterrupted(since: baseline)
       elapsed += step
       let t = elapsed / duration
       guard t < 1 else { break }
@@ -1191,6 +1312,7 @@ final class ComputerControl: NSObject {
         x: a * start.x + b * control.x + c * end.x + nx * w,
         y: a * start.y + b * control.y + c * end.y + ny * w))
     }
+    try checkNotInterrupted(since: baseline)
     move(to: end)
   }
 
@@ -1216,9 +1338,12 @@ final class ComputerControl: NSObject {
   /// screenshot's) or to the app window on top at the point; [visible] or modifiers: the real
   /// pointer goes there first.
   func scroll(
-    dx: Int, dy: Int, at p: CGPoint?, windowId: CGWindowID? = nil, flags: CGEventFlags = [], visible: Bool = false
+    dx: Int, dy: Int, at p: CGPoint?, windowId: CGWindowID? = nil, flags: CGEventFlags = [], visible: Bool = false,
+    baselineSeq: UInt64? = nil
   ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let said = "scrolled dx=\(dx) dy=\(dy)" + (p.map { " at (\(Int($0.x)),\(Int($0.y)))" } ?? "")
     if !visible, flags.isEmpty, Self.background {
       let shot = windowId.flatMap(Self.window)
@@ -1230,24 +1355,28 @@ final class ComputerControl: NSObject {
       }
       if let w = w {
         let at = p ?? CGPoint(x: w.frame.midX, y: w.frame.midY)
-        try backgroundScroll(dx: dx, dy: dy, at: at, in: w)
+        try backgroundScroll(dx: dx, dy: dy, at: at, in: w, baseline: activeBaseline)
         return said + " in \(appName(w.pid))"
       }
     }
     let src = CGEventSource(stateID: .combinedSessionState)
     let over = p.map { p in Self.landing(near: p, in: element(at: p).map { read($0.0).frame }) }
-    try passingThroughOwnWindows {
-      if let over = over {
-        glide(to: over)
-        usleep(UInt32.random(in: 30_000...60_000))
-      }
-      try holding(flags) {
-        for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
-          guard let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0)
-          else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
-          e.flags = flags
-          Self.post(e)
-          usleep(8_000)
+    try activityMonitor.withOwnMouse {
+      try passingThroughOwnWindows {
+        if let over = over {
+          try glide(to: over, baseline: activeBaseline)
+          try checkNotInterrupted(since: activeBaseline)
+          usleep(UInt32.random(in: 30_000...60_000))
+        }
+        try holding(flags) {
+          for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
+            try checkNotInterrupted(since: activeBaseline)
+            guard let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: wy, wheel2: wx, wheel3: 0)
+            else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
+            e.flags = flags
+            Self.post(e)
+            usleep(8_000)
+          }
         }
       }
     }
@@ -1264,28 +1393,32 @@ final class ComputerControl: NSObject {
 
   /// cua-driver's background wheel (`scroll_wheel_at_xy`): a pointer move to prime the hit test,
   /// then wheel events anchored at [p], posted to [w]'s app.
-  private func backgroundScroll(dx: Int, dy: Int, at p: CGPoint, in w: Win) throws {
+  private func backgroundScroll(dx: Int, dy: Int, at p: CGPoint, in w: Win, baseline: UInt64? = nil) throws {
     workApp = w.pid
     GhostCursor.shared.show(at: p)
-    let move = try Self.mouseEvent(.mouseMoved, at: p, in: w, source: CGEventSource(stateID: .hidSystemState))
-    SkyLight.post(move, to: w.pid)
-    usleep(15_000)
-    let local = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)
-    for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
-      guard
-        let e = CGEvent(
-          scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState), units: .line, wheelCount: 2, wheel1: wy,
-          wheel2: wx, wheel3: 0)
-      else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
-      e.location = p
-      SkyLight.setWindowLocation(e, local)
-      for f in [SkyLight.Field.windowNumber, .windowUnderPointer, .windowThatCanHandle] {
-        SkyLight.set(e, f, Int64(w.id))
+    try activityMonitor.withOwnMouse {
+      try checkNotInterrupted(since: baseline)
+      let move = try Self.mouseEvent(.mouseMoved, at: p, in: w, source: CGEventSource(stateID: .hidSystemState))
+      SkyLight.post(move, to: w.pid)
+      usleep(15_000)
+      let local = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)
+      for (wy, wx) in Self.wheelSteps(dx: dx, dy: dy) {
+        try checkNotInterrupted(since: baseline)
+        guard
+          let e = CGEvent(
+            scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState), units: .line, wheelCount: 2, wheel1: wy,
+            wheel2: wx, wheel3: 0)
+        else { throw ComputerError(code: "event", message: "Could not create a scroll event") }
+        e.location = p
+        SkyLight.setWindowLocation(e, local)
+        for f in [SkyLight.Field.windowNumber, .windowUnderPointer, .windowThatCanHandle] {
+          SkyLight.set(e, f, Int64(w.id))
+        }
+        SkyLight.set(e, .targetPid, Int64(w.pid))
+        e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        SkyLight.post(e, to: w.pid)
+        usleep(30_000)
       }
-      SkyLight.set(e, .targetPid, Int64(w.pid))
-      e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
-      SkyLight.post(e, to: w.pid)
-      usleep(30_000)
     }
   }
 
@@ -1341,8 +1474,12 @@ final class ComputerControl: NSObject {
   /// else by clicking it). In the background the text goes to the worker's app (or the
   /// element's) without its window coming to the front; [visible]: to the front app, as a hand
   /// on the keyboard.
-  func type(_ text: String, index: Int? = nil, visible: Bool = false) throws -> String {
+  func type(
+    _ text: String, index: Int? = nil, visible: Bool = false, baselineSeq: UInt64? = nil
+  ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     var prefix = ""
     var el: AXUIElement?
     var pid: pid_t = 0
@@ -1354,10 +1491,16 @@ final class ComputerControl: NSObject {
     }
     let background = !visible && Self.background && pid > 0 && pid != Self.ownPid
     let w = background ? window(of: el, pid: pid) : nil
-    try waitForUserToStopTyping()
+    if !activityMonitor.isMonitoring {
+      try waitForUserToStopTyping()
+    } else {
+      try checkNotInterrupted(since: activeBaseline)
+    }
     if let w = w { try refuseUserWindow(w) }
     if let el = el, let index = index {
+      try checkNotInterrupted(since: activeBaseline)
       if !background { bringToFront(pid) }
+      try checkNotInterrupted(since: activeBaseline)
       let ok = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
       var focused: CFTypeRef?
       let isFocused = AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focused) == .success
@@ -1366,9 +1509,9 @@ final class ComputerControl: NSObject {
         if let w = w {
           let aimed = try aim(el, raise: false)
           guard let p = aimed.point else { throw Self.outOfSight(index) }
-          try backgroundClick(at: p, in: w, button: .left, count: 1)
+          try backgroundClick(at: p, in: w, button: .left, count: 1, baseline: activeBaseline)
         } else {
-          try postClick(at: try target(el, index), button: .left, count: 1, flags: [])
+          try postClick(at: try target(el, index), button: .left, count: 1, flags: [], baseline: activeBaseline)
         }
       } else if let w = w, let p = try? aim(el, raise: false).point, w.frame.contains(p) {
         GhostCursor.shared.show(at: p)
@@ -1379,50 +1522,58 @@ final class ComputerControl: NSObject {
     let send: (CGEvent) -> Void = { e in
       if let w = w { SkyLight.post(e, to: w.pid, authenticated: true) } else { Self.post(e) }
     }
-    let run = {
-      let src = CGEventSource(stateID: w == nil ? .combinedSessionState : .hidSystemState)
-      var chunk: [UniChar] = []
-      func flush() {
-        guard !chunk.isEmpty else { return }
-        for down in [true, false] {
-          guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
-          // No flags: Chrome reads them as held modifiers ("E" would be shift+e for the next key).
-          e.flags = []
-          chunk.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
-          e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
-          send(e)
-          usleep(w == nil ? 0 : 2_000)
-        }
-        chunk.removeAll()
-        usleep(4_000)
-      }
-      for ch in text {
-        // Return and Tab are real keys: typed as text, Chrome's address bar ignores a newline.
-        let control: Int? = ch == "\n" || ch == "\r\n" || ch == "\r" ? kVK_Return : ch == "\t" ? kVK_Tab : nil
-        if let code = control {
-          flush()
+    let run: () throws -> Void = {
+      try self.activityMonitor.withOwnKey {
+        let src = CGEventSource(stateID: w == nil ? .combinedSessionState : .hidSystemState)
+        var chunk: [UniChar] = []
+        func flush() throws {
+          guard !chunk.isEmpty else { return }
+          try self.checkNotInterrupted(since: activeBaseline)
           for down in [true, false] {
-            guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
+            guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
+            // No flags: Chrome reads them as held modifiers ("E" would be shift+e for the next key).
             e.flags = []
+            chunk.withUnsafeBufferPointer {
+              e.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress)
+            }
             e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
             send(e)
-            usleep(10_000)
+            usleep(w == nil ? 0 : 2_000)
           }
-          continue
+          chunk.removeAll()
+          usleep(4_000)
         }
-        let units = Array(String(ch).utf16)
-        if chunk.count + units.count > 16 { flush() }
-        chunk.append(contentsOf: units)
+        for ch in text {
+          // Return and Tab are real keys: typed as text, Chrome's address bar ignores a newline.
+          let control: Int? = ch == "\n" || ch == "\r\n" || ch == "\r" ? kVK_Return : ch == "\t" ? kVK_Tab : nil
+          if let code = control {
+            try flush()
+            try self.checkNotInterrupted(since: activeBaseline)
+            for down in [true, false] {
+              guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: down) else {
+                continue
+              }
+              e.flags = []
+              e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+              send(e)
+              usleep(10_000)
+            }
+            continue
+          }
+          let units = Array(String(ch).utf16)
+          if chunk.count + units.count > 16 { try flush() }
+          chunk.append(contentsOf: units)
+        }
+        try flush()
       }
-      flush()
     }
     if let w = w {
       // AX focus may be enough for the field, not for the app: tell it its window is key.
-      inBackground(w) { run() }
+      try inBackground(w, baseline: activeBaseline) { try run() }
       ownKeys = Date()
       return prefix + "typed \(text.count) characters into \(appName(w.pid))"
     }
-    run()
+    try run()
     ownKeys = Date()
     return prefix + "typed \(text.count) characters"
   }
@@ -1430,46 +1581,61 @@ final class ComputerControl: NSObject {
   /// Presses a combo [times] times. In the background it goes to the worker's app: a combo with
   /// cmd that is a menu item's shortcut presses that menu item through AX (background keys never
   /// reach an app's menus); other keys are posted to the app. [visible]: to the front app.
-  func key(_ combo: String, repeat times: Int = 1, visible: Bool = false) throws -> String {
+  func key(
+    _ combo: String, repeat times: Int = 1, visible: Bool = false, baselineSeq: UInt64? = nil
+  ) throws -> String {
     try requireAccessibility()
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let (code, flags) = try Self.parse(combo)
     guard let code = code else { throw ComputerError.badArgs("No key in \"\(combo)\"") }
     let said = times == 1 ? "pressed \(combo)" : "pressed \(combo) \(times) times"
-    try waitForUserToStopTyping()
+    if !activityMonitor.isMonitoring {
+      try waitForUserToStopTyping()
+    } else {
+      try checkNotInterrupted(since: activeBaseline)
+    }
     if !visible, Self.background, let pid = targetPid(), pid != Self.ownPid, let w = window(of: nil, pid: pid) {
       if flags.contains(.maskCommand), let item = menuItem(pid: pid, combo: combo, flags: flags) {
         let user = userFocus()
         for i in 0..<times {
+          try checkNotInterrupted(since: activeBaseline)
           if i > 0 { usleep(150_000) }
           AXUIElementPerformAction(item.0, kAXPressAction as CFString)
         }
         // Menu commands such as Chrome's New Tab bring the app forward, even a second later.
-        giveBack(user, from: w, watch: 1.2)
+        giveBack(user, from: w, watch: 1.2, baseline: activeBaseline)
         workApp = pid
         return said + " (menu \(item.1)) in \(appName(pid))"
       }
       try refuseUserWindow(w)
-      inBackground(w) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        for i in 0..<times {
-          if i > 0 { usleep(30_000) }
-          for down in [true, false] {
-            guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
-            // The key-up without cmd: an app not in front can drop it and repeat the key (cua-driver).
-            e.flags = down ? flags : flags.subtracting(.maskCommand)
-            e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
-            // Without the signature when cmd is held: with it the event skips AppKit's shortcut path.
-            SkyLight.post(e, to: pid, authenticated: !flags.contains(.maskCommand))
-            usleep(10_000)
+      try inBackground(w, baseline: activeBaseline) {
+        try activityMonitor.withOwnKey {
+          let src = CGEventSource(stateID: .hidSystemState)
+          for i in 0..<times {
+            try checkNotInterrupted(since: activeBaseline)
+            if i > 0 { usleep(30_000) }
+            for down in [true, false] {
+              guard let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down) else { continue }
+              // The key-up without cmd: an app not in front can drop it and repeat the key (cua-driver).
+              e.flags = down ? flags : flags.subtracting(.maskCommand)
+              e.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+              // Without the signature when cmd is held: with it the event skips AppKit's shortcut path.
+              SkyLight.post(e, to: pid, authenticated: !flags.contains(.maskCommand))
+              usleep(10_000)
+            }
           }
         }
       }
       ownKeys = Date()
       return said + " in \(appName(pid))"
     }
-    for i in 0..<times {
-      if i > 0 { usleep(30_000) }
-      try postKey(code, flags: flags)
+    try activityMonitor.withOwnKey {
+      for i in 0..<times {
+        try checkNotInterrupted(since: activeBaseline)
+        if i > 0 { usleep(30_000) }
+        try postKey(code, flags: flags)
+      }
     }
     ownKeys = Date()
     return said
@@ -1604,9 +1770,11 @@ final class ComputerControl: NSObject {
       Self.post(e)
       usleep(15_000)
     }
-    for k in keys { post(k, down: true) }
-    defer { for k in keys.reversed() { post(k, down: false) } }
-    try body()
+    try activityMonitor.withOwnKey {
+      for k in keys { post(k, down: true) }
+      defer { for k in keys.reversed() { post(k, down: false) } }
+      try body()
+    }
   }
 
   private func postKey(_ code: CGKeyCode, flags: CGEventFlags) throws {
@@ -1685,7 +1853,9 @@ final class ComputerControl: NSObject {
 
   /// Opens an app (name or bundle id), a URL or a file. In the background the app does not come
   /// to the front (and is sent back if it comes anyway) and becomes the worker's app.
-  func open(_ target: String, visible: Bool = false) throws -> String {
+  func open(_ target: String, visible: Bool = false, baselineSeq: UInt64? = nil) throws -> String {
+    try checkNotInterrupted(since: baselineSeq)
+    let activeBaseline = effectiveBaseline(baselineSeq)
     let ws = NSWorkspace.shared
     let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
     var url: URL?
@@ -1736,9 +1906,11 @@ final class ComputerControl: NSObject {
     guard let pid = opened?.processIdentifier, pid != Self.ownPid else { return said }
     workApp = pid
     if visible { return said }
-    // Some apps (Chrome opening a URL) come to the front anyway: give the user theirs back.
+    // Some apps (Chrome opening a URL) come to the front anyway: give the user theirs back
+    // unless the user started interacting meanwhile.
     for _ in 0..<8 {
       usleep(100_000)
+      if let b = activeBaseline, activityMonitor.hasHumanActivity(since: b) { break }
       if Self.frontPid() == pid, user != pid {
         giveBackFront(user)
         break
@@ -1768,7 +1940,8 @@ final class ComputerControl: NSObject {
   }
 
   /// Makes [pid] the worker's app; [visible]: also brings it to the front.
-  func activate(_ pid: pid_t, visible: Bool = false) throws -> String {
+  func activate(_ pid: pid_t, visible: Bool = false, baselineSeq: UInt64? = nil) throws -> String {
+    try checkNotInterrupted(since: baselineSeq)
     guard NSRunningApplication(processIdentifier: pid) != nil else {
       throw ComputerError(code: "not_found", message: "No running app with pid \(pid)")
     }
@@ -1804,5 +1977,512 @@ struct ComputerError: Error {
     message: "Screen Recording permission missing: enable Minerva in System Settings > Privacy & Security > "
       + "Screen & System Audio Recording, then restart Minerva")
 
+  static let userActive = ComputerError(
+    code: "user_active",
+    message: "The user is interacting with the screen")
+
   static func badArgs(_ message: String) -> ComputerError { ComputerError(code: "bad_args", message: message) }
+}
+
+// MARK: - User Activity Monitoring
+
+/// Watches real human input (mouse movement, clicks, drags, scrolls and keyboard events) while a
+/// computer-use worker runs, filtering out Minerva's own synthetic events via
+/// [ComputerControl.syntheticEventTag] (and own-action windows when falling back to HID idle
+/// polling). Never triggers an unexpected Input Monitoring TCC prompt:
+///   1. With Input Monitoring granted -> passive `.listenOnly` session tap over all events.
+///   2. Without Input Monitoring, with Accessibility -> tries `.defaultTap`, then mouse-only
+///      `.listenOnly`, supplementing keyboard events with HID idle polling.
+///   3. Without either -> pure HID idle polling fallback.
+final class UserActivityMonitor {
+  private static let maxIdleSeconds: Double = 3600
+  private static let unknownIdleMs = 86_400_000
+
+  private final class TapContext {
+    weak var monitor: UserActivityMonitor?
+    var tapPort: CFMachPort?
+
+    init(monitor: UserActivityMonitor) {
+      self.monitor = monitor
+    }
+  }
+
+  private let lock = NSLock()
+  private var seq: UInt64 = 0
+  private var lastHumanUptime: TimeInterval = -1
+  private var mouseMoveSeq: UInt64 = 0
+  private var clickSeq: UInt64 = 0
+  private var scrollSeq: UInt64 = 0
+  private var keyboardSeq: UInt64 = 0
+  private var monitorStartUptime: TimeInterval = 0
+
+  private var refCount = 0
+  private var running = false
+  private var tapMode = "stopped"
+  private var tapRunLoop: CFRunLoop?
+  private var tapPort: CFMachPort?
+
+  // Mouse-move jitter filter state (suppresses 1–2 px optical sensor noise).
+  private var moveWindowStart: TimeInterval = 0
+  private var moveAccumX: Double = 0
+  private var moveAccumY: Double = 0
+  private var moveAccumPath: Double = 0
+
+  // Synthetic action windows used to suppress self-triggering in HID idle fallback mode.
+  private var ownMouseInFlight = 0
+  private var ownMouseStart: TimeInterval = -1
+  private var ownMouseEnd: TimeInterval = -1
+  private var lastHidMouseTime: TimeInterval = -1
+
+  private var ownKeyInFlight = 0
+  private var ownKeyStart: TimeInterval = -1
+  private var ownKeyEnd: TimeInterval = -1
+  private var lastHidKeyTime: TimeInterval = -1
+
+  var isMonitoring: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return running
+  }
+
+  var mode: String {
+    lock.lock()
+    defer { lock.unlock() }
+    return tapMode
+  }
+
+  /// Marks [body] as posting Minerva's own synthetic mouse/scroll events.
+  func withOwnMouse<T>(_ body: () throws -> T) rethrows -> T {
+    lock.lock()
+    ownMouseInFlight += 1
+    if ownMouseInFlight == 1 {
+      ownMouseStart = ProcessInfo.processInfo.systemUptime
+    }
+    resetMoveAccumulatorLocked()
+    lock.unlock()
+    defer {
+      lock.lock()
+      ownMouseInFlight -= 1
+      ownMouseEnd = ProcessInfo.processInfo.systemUptime
+      resetMoveAccumulatorLocked()
+      lock.unlock()
+    }
+    return try body()
+  }
+
+  /// Marks [body] as posting Minerva's own synthetic keyboard/modifier events.
+  func withOwnKey<T>(_ body: () throws -> T) rethrows -> T {
+    lock.lock()
+    ownKeyInFlight += 1
+    if ownKeyInFlight == 1 {
+      ownKeyStart = ProcessInfo.processInfo.systemUptime
+    }
+    lock.unlock()
+    defer {
+      lock.lock()
+      ownKeyInFlight -= 1
+      ownKeyEnd = ProcessInfo.processInfo.systemUptime
+      lock.unlock()
+    }
+    return try body()
+  }
+
+  @discardableResult
+  func start() -> [String: Any] {
+    let now = ProcessInfo.processInfo.systemUptime
+    var needThread = false
+    lock.lock()
+    refCount += 1
+    if refCount == 1 {
+      running = true
+      monitorStartUptime = now
+      tapMode = "starting"
+      resetMoveAccumulatorLocked()
+      needThread = true
+    }
+    lock.unlock()
+
+    if needThread {
+      seedInitialHidIdle(now: now)
+      let ready = DispatchSemaphore(value: 0)
+      let thread = Thread { [weak self] in
+        self?.runTapThread(ready: ready)
+      }
+      thread.name = "minerva.user_activity"
+      thread.qualityOfService = .userInteractive
+      thread.start()
+      _ = ready.wait(timeout: .now() + 0.5)
+    }
+    return snapshot(sinceSeq: nil)
+  }
+
+  func stop(force: Bool = false) {
+    var portToDisable: CFMachPort?
+    var loopToStop: CFRunLoop?
+    lock.lock()
+    if force {
+      refCount = 0
+    } else if refCount > 0 {
+      refCount -= 1
+    }
+    if refCount == 0 && running {
+      running = false
+      tapMode = "stopped"
+      portToDisable = tapPort
+      loopToStop = tapRunLoop
+      tapPort = nil
+      tapRunLoop = nil
+    }
+    lock.unlock()
+
+    if let port = portToDisable {
+      CGEvent.tapEnable(tap: port, enable: false)
+    }
+    if let loop = loopToStop {
+      CFRunLoopStop(loop)
+    }
+  }
+
+  func currentSeq() -> UInt64 {
+    lock.lock()
+    defer { lock.unlock() }
+    return seq
+  }
+
+  func hasHumanActivity(since baseline: UInt64) -> Bool {
+    pollHidFallbackIfNeeded()
+    lock.lock()
+    defer { lock.unlock() }
+    return seq > baseline
+  }
+
+  func snapshot(sinceSeq: UInt64?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String: Any] {
+    pollHidFallbackIfNeeded(now: now)
+    lock.lock()
+    defer { lock.unlock() }
+    let idleMs: Int
+    if lastHumanUptime < 0 {
+      idleMs = Self.unknownIdleMs
+    } else {
+      idleMs = max(0, Int(((now - lastHumanUptime) * 1000).rounded()))
+    }
+    let threshold = sinceSeq ?? 0
+    var kinds: [String] = []
+    if mouseMoveSeq > threshold { kinds.append("mouse") }
+    if clickSeq > threshold { kinds.append("click") }
+    if scrollSeq > threshold { kinds.append("scroll") }
+    if keyboardSeq > threshold { kinds.append("keyboard") }
+    return [
+      "seq": Int(seq),
+      "idleMs": idleMs,
+      "kinds": kinds,
+      "monitoring": running,
+      "mode": tapMode,
+    ]
+  }
+
+  /// Classifies a CGEvent and records real human input. Returns true when a human event was recorded.
+  @discardableResult
+  func recordEvent(
+    _ type: CGEventType, event: CGEvent, now: TimeInterval = ProcessInfo.processInfo.systemUptime
+  ) -> Bool {
+    if event.getIntegerValueField(.eventSourceUserData) == ComputerControl.syntheticEventTag {
+      return false
+    }
+    switch type {
+    case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+      .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      recordHumanLockedWrapper("click", at: now)
+      return true
+    case .scrollWheel:
+      let d1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+      let d2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
+      let p1 = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+      let p2 = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)
+      let phase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
+      let momentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase)
+      if d1 == 0 && d2 == 0 && p1 == 0 && p2 == 0 && phase == 0 && momentum == 0 {
+        return false
+      }
+      recordHumanLockedWrapper("scroll", at: now)
+      return true
+    case .keyDown, .keyUp, .flagsChanged:
+      recordHumanLockedWrapper("keyboard", at: now)
+      return true
+    case .mouseMoved:
+      let dx = Double(event.getIntegerValueField(.mouseEventDeltaX))
+      let dy = Double(event.getIntegerValueField(.mouseEventDeltaY))
+      if dx == 0 && dy == 0 { return false }
+      let stepDist = hypot(dx, dy)
+      lock.lock()
+      if moveWindowStart == 0 || now - moveWindowStart > 0.45 {
+        moveWindowStart = now
+        moveAccumX = 0
+        moveAccumY = 0
+        moveAccumPath = 0
+      }
+      moveAccumX += dx
+      moveAccumY += dy
+      moveAccumPath += stepDist
+      let triggered = stepDist >= 4.0 || hypot(moveAccumX, moveAccumY) >= 6.0 || moveAccumPath >= 10.0
+      if triggered {
+        resetMoveAccumulatorLocked()
+        recordHumanLocked("mouse", at: now)
+      }
+      lock.unlock()
+      return triggered
+    default:
+      return false
+    }
+  }
+
+  /// Applies a HID idle sample for [kind]. Pre-session activity seeds `idleMs` without bumping `seq`.
+  @discardableResult
+  func applyHidIdle(kind: String, idleSeconds: Double, now: TimeInterval) -> Bool {
+    guard idleSeconds.isFinite, idleSeconds >= 0, idleSeconds <= Self.maxIdleSeconds else { return false }
+    let eventTime = now - idleSeconds
+    lock.lock()
+    defer { lock.unlock() }
+    if kind == "keyboard" {
+      if ownKeyInFlight > 0 { return false }
+      if ownKeyStart >= 0 && eventTime >= ownKeyStart - 0.15 && eventTime <= ownKeyEnd + 0.35 {
+        return false
+      }
+      if eventTime <= lastHidKeyTime + 0.02 { return false }
+      lastHidKeyTime = eventTime
+    } else {
+      if ownMouseInFlight > 0 { return false }
+      if ownMouseStart >= 0 && eventTime >= ownMouseStart - 0.15 && eventTime <= ownMouseEnd + 0.35 {
+        return false
+      }
+      if eventTime <= lastHidMouseTime + 0.02 { return false }
+      lastHidMouseTime = eventTime
+    }
+    if eventTime <= monitorStartUptime {
+      if eventTime > lastHumanUptime { lastHumanUptime = eventTime }
+      return false
+    }
+    recordHumanLocked(kind, at: eventTime)
+    return true
+  }
+
+  /// Resets start time for deterministic unit tests.
+  func resetForTesting(monitorStart: TimeInterval) {
+    lock.lock()
+    defer { lock.unlock() }
+    seq = 0
+    lastHumanUptime = -1
+    mouseMoveSeq = 0
+    clickSeq = 0
+    scrollSeq = 0
+    keyboardSeq = 0
+    monitorStartUptime = monitorStart
+    resetMoveAccumulatorLocked()
+    ownMouseInFlight = 0
+    ownMouseStart = -1
+    ownMouseEnd = -1
+    lastHidMouseTime = -1
+    ownKeyInFlight = 0
+    ownKeyStart = -1
+    ownKeyEnd = -1
+    lastHidKeyTime = -1
+  }
+
+  private func recordHumanLockedWrapper(_ kind: String, at now: TimeInterval) {
+    lock.lock()
+    recordHumanLocked(kind, at: now)
+    lock.unlock()
+  }
+
+  private func recordHumanLocked(_ kind: String, at timestamp: TimeInterval) {
+    seq &+= 1
+    if timestamp > lastHumanUptime {
+      lastHumanUptime = timestamp
+    }
+    switch kind {
+    case "mouse": mouseMoveSeq = seq
+    case "click": clickSeq = seq
+    case "scroll": scrollSeq = seq
+    case "keyboard": keyboardSeq = seq
+    default: break
+    }
+  }
+
+  private func resetMoveAccumulatorLocked() {
+    moveWindowStart = 0
+    moveAccumX = 0
+    moveAccumY = 0
+    moveAccumPath = 0
+  }
+
+  private func seedInitialHidIdle(now: TimeInterval) {
+    let pairs: [(CGEventType, String)] = [
+      (.keyDown, "keyboard"),
+      (.flagsChanged, "keyboard"),
+      (.mouseMoved, "mouse"),
+      (.leftMouseDown, "click"),
+      (.rightMouseDown, "click"),
+      (.otherMouseDown, "click"),
+      (.scrollWheel, "scroll"),
+    ]
+    for (type, kind) in pairs {
+      let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+      applyHidIdle(kind: kind, idleSeconds: idle, now: now)
+    }
+  }
+
+  private func pollHidFallbackIfNeeded(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    lock.lock()
+    let active = running
+    let currentMode = tapMode
+    lock.unlock()
+    guard active else { return }
+
+    if currentMode == "listenOnly" { return }
+    if currentMode == "defaultTap" || currentMode == "mouseOnly" {
+      for type in [CGEventType.keyDown, .flagsChanged] {
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        applyHidIdle(kind: "keyboard", idleSeconds: idle, now: now)
+      }
+      if currentMode == "defaultTap" { return }
+    }
+    let mousePairs: [(CGEventType, String)] = [
+      (.mouseMoved, "mouse"),
+      (.leftMouseDown, "click"),
+      (.rightMouseDown, "click"),
+      (.otherMouseDown, "click"),
+      (.scrollWheel, "scroll"),
+    ]
+    for (type, kind) in mousePairs {
+      let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+      applyHidIdle(kind: kind, idleSeconds: idle, now: now)
+    }
+    if currentMode == "hidFallback" {
+      for type in [CGEventType.keyDown, .flagsChanged] {
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
+        applyHidIdle(kind: "keyboard", idleSeconds: idle, now: now)
+      }
+    }
+  }
+
+  private static func eventMask(_ types: [CGEventType]) -> CGEventMask {
+    types.reduce(CGEventMask(0)) { mask, t in mask | (CGEventMask(1) << t.rawValue) }
+  }
+
+  private func createTap() -> (CFMachPort?, String, Unmanaged<TapContext>?) {
+    let mouseTypes: [CGEventType] = [
+      .mouseMoved, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+      .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+      .scrollWheel,
+    ]
+    let allTypes = mouseTypes + [.keyDown, .keyUp, .flagsChanged]
+    let allMask = Self.eventMask(allTypes)
+    let mouseMask = Self.eventMask(mouseTypes)
+
+    let ctx = TapContext(monitor: self)
+    let retained = Unmanaged.passRetained(ctx)
+    let callback: CGEventTapCallBack = { _, type, event, refcon in
+      guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+      let ctx = Unmanaged<TapContext>.fromOpaque(refcon).takeUnretainedValue()
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let port = ctx.tapPort {
+          CGEvent.tapEnable(tap: port, enable: true)
+        }
+        return Unmanaged.passUnretained(event)
+      }
+      ctx.monitor?.recordEvent(type, event: event)
+      return Unmanaged.passUnretained(event)
+    }
+
+    var port: CFMachPort?
+    var chosenMode = "hidFallback"
+    if CGPreflightListenEventAccess() {
+      port = CGEvent.tapCreate(
+        tap: .cgSessionEventTap,
+        place: .tailAppendEventTap,
+        options: .listenOnly,
+        eventsOfInterest: allMask,
+        callback: callback,
+        userInfo: retained.toOpaque()
+      )
+      if port != nil { chosenMode = "listenOnly" }
+    } else if AXIsProcessTrusted() {
+      port = CGEvent.tapCreate(
+        tap: .cgSessionEventTap,
+        place: .tailAppendEventTap,
+        options: .defaultTap,
+        eventsOfInterest: allMask,
+        callback: callback,
+        userInfo: retained.toOpaque()
+      )
+      if port != nil {
+        chosenMode = "defaultTap"
+      } else {
+        port = CGEvent.tapCreate(
+          tap: .cgSessionEventTap,
+          place: .tailAppendEventTap,
+          options: .listenOnly,
+          eventsOfInterest: mouseMask,
+          callback: callback,
+          userInfo: retained.toOpaque()
+        )
+        if port != nil { chosenMode = "mouseOnly" }
+      }
+    }
+
+    if let port = port {
+      ctx.tapPort = port
+      return (port, chosenMode, retained)
+    }
+    retained.release()
+    return (nil, "hidFallback", nil)
+  }
+
+  private func runTapThread(ready: DispatchSemaphore) {
+    let (createdPort, chosenMode, retainedCtx) = createTap()
+    guard let port = createdPort, let retained = retainedCtx else {
+      lock.lock()
+      if running { tapMode = "hidFallback" }
+      lock.unlock()
+      ready.signal()
+      return
+    }
+
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+    let runLoop = CFRunLoopGetCurrent()
+    var shouldRun = false
+    lock.lock()
+    if running && refCount > 0 {
+      tapPort = port
+      tapRunLoop = runLoop
+      tapMode = chosenMode
+      shouldRun = true
+    }
+    lock.unlock()
+
+    guard shouldRun, let source = source else {
+      CGEvent.tapEnable(tap: port, enable: false)
+      CFMachPortInvalidate(port)
+      retained.takeUnretainedValue().tapPort = nil
+      retained.release()
+      ready.signal()
+      return
+    }
+
+    CFRunLoopAddSource(runLoop, source, .commonModes)
+    CGEvent.tapEnable(tap: port, enable: true)
+    ready.signal()
+
+    CFRunLoopRun()
+
+    CGEvent.tapEnable(tap: port, enable: false)
+    CFRunLoopRemoveSource(runLoop, source, .commonModes)
+    CFMachPortInvalidate(port)
+    retained.takeUnretainedValue().tapPort = nil
+    retained.release()
+    lock.lock()
+    if let existing = tapPort, CFEqual(existing, port) { tapPort = nil }
+    if let existing = tapRunLoop, CFEqual(existing, runLoop) { tapRunLoop = nil }
+    lock.unlock()
+  }
 }

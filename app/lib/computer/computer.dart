@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'user_activity_guard.dart';
 
 /// A screenshot from [Computer.screenshot].
 ///
@@ -76,7 +79,7 @@ typedef HitElement = ({String line, String app, int pid});
 ///
 /// Coordinates are global screen points. Errors arrive as [PlatformException] with codes such as
 /// `no_accessibility`, `no_screen`, `bad_index`, `gone`, `bad_args`, `not_found`, `busy` (the user
-/// is typing: try again in a few seconds).
+/// is typing: try again in a few seconds), or `user_active` (real human input occurred mid-action).
 ///
 /// Input goes to the target app in the background by default: the real pointer stays put and the
 /// user's app keeps the front and the keyboard. [visible] moves the real pointer and brings the app
@@ -112,6 +115,51 @@ class Computer {
   static List<Map<String, Object?>> _list(List? l) =>
       [for (final e in l ?? const []) Map<String, Object?>.from(e as Map)];
 
+  /// Starts the native human input activity monitor. Returns `null` when unavailable on this platform.
+  Future<UserActivitySnapshot?> startActivityMonitor() async {
+    try {
+      final m = await _call<Map>('startActivityMonitor');
+      if (m == null) return null;
+      return UserActivitySnapshot.fromMap(m);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      if (e.code == 'not_implemented' || e.code == 'unsupported') return null;
+      rethrow;
+    } on FlutterError {
+      return null;
+    }
+  }
+
+  /// Stops the native human input activity monitor (no-op when unavailable).
+  Future<void> stopActivityMonitor() async {
+    try {
+      await _call<void>('stopActivityMonitor');
+    } on MissingPluginException {
+      // Unsupported platform.
+    } on PlatformException catch (e) {
+      if (e.code != 'not_implemented' && e.code != 'unsupported') rethrow;
+    } on FlutterError {
+      // Pure Dart test without initialized binding.
+    }
+  }
+
+  /// Queries real human input activity since [sinceSeq]. Returns `null` when unavailable.
+  Future<UserActivitySnapshot?> userActivity({int? sinceSeq}) async {
+    try {
+      final m = await _call<Map>('userActivity', {'sinceSeq': sinceSeq});
+      if (m == null) return null;
+      return UserActivitySnapshot.fromMap(m);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      if (e.code == 'not_implemented' || e.code == 'unsupported') return null;
+      rethrow;
+    } on FlutterError {
+      return null;
+    }
+  }
+
   /// The main display, or window [windowId]; only [region] of it (screen points: x, y, w, h),
   /// enlarged, when given (a zoom).
   Future<Screenshot> screenshot({int? windowId, List<double>? region}) async => Screenshot.fromMap(
@@ -143,6 +191,7 @@ class Computer {
     String? modifiers,
     int? windowId,
     bool visible = false,
+    int? baselineSeq,
   }) async =>
       await _call<String>('click', {
         'index': index,
@@ -153,16 +202,19 @@ class Computer {
         'modifiers': modifiers,
         'windowId': windowId,
         'visible': _flag(visible),
+        'baselineSeq': baselineSeq,
       }) ??
       '';
 
   /// Hovers the screen point [x],[y] (the real pointer goes there and stays when [visible]).
-  Future<String> move(double x, double y, {int? windowId, bool visible = false}) async =>
-      await _call<String>('move', {'x': x, 'y': y, 'windowId': windowId, 'visible': _flag(visible)}) ?? '';
+  Future<String> move(double x, double y, {int? windowId, bool visible = false, int? baselineSeq}) async =>
+      await _call<String>(
+          'move', {'x': x, 'y': y, 'windowId': windowId, 'visible': _flag(visible), 'baselineSeq': baselineSeq}) ??
+      '';
 
   /// Hovers element [index] of the last [tree] (the real pointer goes there and stays when [visible]).
-  Future<String> moveTo(int index, {bool visible = false}) async =>
-      await _call<String>('move', {'index': index, 'visible': _flag(visible)}) ?? '';
+  Future<String> moveTo(int index, {bool visible = false, int? baselineSeq}) async =>
+      await _call<String>('move', {'index': index, 'visible': _flag(visible), 'baselineSeq': baselineSeq}) ?? '';
 
   /// Drags with the left button from [x],[y] to [toX],[toY], holding [modifiers]. Always visible.
   Future<String> drag({
@@ -171,18 +223,33 @@ class Computer {
     required double toX,
     required double toY,
     String? modifiers,
+    int? baselineSeq,
   }) async =>
-      await _call<String>('drag', {'x': x, 'y': y, 'toX': toX, 'toY': toY, 'modifiers': modifiers}) ?? '';
+      await _call<String>('drag', {
+        'x': x,
+        'y': y,
+        'toX': toX,
+        'toY': toY,
+        'modifiers': modifiers,
+        'baselineSeq': baselineSeq,
+      }) ??
+      '';
 
   /// Types [text] at the keyboard focus (newlines press Return), focusing element [index] of the
   /// last [tree] first.
-  Future<String> type(String text, {int? index, bool visible = false}) async =>
-      await _call<String>('type', {'text': text, 'index': index, 'visible': _flag(visible)}) ?? '';
+  Future<String> type(String text, {int? index, bool visible = false, int? baselineSeq}) async =>
+      await _call<String>(
+          'type', {'text': text, 'index': index, 'visible': _flag(visible), 'baselineSeq': baselineSeq}) ??
+      '';
 
   /// Presses a key combo such as `cmd+t`, `return`, `cmd+shift+4`, [repeat] times.
-  Future<String> key(String combo, {int repeat = 1, bool visible = false}) async =>
-      await _call<String>(
-          'key', {'combo': combo, 'repeat': repeat == 1 ? null : repeat, 'visible': _flag(visible)}) ??
+  Future<String> key(String combo, {int repeat = 1, bool visible = false, int? baselineSeq}) async =>
+      await _call<String>('key', {
+        'combo': combo,
+        'repeat': repeat == 1 ? null : repeat,
+        'visible': _flag(visible),
+        'baselineSeq': baselineSeq,
+      }) ??
       '';
 
   /// Scrolls by lines (dy > 0 down, dx > 0 right), at screen point [x],[y] when given, holding
@@ -195,6 +262,7 @@ class Computer {
     String? modifiers,
     int? windowId,
     bool visible = false,
+    int? baselineSeq,
   }) async =>
       await _call<String>('scroll', {
         'dx': dx,
@@ -204,16 +272,17 @@ class Computer {
         'modifiers': modifiers,
         'windowId': windowId,
         'visible': _flag(visible),
+        'baselineSeq': baselineSeq,
       }) ??
       '';
 
   /// Opens an app (name or bundle id), a URL or a file path; behind the user's app unless [visible].
-  Future<String> open(String target, {bool visible = false}) async =>
-      await _call<String>('open', {'target': target, 'visible': _flag(visible)}) ?? '';
+  Future<String> open(String target, {bool visible = false, int? baselineSeq}) async =>
+      await _call<String>('open', {'target': target, 'visible': _flag(visible), 'baselineSeq': baselineSeq}) ?? '';
 
   /// Makes [pid] the app the next actions go to; brings it to the front only when [visible].
-  Future<String> activate(int pid, {bool visible = false}) async =>
-      await _call<String>('activate', {'pid': pid, 'visible': _flag(visible)}) ?? '';
+  Future<String> activate(int pid, {bool visible = false, int? baselineSeq}) async =>
+      await _call<String>('activate', {'pid': pid, 'visible': _flag(visible), 'baselineSeq': baselineSeq}) ?? '';
 
   /// Sent only when set, so calls in the default background mode carry no flag.
   static bool? _flag(bool visible) => visible ? true : null;

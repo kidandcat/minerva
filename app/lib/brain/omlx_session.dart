@@ -408,12 +408,23 @@ class OmlxSession implements BrainSession {
         });
 
         final imageParts = <Map<String, Object?>>[];
+        var yieldedInTurn = false;
         for (final tc in calls) {
           if (_interrupted || _disposed) {
             _finish(interrupted: true);
             return;
           }
-          final res = await _executeToolCall(tc);
+          final ToolResult res;
+          if (yieldedInTurn) {
+            res = const ToolResult(
+              'Skipped: an earlier action in this turn paused because the user interacted with the screen. '
+              'Review the updated screen/ui_tree from that result before continuing.',
+              yielded: true,
+            );
+          } else {
+            res = await _executeToolCall(tc);
+            if (res.yielded) yieldedInTurn = true;
+          }
           if (_interrupted || _disposed) {
             _finish(interrupted: true);
             return;
