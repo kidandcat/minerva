@@ -177,12 +177,12 @@ class Telegram extends ChangeNotifier {
         _setState(true, null);
         for (final u in updates as List) {
           final m = u as Map<String, dynamic>;
-          offset = (m['update_id'] as num).toInt() + 1;
-          onOffset?.call(offset);
           final msg = m['message'];
           if (msg is Map<String, dynamic>) await _onUpdate(msg);
           final cb = m['callback_query'];
           if (cb is Map<String, dynamic>) await _onCallbackQuery(cb);
+          offset = (m['update_id'] as num).toInt() + 1;
+          onOffset?.call(offset);
         }
       } on TelegramException catch (e) {
         if (_closed || _wake.isCompleted) continue;

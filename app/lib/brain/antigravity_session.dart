@@ -22,7 +22,7 @@ import 'models.dart';
 /// own folder ([conversationsDir]) and shows only `[Resource offloaded to file:///…/media_0.jpg]`.
 /// Antigravity's `read_file` shows it to the model; it may read those files even when [builtinTools]
 /// leaves it out (the brain), so Minerva's guards on other files still hold.
-class AntigravitySession implements BrainSession {
+class AntigravitySession implements BrainSession, ProcessBackedSession {
   AntigravitySession({
     required this.model,
     required this.systemPrompt,
@@ -80,6 +80,8 @@ class AntigravitySession implements BrainSession {
 
   Process? _proc;
   @override
+  int? get processPid => _proc?.pid;
+  @override
   bool busy = false;
   Future<void>? _starting;
   bool _ready = false;
@@ -123,7 +125,7 @@ class AntigravitySession implements BrainSession {
     // The CLI updates itself on its own schedule, not in the middle of a conversation.
     env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
     await Directory(workDir).create(recursive: true);
-    final p = await Process.start(
+    final p = await HostPlatform.startIsolated(
       agy,
       ['acp'],
       workingDirectory: workDir,
@@ -534,7 +536,7 @@ Tools in this session:
       final agy = findExecutable('agy', HostPlatform.pathValue(env));
       if (agy == null) return null;
       env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
-      Future<ProcessResult> run(List<String> args) => Process.run(agy, args,
+      Future<ProcessResult> run(List<String> args) => HostPlatform.runIsolated(agy, args,
               environment: env,
               includeParentEnvironment: false,
               workingDirectory: Directory.systemTemp.path,
@@ -562,7 +564,7 @@ Tools in this session:
       final agy = findExecutable('agy', HostPlatform.pathValue(env));
       if (agy == null) return null;
       env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true';
-      final r = await Process.run(agy, ['-p', '/usage', '--output-format', 'json'],
+      final r = await HostPlatform.runIsolated(agy, ['-p', '/usage', '--output-format', 'json'],
               environment: env,
               includeParentEnvironment: false,
               workingDirectory: Directory.systemTemp.path,

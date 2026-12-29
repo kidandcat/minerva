@@ -487,54 +487,377 @@ abstract final class HostPlatform {
     }
   }
 
-  /// Kills [p] and any descendant processes it spawned.
+
+  static const _perlSetpgrpScript =
+      r'eval { setpgrp(0, 0) }; exec { $ARGV[0] } @ARGV; exit($! == 13 ? 126 : 127);';
+
+  /// Wraps [executable] and [args] so that on POSIX hosts (macOS, Linux) the child moves into its
+  /// own process group before `exec`ing the target command (preserving PID, stdin/stdout/stderr,
+  /// cwd, exit code and environment variables without going through an extra shell).
+  ///
+  /// Uses `/usr/bin/perl` (or `perl` on `PATH`) with `setpgrp(0, 0)` + indirect-object `exec`,
+  /// falling back to `setsid` when Perl is absent, and finally to direct launch if no wrapper is
+  /// available. Windows is left unchanged (`isolated: false`).
+  static ({String executable, List<String> args, bool isolated}) isolateProcess(
+    String executable,
+    List<String> args, {
+    HostOs? os,
+    Map<String, String>? env,
+    bool Function(String)? fileExists,
+  }) {
+    final target = os ?? currentOs;
+    if (!isPosix(target)) {
+      return (executable: executable, args: args, isolated: false);
+    }
+    final e = env ?? Platform.environment;
+    final exists = fileExists ?? (String p) => File(p).existsSync();
+    final path = pathValue(e);
+    final perl = exists('/usr/bin/perl')
+        ? '/usr/bin/perl'
+        : findExecutable('perl', path, os: target, env: e, fileExists: exists);
+    if (perl != null) {
+      final alreadyWrapped = executable == perl && args.length >= 2 && args[0] == '-e' && args[1] == _perlSetpgrpScript;
+      if (alreadyWrapped) {
+        return (executable: executable, args: args, isolated: true);
+      }
+      return (
+        executable: perl,
+        args: ['-e', _perlSetpgrpScript, '--', executable, ...args],
+        isolated: true,
+      );
+    }
+    final setsid = exists('/usr/bin/setsid')
+        ? '/usr/bin/setsid'
+        : (exists('/bin/setsid')
+            ? '/bin/setsid'
+            : findExecutable('setsid', path, os: target, env: e, fileExists: exists));
+    if (setsid != null) {
+      return (
+        executable: setsid,
+        args: [executable, ...args],
+        isolated: true,
+      );
+    }
+    return (executable: executable, args: args, isolated: false);
+  }
+
+  /// Starts [executable] in its own process group on POSIX hosts (falling back to direct launch
+  /// if no isolation wrapper is available or fails to spawn). Leaves Windows unchanged.
+  static Future<Process> startIsolated(
+    String executable,
+    List<String> args, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    ProcessStartMode mode = ProcessStartMode.normal,
+    HostOs? os,
+    bool Function(String)? fileExists,
+  }) async {
+    if (!isPosix(os) || runInShell) {
+      return Process.start(
+        executable,
+        args,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        includeParentEnvironment: includeParentEnvironment,
+        runInShell: runInShell,
+        mode: mode,
+      );
+    }
+    final lookupEnv = includeParentEnvironment ? {...Platform.environment, ...?environment} : (environment ?? const {});
+    final wrapped = isolateProcess(executable, args, os: os, env: lookupEnv, fileExists: fileExists);
+    if (wrapped.isolated) {
+      try {
+        return await Process.start(
+          wrapped.executable,
+          wrapped.args,
+          workingDirectory: workingDirectory,
+          environment: environment,
+          includeParentEnvironment: includeParentEnvironment,
+          mode: mode,
+        );
+      } on ProcessException {
+        // Fall back to direct launch if the wrapper binary itself failed to execute.
+      }
+    }
+    return Process.start(
+      executable,
+      args,
+      workingDirectory: workingDirectory,
+      environment: environment,
+      includeParentEnvironment: includeParentEnvironment,
+      mode: mode,
+    );
+  }
+
+  /// Runs [executable] to completion in its own process group on POSIX hosts (falling back to
+  /// direct execution if no isolation wrapper is available or fails to spawn).
+  static Future<ProcessResult> runIsolated(
+    String executable,
+    List<String> args, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment = true,
+    bool runInShell = false,
+    Encoding? stdoutEncoding = systemEncoding,
+    Encoding? stderrEncoding = systemEncoding,
+    HostOs? os,
+    bool Function(String)? fileExists,
+  }) async {
+    if (!isPosix(os) || runInShell) {
+      return Process.run(
+        executable,
+        args,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        includeParentEnvironment: includeParentEnvironment,
+        runInShell: runInShell,
+        stdoutEncoding: stdoutEncoding,
+        stderrEncoding: stderrEncoding,
+      );
+    }
+    final lookupEnv = includeParentEnvironment ? {...Platform.environment, ...?environment} : (environment ?? const {});
+    final wrapped = isolateProcess(executable, args, os: os, env: lookupEnv, fileExists: fileExists);
+    if (wrapped.isolated) {
+      try {
+        return await Process.run(
+          wrapped.executable,
+          wrapped.args,
+          workingDirectory: workingDirectory,
+          environment: environment,
+          includeParentEnvironment: includeParentEnvironment,
+          stdoutEncoding: stdoutEncoding,
+          stderrEncoding: stderrEncoding,
+        );
+      } on ProcessException {
+        // Fall back to direct execution if the wrapper binary itself failed to execute.
+      }
+    }
+    return Process.run(
+      executable,
+      args,
+      workingDirectory: workingDirectory,
+      environment: environment,
+      includeParentEnvironment: includeParentEnvironment,
+      stdoutEncoding: stdoutEncoding,
+      stderrEncoding: stderrEncoding,
+    );
+  }
+
+  static String? _parseLinuxProcStatStart(String statContent) {
+    final closeIdx = statContent.lastIndexOf(')');
+    if (closeIdx < 0 || closeIdx + 2 >= statContent.length) return null;
+    final fields = statContent.substring(closeIdx + 1).trim().split(RegExp(r'\s+'));
+    if (fields.length < 20) return null;
+    final state = fields[0];
+    if (state == 'Z' || state == 'X') return null;
+    final startTicks = fields[19];
+    return startTicks.isEmpty ? null : 'proc:$startTicks';
+  }
+
+  static String? _parsePsStatLstart(String stdout) {
+    final trimmed = stdout.trim();
+    if (trimmed.isEmpty) return null;
+    final m = RegExp(r'^(\S+)\s+(.+)$').firstMatch(trimmed);
+    if (m == null) return null;
+    if (m.group(1)!.startsWith('Z')) return null;
+    final lstart = m.group(2)!.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return lstart.isEmpty ? null : lstart;
+  }
+
+  /// Exposed for unit testing of `/proc/<pid>/stat` and `ps -o stat=,lstart=` parsing.
+  static String? parseLinuxProcStatStart(String statContent) => _parseLinuxProcStatStart(statContent);
+
+  /// Exposed for unit testing of `ps -o stat=,lstart=` parsing.
+  static String? parsePsStatLstart(String stdout) => _parsePsStatLstart(stdout);
+
+  /// Returns an OS-stable start-time token for live process [targetPid], or null if it does not
+  /// exist or is already a zombie. Used with PIDs to prevent confusing reused PIDs with old jobs.
+  static String? processStartTimeSync(int targetPid, {HostOs? os}) {
+    if (targetPid <= 0) return null;
+    final target = os ?? currentOs;
+    try {
+      if (target == HostOs.linux) {
+        final statFile = File('/proc/$targetPid/stat');
+        if (statFile.existsSync()) {
+          final parsed = _parseLinuxProcStatStart(statFile.readAsStringSync());
+          if (parsed != null) return parsed;
+          return null;
+        }
+      }
+      if (target == HostOs.windows) {
+        final r = Process.runSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '(Get-Process -Id $targetPid -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks',
+          ],
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+        if (r.exitCode != 0) return null;
+        final out = '${r.stdout}'.trim();
+        return out.isEmpty ? null : 'win:$out';
+      }
+      final r = Process.runSync(
+        _posixBin('ps'),
+        ['-p', '$targetPid', '-o', 'stat=,lstart='],
+        environment: const {'LC_ALL': 'C', 'TZ': 'UTC'},
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      if (r.exitCode != 0) return null;
+      return _parsePsStatLstart('${r.stdout}');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Async counterpart of [processStartTimeSync] so recording spawned child PIDs never blocks UI.
+  static Future<String?> processStartTime(int targetPid, {HostOs? os}) async {
+    if (targetPid <= 0) return null;
+    final target = os ?? currentOs;
+    try {
+      if (target == HostOs.linux) {
+        final statFile = File('/proc/$targetPid/stat');
+        if (await statFile.exists()) {
+          return _parseLinuxProcStatStart(await statFile.readAsString());
+        }
+      }
+      if (target == HostOs.windows) {
+        final r = await Process.run(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '(Get-Process -Id $targetPid -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks',
+          ],
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        ).timeout(const Duration(seconds: 2));
+        if (r.exitCode != 0) return null;
+        final out = '${r.stdout}'.trim();
+        return out.isEmpty ? null : 'win:$out';
+      }
+      final r = await Process.run(
+        _posixBin('ps'),
+        ['-p', '$targetPid', '-o', 'stat=,lstart='],
+        environment: const {'LC_ALL': 'C', 'TZ': 'UTC'},
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      ).timeout(const Duration(seconds: 2));
+      if (r.exitCode != 0) return null;
+      return _parsePsStatLstart('${r.stdout}');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Cached start-time token for the current Minerva process.
+  static final String currentProcessStart = processStartTimeSync(pid) ?? 'pid:$pid';
+
+  /// Terminates [targetPid] (and its process group/descendants on escalation) only if it is
+  /// currently alive AND its OS start time matches [expectedStart]. Returns true if a matching
+  /// live process was signaled, false if it was already gone or the PID was reused.
+  static Future<bool> terminateVerifiedProcess({
+    required int targetPid,
+    required String expectedStart,
+    Duration grace = const Duration(milliseconds: 600),
+    String? Function(int)? startTimeOfSync,
+    Future<void> Function(int, {ProcessSignal signal})? killTree,
+  }) async {
+    if (targetPid <= 0 || expectedStart.isEmpty || targetPid == pid) return false;
+    final inspect = startTimeOfSync ?? processStartTimeSync;
+    if (inspect(targetPid) != expectedStart) return false;
+    try {
+      Process.killPid(targetPid, ProcessSignal.sigterm);
+    } catch (_) {}
+    final deadline = DateTime.now().add(grace);
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      if (inspect(targetPid) != expectedStart) return true;
+    }
+    if (inspect(targetPid) != expectedStart) return true;
+    await (killTree ?? killPidTree)(targetPid, signal: ProcessSignal.sigkill);
+    return true;
+  }
+
+  /// Kills [p] and any descendant processes (and isolated process group members) it spawned.
   static Future<void> killProcessTree(Process p) async {
-    final root = p.pid;
+    await killPidTree(p.pid);
+    try {
+      p.kill(ProcessSignal.sigkill);
+    } catch (_) {}
+  }
+
+  /// Kills [root], any descendants via `ppid`, and on POSIX hosts any process belonging to process
+  /// group [root] (catching double-forked reparented grandchildren) when [root] is not our own
+  /// PID or process group.
+  static Future<void> killPidTree(int root, {ProcessSignal signal = ProcessSignal.sigkill}) async {
+    if (root <= 1) return;
     if (Platform.isWindows) {
       try {
         await Process.run('taskkill', ['/PID', '$root', '/T', '/F'])
             .timeout(const Duration(seconds: 3));
       } catch (_) {}
       try {
-        p.kill();
+        Process.killPid(root, signal);
       } catch (_) {}
       return;
     }
+    final selfPid = pid;
+    if (root == selfPid) return;
     try {
-      final r = await Process.run(_posixBin('ps'), ['-eo', 'pid=,ppid='])
+      final r = await Process.run(_posixBin('ps'), ['-eo', 'pid=,ppid=,pgid='])
           .timeout(const Duration(seconds: 2));
       if (r.exitCode == 0) {
         final children = <int, List<int>>{};
+        final pgidOf = <int, int>{};
         for (final line in '${r.stdout}'.split('\n')) {
           final parts = line.trim().split(RegExp(r'\s+'));
-          if (parts.length != 2) continue;
-          final pid = int.tryParse(parts[0]);
-          final ppid = int.tryParse(parts[1]);
-          if (pid != null && ppid != null) {
-            (children[ppid] ??= []).add(pid);
+          if (parts.length != 3) continue;
+          final procPid = int.tryParse(parts[0]);
+          final procPpid = int.tryParse(parts[1]);
+          final procPgid = int.tryParse(parts[2]);
+          if (procPid != null && procPpid != null && procPgid != null) {
+            (children[procPpid] ??= []).add(procPid);
+            pgidOf[procPid] = procPgid;
           }
         }
-        final order = <int>[];
-        final stack = <int>[root];
+        final selfPgid = pgidOf[selfPid];
         final seen = <int>{root};
+        final stack = <int>[root];
+        final order = <int>[];
+        if (root != selfPgid) {
+          for (final entry in pgidOf.entries) {
+            if (entry.value == root && entry.key != selfPid && seen.add(entry.key)) {
+              order.add(entry.key);
+              stack.add(entry.key);
+            }
+          }
+        }
         while (stack.isNotEmpty) {
           final cur = stack.removeLast();
           for (final child in children[cur] ?? const <int>[]) {
-            if (seen.add(child)) {
+            if (child != selfPid && seen.add(child)) {
               order.add(child);
               stack.add(child);
             }
           }
         }
-        for (final pid in order.reversed) {
+        for (final targetPid in order.reversed) {
           try {
-            Process.killPid(pid, ProcessSignal.sigkill);
+            Process.killPid(targetPid, signal);
           } catch (_) {}
         }
       }
     } catch (_) {}
     try {
-      p.kill(ProcessSignal.sigkill);
+      Process.killPid(root, signal);
     } catch (_) {}
   }
 

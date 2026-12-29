@@ -172,7 +172,7 @@ void main() {
       final upgraded = await Store.open(dbDir);
       addTearDown(upgraded.close);
 
-      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 16);
+      expect(upgraded.db.select('PRAGMA user_version').first.values.first, 17);
       expect(upgraded.listProjectViews(project: 'minerva').single.title, 'Plan');
       final id = upgraded.addContact(name: 'Sofía', phones: ['+34 600000001']);
       expect(upgraded.contactById(id)?.name, 'Sofía');

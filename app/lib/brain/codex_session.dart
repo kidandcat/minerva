@@ -20,7 +20,7 @@ import 'models.dart';
 /// for its threads, and so are plugins, apps, memories, hooks, subagents, browser and computer
 /// use. The brain has no shell (only the web); workers get a read-only one ([fileTools]), the
 /// way the other providers get read-only file tools. Anything that asks for approval is refused.
-class CodexSession implements BrainSession {
+class CodexSession implements BrainSession, ProcessBackedSession {
   CodexSession({
     required this.model,
     required this.systemPrompt,
@@ -73,6 +73,8 @@ class CodexSession implements BrainSession {
   Stream<BrainEvent> get events => _events.stream;
 
   Process? _proc;
+  @override
+  int? get processPid => _proc?.pid;
   @override
   bool busy = false;
   Future<void>? _starting;
@@ -139,7 +141,7 @@ class CodexSession implements BrainSession {
     final codex = findExecutable('codex', HostPlatform.pathValue(env));
     if (codex == null) throw StateError(notInstalled);
     await Directory(workDir).create(recursive: true);
-    final p = await Process.start(
+    final p = await HostPlatform.startIsolated(
       codex,
       [
         'app-server',

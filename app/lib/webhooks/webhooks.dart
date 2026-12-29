@@ -237,7 +237,7 @@ class Webhooks extends ChangeNotifier {
     }
     final host = Uri.parse(relay).host;
     try {
-      final p = _proc = await Process.start(bin, ['-relay', relay, '-domain', host, '-dir', dir]);
+      final p = _proc = await HostPlatform.startIsolated(bin, ['-relay', relay, '-domain', host, '-dir', dir]);
       final started = DateTime.now();
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
       p.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((l) => debugPrint(l));

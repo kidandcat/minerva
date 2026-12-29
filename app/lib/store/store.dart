@@ -284,6 +284,33 @@ class Store {
         PRAGMA user_version = 16;
       ''');
     }
+    if (version < 17) {
+      // Persistent locks for in-flight jobs (workers, routine runs, main brain turns, pending
+      // Telegram messages and webhook notices) plus restart auto-resume history for loop capping.
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS job_locks (
+          job_type TEXT NOT NULL,
+          job_id TEXT NOT NULL,
+          instance_id TEXT NOT NULL,
+          owner_pid INTEGER NOT NULL,
+          owner_start TEXT NOT NULL,
+          child_pid INTEGER,
+          child_start TEXT,
+          started_at INTEGER NOT NULL,
+          meta TEXT,
+          PRIMARY KEY (job_type, job_id)
+        );
+        CREATE INDEX IF NOT EXISTS job_locks_instance ON job_locks(instance_id);
+
+        CREATE TABLE IF NOT EXISTS worker_resumes (
+          id INTEGER PRIMARY KEY,
+          worker_id INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+          at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS worker_resumes_worker_at ON worker_resumes(worker_id, at);
+        PRAGMA user_version = 17;
+      ''');
+    }
   }
 
   static int now() => DateTime.now().millisecondsSinceEpoch;

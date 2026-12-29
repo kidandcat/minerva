@@ -10,6 +10,7 @@ import '../brain/untrusted.dart';
 import '../app/host_platform.dart';
 import '../mcp/display_mcp_server.dart';
 import '../projects/projects.dart';
+import '../store/job_locks.dart';
 import '../store/store.dart';
 import '../tools/command_tools.dart';
 import '../tools/history_tools.dart' show formatStamp;
@@ -34,6 +35,8 @@ class Routines extends ToolProvider {
     this.startWorker,
     this.vault,
     this.protect = const [],
+    this.locks,
+    this.holdBrainTurnLock = false,
     this.checkTimeout = const Duration(seconds: 60),
     String? home,
     DateTime Function()? clock,
@@ -67,6 +70,13 @@ class Routines extends ToolProvider {
 
   /// Minerva's protected files, refused in `check_script`.
   final List<String> protect;
+
+  /// Optional persistent job locks tracker for in-flight routine runs.
+  final JobLocks? locks;
+
+  /// When true, routine runs handed directly to the main brain keep their `routine_run` lock
+  /// until the brain turn completes (released by the host, e.g. `Assistant`).
+  final bool holdBrainTurnLock;
 
   /// Maximum duration of a routine's `check_script` before it is killed and woken as failed.
   final Duration checkTimeout;
@@ -453,6 +463,7 @@ class Routines extends ToolProvider {
   Future<({bool wake, String reason, String context, bool failed})> _runCheckScript(
     String script, {
     required String cwd,
+    int? runId,
   }) async {
     final refused = CommandTools.guardCommand(script, protect);
     if (refused != null) return (wake: true, reason: 'refused', context: refused, failed: true);
@@ -471,9 +482,12 @@ class Routines extends ToolProvider {
     final sh = HostPlatform.commandShell(cmd);
     final Process p;
     try {
-      p = await Process.start(sh.executable, sh.args, workingDirectory: cwd, environment: env);
+      p = await HostPlatform.startIsolated(sh.executable, sh.args, workingDirectory: cwd, environment: env);
     } catch (e) {
       return (wake: true, reason: 'launch failed', context: '$e', failed: true);
+    }
+    if (runId != null && locks != null) {
+      unawaited(locks!.attachChildPid(type: JobLocks.typeRoutineRun, id: '$runId', childPid: p.pid));
     }
     unawaited(p.stdin.close());
     final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
@@ -519,6 +533,9 @@ class Routines extends ToolProvider {
     } finally {
       await outSub.cancel();
       await errSub.cancel();
+      if (runId != null && locks != null && !_disposed) {
+        locks!.attachChild(type: JobLocks.typeRoutineRun, id: '$runId', childPid: null, childStart: null);
+      }
     }
   }
 
@@ -528,6 +545,14 @@ class Routines extends ToolProvider {
     return '$prompt\n\n$header\n${Untrusted.quote('check_script', res.context)}';
   }
 
+  Map<String, Object?> _routineMeta(Row r, String due, String phase) => {
+        'routine_id': r['id'] as int,
+        'name': r['name'] as String,
+        'due': due,
+        if (r['project'] != null) 'project': r['project'] as String,
+        'phase': phase,
+      };
+
   Future<void> _fireWithCheck(
     Row r,
     int run,
@@ -536,19 +561,36 @@ class Routines extends ToolProvider {
     required String? cwd,
     required String due,
   }) async {
-    final res = await _runCheckScript(script, cwd: cwd ?? _home);
+    final res = await _runCheckScript(script, cwd: cwd ?? _home, runId: run);
     if (_disposed) return;
     if (!res.wake) {
       store.db.execute(
         "UPDATE routine_runs SET status = 'skipped', at = ?, result = ? WHERE id = ?",
         [_clock().millisecondsSinceEpoch, 'check_script: ${_clip(res.reason, 300)}', run],
       );
+      locks?.release(type: JobLocks.typeRoutineRun, id: '$run');
       return;
     }
     final prompt = _augmentPrompt(r['prompt'] as String, res);
     if (cwd != null) {
+      locks?.updateMeta(
+        type: JobLocks.typeRoutineRun,
+        id: '$run',
+        meta: _routineMeta(r, due, 'starting_worker'),
+        clearChild: true,
+      );
       await _work(r, run, cwd, due: due, task: prompt);
     } else {
+      if (holdBrainTurnLock) {
+        locks?.updateMeta(
+          type: JobLocks.typeRoutineRun,
+          id: '$run',
+          meta: _routineMeta(r, due, 'brain'),
+          clearChild: true,
+        );
+      } else {
+        locks?.release(type: JobLocks.typeRoutineRun, id: '$run');
+      }
       notify('[routine ${r['id']} «${r['name']}», due $due, run $run'
           '${project == null ? '' : '; its project $project is gone, so it comes to you'}'
           '${_levelNote(r['level'] as int?)}]\n$prompt');
@@ -579,8 +621,19 @@ class Routines extends ToolProvider {
         onNoUpdate: (workerId, reason) => _recordNoUpdate(run, workerId, reason),
       );
       note = 'started worker $wid in project ${r['project']}';
+      locks?.release(type: JobLocks.typeRoutineRun, id: '$run');
     } catch (e) {
       note = 'its worker in project ${r['project']} did not start: $e';
+      if (holdBrainTurnLock) {
+        locks?.updateMeta(
+          type: JobLocks.typeRoutineRun,
+          id: '$run',
+          meta: _routineMeta(r, due, 'brain'),
+          clearChild: true,
+        );
+      } else {
+        locks?.release(type: JobLocks.typeRoutineRun, id: '$run');
+      }
       notify('[routine ${r['id']} «${r['name']}», due $due, run $run; $note, so it comes to you'
           '${_levelNote(r['level'] as int?)}]\n$prompt');
     }
@@ -652,17 +705,30 @@ class Routines extends ToolProvider {
       var task = was['prompt'] as String;
       final checkScript = (was['check_script'] as String?)?.trim();
       if (checkScript != null && checkScript.isNotEmpty) {
-        final res = await _runCheckScript(checkScript, cwd: cwd);
+        locks?.acquire(
+          type: JobLocks.typeRoutineRun,
+          id: '$run',
+          meta: _routineMeta(was, due, 'check_script'),
+          startedAt: _clock().millisecondsSinceEpoch,
+        );
+        final res = await _runCheckScript(checkScript, cwd: cwd, runId: run);
         if (!res.wake) {
           final note = 'check_script: ${_clip(res.reason, 300)}';
           store.db.execute(
             "UPDATE routine_runs SET status = 'skipped', at = ?, result = ? WHERE id = ?",
             [_clock().millisecondsSinceEpoch, note, run],
           );
+          locks?.release(type: JobLocks.typeRoutineRun, id: '$run');
           return ToolResult('logged run $run as skipped ($note)');
         }
         task = _augmentPrompt(task, res);
       }
+      locks?.acquire(
+        type: JobLocks.typeRoutineRun,
+        id: '$run',
+        meta: _routineMeta(was, due, 'starting_worker'),
+        startedAt: _clock().millisecondsSinceEpoch,
+      );
       return ToolResult('logged run $run as ran; ${await _work(was, run, cwd, due: due, task: task)}');
     }
     return ToolResult('logged run $run as $status');
@@ -728,11 +794,34 @@ class Routines extends ToolProvider {
         final level = r['level'] as int?;
         if (level != null && level < missedLevel) missedLevel = level;
       } else if (checkScript != null && checkScript.isNotEmpty) {
-        _track(_fireWithCheck(r, run, checkScript, project: project, cwd: cwd, due: formatStamp(dueAt)));
+        final dueStamp = formatStamp(dueAt);
+        locks?.acquire(
+          type: JobLocks.typeRoutineRun,
+          id: '$run',
+          meta: _routineMeta(r, dueStamp, 'check_script'),
+          startedAt: now.millisecondsSinceEpoch,
+        );
+        _track(_fireWithCheck(r, run, checkScript, project: project, cwd: cwd, due: dueStamp));
       } else if (cwd != null) {
-        _track(_work(r, run, cwd, due: formatStamp(dueAt)));
+        final dueStamp = formatStamp(dueAt);
+        locks?.acquire(
+          type: JobLocks.typeRoutineRun,
+          id: '$run',
+          meta: _routineMeta(r, dueStamp, 'starting_worker'),
+          startedAt: now.millisecondsSinceEpoch,
+        );
+        _track(_work(r, run, cwd, due: dueStamp));
       } else {
-        notify('[routine $id «${r['name']}», due ${formatStamp(dueAt)}, run $run'
+        final dueStamp = formatStamp(dueAt);
+        if (holdBrainTurnLock) {
+          locks?.acquire(
+            type: JobLocks.typeRoutineRun,
+            id: '$run',
+            meta: _routineMeta(r, dueStamp, 'brain'),
+            startedAt: now.millisecondsSinceEpoch,
+          );
+        }
+        notify('[routine $id «${r['name']}», due $dueStamp, run $run'
             '${project == null ? '' : '; its project $project is gone, so it comes to you'}'
             '${_levelNote(r['level'] as int?)}]\n${r['prompt']}');
       }

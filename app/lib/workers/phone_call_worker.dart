@@ -564,6 +564,7 @@ class IncomingCallListener {
   String _lang = 'es';
 
   bool get enabled => _enabled;
+  int? get processPid => _proc?.pid;
   bool get running => _proc != null;
   bool get paused => _paused;
   bool get inCall => _inCall;

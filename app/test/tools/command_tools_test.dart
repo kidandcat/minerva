@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minerva/app/host_platform.dart';
 import 'package:minerva/tools/command_tools.dart';
 import 'package:minerva/vault/vault.dart';
 
@@ -288,5 +289,152 @@ void main() {
       expect(r.text, isNot(contains(sec)));
       expect(r.text, contains('chars cut'));
     });
+  });
+
+  group('Process group isolation and SIGTERM handler', () {
+    test('isolated command preserves exit code, stdin, stdout, stderr, cwd and secret env (not in args)', () async {
+      final v = await Vault.open('${tmp.path}/vault-iso');
+      await v.save('iso', '', const [VaultField('tok', 'IsoSecretEnvValue_777')]);
+      final sub = Directory('${tmp.path}/subdir')..createSync();
+      final cmdTools = CommandTools(home: tmp.path, vault: v);
+      const ph = '{{' 'vault:iso.tok}}';
+      final cmd = 'echo "cwd=\$(pwd)"; echo "errline" >&2; echo "val=$ph"; exit 42';
+      final r = await cmdTools.call('run_command', {'command': cmd, 'cwd': sub.path});
+      expect(r.isError, isTrue);
+      expect(r.text, startsWith('exit 42\n'));
+      expect(r.text, contains('cwd=${sub.resolveSymbolicLinksSync()}'));
+      expect(r.text, contains('errline'));
+      expect(r.text, contains('val=$ph'));
+      expect(r.text, isNot(contains('IsoSecretEnvValue_777')));
+
+      final wrapped = HostPlatform.isolateProcess(
+        '/bin/zsh',
+        ['-lc', 'echo hi'],
+        env: const {'MINERVA_VAULT_1': 'IsoSecretEnvValue_777'},
+      );
+      expect(wrapped.args.join(' '), isNot(contains('IsoSecretEnvValue_777')));
+
+      // Verify stdin forwarding directly via startIsolated.
+      final p = await HostPlatform.startIsolated('/bin/sh', ['-c', 'cat; exit 7']);
+      p.stdin.write('hello-stdin');
+      await p.stdin.close();
+      final out = await p.stdout.transform(utf8.decoder).join();
+      expect(out, 'hello-stdin');
+      expect(await p.exitCode, 7);
+    }, skip: Platform.isWindows ? 'POSIX only' : false);
+
+    test('kill 0 inside run_command does not kill its isolated parent process', () async {
+      // Launch a disposable Dart runner in its own session (start_new_session=True) so even if
+      // isolation ever regressed, only the disposable parent dies — never Minerva or flutter test.
+      final script = File('${tmp.path}/kill0_probe.dart')..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+import 'package:minerva/app/host_platform.dart';
+
+void main(List<String> args) async {
+  final sh = HostPlatform.commandShell(r'echo "CHILD_PGID=\$(ps -o pgid= -p \$\$ | tr -d " ")"; kill -TERM 0; sleep 2');
+  final p = await HostPlatform.startIsolated(sh.executable, sh.args, workingDirectory: args[0]);
+  await p.stdin.close();
+  final out = await p.stdout.transform(utf8.decoder).join();
+  final code = await p.exitCode;
+  stdout.writeln('PARENT_SURVIVED parent_pid=\$pid child_pid=\${p.pid} code=\$code \${out.trim()}');
+}
+''');
+      final res = await Process.run(
+        'python3',
+        [
+          '-c',
+          'import subprocess, sys; '
+              'p = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True); '
+              'out, err = p.communicate(timeout=30); '
+              'print(f"RC={p.returncode}"); '
+              'print(out, end=""); '
+              'print(err, end="", file=sys.stderr)',
+          HostPlatform.findExecutable('dart', HostPlatform.pathValue(Platform.environment)) ?? 'dart',
+          '--packages=${Directory.current.path}/.dart_tool/package_config.json',
+          script.path,
+          tmp.path,
+        ],
+      );
+      expect(res.exitCode, 0, reason: '${res.stderr}');
+      expect('${res.stdout}', contains('RC=0'), reason: 'stdout=${res.stdout}\nstderr=${res.stderr}');
+      expect('${res.stdout}', contains('PARENT_SURVIVED '));
+      expect('${res.stdout}', isNot(contains('code=0 ')));
+      final outStr = '${res.stdout}';
+      final parentPidMatch = RegExp(r'parent_pid=(\d+)').firstMatch(outStr);
+      final childPidMatch = RegExp(r'child_pid=(\d+)').firstMatch(outStr);
+      final childPgidMatch = RegExp(r'CHILD_PGID=(\d+)').firstMatch(outStr);
+      expect(parentPidMatch, isNotNull, reason: outStr);
+      expect(childPidMatch, isNotNull, reason: outStr);
+      expect(childPgidMatch, isNotNull, reason: outStr);
+      expect(childPgidMatch!.group(1), childPidMatch!.group(1), reason: outStr);
+      expect(childPgidMatch.group(1), isNot(parentPidMatch!.group(1)), reason: outStr);
+    }, skip: Platform.isWindows ? 'POSIX only' : false, timeout: const Timeout(Duration(seconds: 45)));
+
+    test('timeout kills double-forked background grandchildren in the isolated process group', () async {
+      final pidFile = '${tmp.path}/grandchild.pid';
+      final r = await tools.call('run_command', {
+        'timeout_s': 1,
+        'command': '(sleep 60 & echo \$! > $pidFile) && sleep 60',
+      });
+      expect(r.isError, isTrue);
+      expect(r.text, startsWith('timeout after 1s;'));
+
+      final gpid = int.parse(File(pidFile).readAsStringSync().trim());
+      var dead = false;
+      final psBin = File('/bin/ps').existsSync() ? '/bin/ps' : 'ps';
+      for (var i = 0; i < 15; i++) {
+        final alive = Process.runSync(psBin, ['-p', '$gpid']).exitCode == 0;
+        if (!alive) {
+          dead = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      if (!dead) {
+        try {
+          Process.killPid(gpid, ProcessSignal.sigkill);
+        } catch (_) {}
+      }
+      expect(dead, isTrue, reason: 'grandchild $gpid in isolated pgrp should have been killed on timeout');
+    }, skip: Platform.isWindows ? 'POSIX only' : false);
+
+    test('SigtermHandler logs received SIGTERM, runs shutdown, and exits by signal 15', () async {
+      final script = File('${tmp.path}/sigterm_probe.dart')..writeAsStringSync('''
+import 'dart:io';
+import 'package:minerva/app/sigterm_handler.dart';
+
+void main() async {
+  SigtermHandler.install(onShutdown: () {
+    stderr.writeln('SHUTDOWN_RAN');
+  });
+  stdout.writeln('READY');
+  await stdout.flush();
+  await Future<void>.delayed(const Duration(seconds: 30));
+}
+''');
+      final res = await Process.run(
+        'python3',
+        [
+          '-c',
+          'import os, signal, subprocess, sys; '
+              'p = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True); '
+              'line = p.stdout.readline().strip(); '
+              'assert line == "READY", line; '
+              'os.kill(p.pid, signal.SIGTERM); '
+              'rc = p.wait(timeout=10); '
+              'err = p.stderr.read(); '
+              'print(f"RC={rc}"); '
+              'print(err, end="")',
+          HostPlatform.findExecutable('dart', HostPlatform.pathValue(Platform.environment)) ?? 'dart',
+          '--packages=${Directory.current.path}/.dart_tool/package_config.json',
+          script.path,
+        ],
+      );
+      expect(res.exitCode, 0, reason: '${res.stderr}');
+      expect('${res.stdout}', contains('RC=-15'));
+      expect('${res.stdout}', contains('received SIGTERM; closing cleanly'));
+      expect('${res.stdout}', contains('SHUTDOWN_RAN'));
+    }, skip: Platform.isWindows ? 'POSIX only' : false, timeout: const Timeout(Duration(seconds: 45)));
   });
 }

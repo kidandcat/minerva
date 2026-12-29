@@ -13,7 +13,7 @@ import 'models.dart';
 /// The conversation is saved by Claude Code under [sessionId] and resumed on the next start, so
 /// it survives restarts; Claude Code compacts it on its own when it reaches [autocompact] tokens,
 /// and on request between turns ([compact]).
-class ClaudeSession implements BrainSession {
+class ClaudeSession implements BrainSession, ProcessBackedSession {
   ClaudeSession({
     required this.model,
     required this.systemPrompt,
@@ -69,6 +69,8 @@ class ClaudeSession implements BrainSession {
   Stream<BrainEvent> get events => _events.stream;
 
   Process? _proc;
+  @override
+  int? get processPid => _proc?.pid;
   @override
   bool busy = false;
   bool _discard = false;
@@ -171,7 +173,7 @@ class ClaudeSession implements BrainSession {
       if (fast) ...['--settings', jsonEncode({'fastMode': true})],
       '--model', model,
     ];
-    final p = await Process.start(claude, args, workingDirectory: workDir, environment: env,
+    final p = await HostPlatform.startIsolated(claude, args, workingDirectory: workDir, environment: env,
         includeParentEnvironment: false, runInShell: HostPlatform.needsShell(claude));
     _proc = p;
     p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(onLine);

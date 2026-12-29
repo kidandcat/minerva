@@ -16,6 +16,7 @@ import 'app/overlay_shell.dart';
 import 'app/proactive_proposals_panel.dart';
 import 'app/projects_panel.dart';
 import 'app/settings.dart';
+import 'app/sigterm_handler.dart';
 import 'app/wake_settings.dart';
 import 'l10n/l10n.dart';
 import 'store/legacy_data.dart';
@@ -46,10 +47,15 @@ class _MinervaAppState extends State<MinervaApp> {
   final _window = DesktopWindow();
   final _models = ModelStore();
   final _assistant = ValueNotifier<Assistant?>(null);
+  SigtermHandler? _sigterm;
 
   @override
   void initState() {
     super.initState();
+    _sigterm = SigtermHandler.install(onShutdown: () {
+      _assistant.value?.dispose();
+      _models.dispose();
+    });
     unawaited(_window.init());
     _boot();
   }
@@ -68,6 +74,7 @@ class _MinervaAppState extends State<MinervaApp> {
 
   @override
   void dispose() {
+    unawaited(_sigterm?.dispose());
     _assistant.value?.dispose();
     _models.dispose();
     super.dispose();

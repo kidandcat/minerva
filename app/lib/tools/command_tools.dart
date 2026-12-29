@@ -202,7 +202,7 @@ class CommandTools extends ToolProvider {
       }
     }
     final sh = HostPlatform.commandShell(script);
-    final p = await Process.start(sh.executable, sh.args, workingDirectory: cwd, environment: env);
+    final p = await HostPlatform.startIsolated(sh.executable, sh.args, workingDirectory: cwd, environment: env);
     unawaited(p.stdin.close());
     final margin = vault == null ? 0 : max(vault!.maxScrubLength, _minScrubMargin);
     final out = CommandOutputBuffer(headLimit: _headOutput, tailLimit: _tailOutput, margin: margin);

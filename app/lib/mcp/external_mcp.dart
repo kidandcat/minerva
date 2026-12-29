@@ -357,9 +357,10 @@ class ExternalMcp extends ChangeNotifier {
       final command = fill(s.command!);
       final exe = HostPlatform.hasPathSeparator(command) ? command : findExecutable(command, HostPlatform.pathValue(env));
       if (exe == null) throw StateError('could not connect to MCP server "${s.name}": `$command` not found');
+      final isolated = HostPlatform.isolateProcess(exe, [for (final a in s.args) fill(a)], env: env);
       transport = StdioClientTransport(StdioServerParameters(
-        command: exe,
-        args: [for (final a in s.args) fill(a)],
+        command: isolated.executable,
+        args: isolated.args,
         environment: env,
         includeParentEnvironment: false,
         stderrMode: ProcessStartMode.normal,

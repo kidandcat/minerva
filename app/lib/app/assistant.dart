@@ -44,6 +44,7 @@ import '../computer/computer_tools.dart';
 import '../contacts/contact_tools.dart';
 import '../routines/routines.dart';
 import '../store/secrets.dart';
+import '../store/job_locks.dart';
 import '../store/store.dart';
 import '../store/file_modes.dart';
 import '../telegram/telegram.dart';
@@ -59,6 +60,7 @@ import '../usage/usage.dart';
 import '../vault/vault.dart';
 import '../vault/vault_tools.dart';
 import '../workers/phone_call_worker.dart';
+import '../workers/startup_recovery.dart';
 import '../workers/workers.dart';
 import '../voice/audio_file.dart';
 import '../voice/listener.dart';
@@ -465,6 +467,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Minerva's own data: history, memories, workers, routines (and skills on disk).
   late final Store store;
 
+  /// Persistent locks for in-flight jobs (workers, routines, brain turns, Telegram, webhooks).
+  JobLocks? _jobLocks;
+  int _lockSeq = 0;
+  (String, String)? _activeNoticeLock;
+
   /// Minerva's own tools besides the display (served from our MCP server, not the brain's
   /// built-ins): commands, memories, history, skills, workers (computer use among them) and
   /// routines. The Mac's and the phone's screens are the computer-use workers' alone.
@@ -486,10 +493,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Projects projects;
 
   /// Worker reports and routine prompts waiting for the brain to be free.
-  final _notices = <String>[];
+  final _notices = <({String text, String? lockType, String? lockId})>[];
 
   /// Telegram messages waiting for the brain to be free (they go before the notices).
-  final _telegramInbox = <String>[];
+  final _telegramInbox = <({String text, String? lockId})>[];
 
   /// The user last talked to Minerva on Telegram (not by voice or on the display): worker
   /// reports, routines and webhooks are answered there too, until they talk again (and while
@@ -764,6 +771,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       final dataDir = DevEnv.get('MINERVA_DATA_DIR') ??
           (await getApplicationSupportDirectory()).path;
       store = await Store.open(dataDir);
+      final jobLocks = _jobLocks = JobLocks(store, clock: _clock);
       _pendingProposals.value = List<ProactiveProposal>.unmodifiable(store.listPendingProactiveProposals());
       _subs.add(store.proactiveProposalsChanges.listen((items) {
         if (_disposed) return;
@@ -884,6 +892,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         assistantName: () => assistantName,
         defaultLanguage: () => speechLanguage,
         phoneCallAvailable: () => phoneCallAvailable,
+        locks: jobLocks,
+        clock: _clock,
       )
         ..addListener(notifyListeners)
         ..addListener(() => presence.workers = workers.runningIds)
@@ -895,6 +905,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         projects: projects,
         vault: vault,
         protect: _protectedFiles,
+        locks: jobLocks,
+        holdBrainTurnLock: true,
         startWorker: (title, task, {required cwd, required origin, onNoUpdate}) =>
             workers.start(title, task, cwd: cwd, origin: origin, onNoUpdate: onNoUpdate),
       );
@@ -904,7 +916,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         webhooks = Webhooks(
             relay: _relay,
             dir: '${store.dir}/webhooks',
-            onWebhook: (ev) => notify(Webhooks.describe(ev)),
+            onWebhook: _onWebhook,
             enrich: resend.enrich,
             projects: projects,
             startProjectWorker: (title, task, {required cwd, required origin}) => workers.start(
@@ -1036,6 +1048,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       presence.wake = wakeActive;
       unawaited(_startVoiceId());
       _updatePresence();
+      await StartupRecovery.recover(store: store, locks: jobLocks, workers: workers, notify: notify);
+      if (_disposed) return;
       routines.start();
       telegram?.start();
       proactive = TelegramProactive(
@@ -2597,8 +2611,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (ready) _brain.interrupt();
     display.cancelPartial();
     phone?.cancelPartial();
+    _releaseTurnLocks();
     _setActivity('');
     _updatePresence();
+  }
+
+  void _releaseTurnLocks() {
+    _jobLocks?.release(type: JobLocks.typeBrainTurn, id: 'main');
+    final active = _activeNoticeLock;
+    _activeNoticeLock = null;
+    if (active != null) {
+      _jobLocks?.release(type: active.$1, id: active.$2);
+    }
   }
 
   /// Starts a turn. [telegram]: it is answered on Telegram; [notice]: a worker report, routine or
@@ -2607,7 +2631,15 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   ///
   /// [level]: what the turn may do (see `voice_levels.dart`; 3 but for voice turns and routines a
   /// speaker below level 3 created), [speaker]: who said it, for a voice turn ([_speakerTag]).
-  void _ask(String text, {bool telegram = false, bool notice = false, int level = 3, String? speaker}) {
+  void _ask(
+    String text, {
+    bool telegram = false,
+    bool notice = false,
+    int level = 3,
+    String? speaker,
+    String? telegramLockId,
+    (String, String)? noticeLock,
+  }) {
     final testAsk = askForTest;
     if (testAsk != null) {
       testAsk(text);
@@ -2651,7 +2683,25 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (want != activeBrainModel && !_brain.busy) _runBrainOn(want);
     final interrupted = formatInterruptedPrefix(isUserTurn: !notice && !event);
     _lastSent = '[${formatStamp(_clock())}]$where $interrupted$tag$text';
+    final prevNotice = _activeNoticeLock;
+    _activeNoticeLock = noticeLock;
+    if (prevNotice != null && prevNotice != noticeLock) {
+      _jobLocks?.release(type: prevNotice.$1, id: prevNotice.$2);
+    }
+    _jobLocks?.acquire(
+      type: JobLocks.typeBrainTurn,
+      id: 'main',
+      meta: {'text': text, 'telegram': written, 'notice': notice},
+      startedAt: _clock().millisecondsSinceEpoch,
+    );
+    if (telegramLockId != null) {
+      _jobLocks?.release(type: JobLocks.typeTelegramMessage, id: telegramLockId);
+    }
     _sendToBrain(_lastSent!);
+    final bp = _brain.processPid;
+    if (bp != null) {
+      unawaited(_jobLocks?.attachChildPid(type: JobLocks.typeBrainTurn, id: 'main', childPid: bp));
+    }
     _updatePresence();
     notifyListeners();
   }
@@ -2783,6 +2833,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           }
         }
         if (toTelegram) _endTelegramTurn();
+        _releaseTurnLocks();
         _updatePresence();
         _drainNotices();
     }
@@ -2797,8 +2848,33 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Hands a worker report or a routine prompt to the brain as soon as it is free (not
   /// talking, not thinking, the user not speaking). Its answer is spoken, or written on Telegram
   /// when the user is away from the Mac ([Telegram.answersNotice]).
+  static final _routineNoticeRunRe = RegExp(r'^\[routine \d+ «[^\n]*», due [^\n]*, run (\d+)');
+
+  void _onWebhook(Map<String, dynamic> ev) {
+    final id = 'wh-${++_lockSeq}';
+    _jobLocks?.acquire(
+      type: JobLocks.typeWebhookNotice,
+      id: id,
+      meta: {
+        'webhook': '${ev['webhook'] ?? '?'}',
+        if (ev['method'] != null) 'method': '${ev['method']}',
+        if (ev['path'] != null) 'path': '${ev['path']}',
+        if (ev['file'] != null) 'file': '${ev['file']}',
+      },
+      startedAt: _clock().millisecondsSinceEpoch,
+    );
+    _notices.add((text: Webhooks.describe(ev), lockType: JobLocks.typeWebhookNotice, lockId: id));
+    _idleCompaction?.activity();
+    _drainNotices();
+  }
+
   void notify(String text) {
-    _notices.add(text);
+    final m = _routineNoticeRunRe.firstMatch(text);
+    _notices.add((
+      text: text,
+      lockType: m == null ? null : JobLocks.typeRoutineRun,
+      lockId: m?.group(1),
+    ));
     _idleCompaction?.activity();
     _drainNotices();
   }
@@ -2807,7 +2883,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (!ready || busy || _userSpeaking || _flushingMic > 0 || _held != null) return;
     if (_telegramInbox.isNotEmpty) {
       _turnSpeechEnd = null;
-      _ask(_telegramInbox.removeAt(0), telegram: true);
+      final item = _telegramInbox.removeAt(0);
+      _ask(item.text, telegram: true, telegramLockId: item.lockId);
       return;
     }
     if (!_muted && _unsaid.isNotEmpty) {
@@ -2830,7 +2907,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           windowOpen: window.open,
           onPhone: onPhone,
         );
-    _ask(_notices.removeAt(0), telegram: toTelegram, notice: true);
+    final item = _notices.removeAt(0);
+    _ask(
+      item.text,
+      telegram: toTelegram,
+      notice: true,
+      noticeLock: item.lockType != null && item.lockId != null ? (item.lockType!, item.lockId!) : null,
+    );
   }
 
   // ---------------------------------------------------------------- telegram
@@ -2838,7 +2921,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// A message from the user on Telegram: answered there as soon as the brain is free.
   void _onTelegram(String text) {
     proactive?.recordUserActivity();
-    _telegramInbox.add(text);
+    final id = 'tg-${++_lockSeq}';
+    _jobLocks?.acquire(
+      type: JobLocks.typeTelegramMessage,
+      id: id,
+      meta: {'text': text},
+      startedAt: _clock().millisecondsSinceEpoch,
+    );
+    _telegramInbox.add((text: text, lockId: id));
     unawaited(telegram?.typing());
     _drainNotices();
   }
@@ -3555,7 +3645,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       unawaited(_mcp.stop());
       unawaited(_mcpLoader.stop());
       unawaited(externalMcp.closeAll());
+      // Keep active SQLite job_locks rows so the next boot detects interrupted jobs.
+      _jobLocks?.dispose();
       store.close();
+    } else {
+      _jobLocks?.dispose();
     }
     presence.dispose();
     display.dispose();

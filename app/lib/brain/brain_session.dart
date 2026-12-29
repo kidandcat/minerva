@@ -228,6 +228,18 @@ abstract interface class BrainSession {
   void dispose();
 }
 
+/// Optional interface for [BrainSession] implementations backed by a local child process.
+abstract interface class ProcessBackedSession {
+  /// PID of the running agent process, or null when not started / already exited.
+  int? get processPid;
+}
+
+/// Non-breaking access to a session's backing process PID (null for API-only or fake sessions).
+extension BrainSessionProcess on BrainSession {
+  int? get processPid =>
+      this is ProcessBackedSession ? (this as ProcessBackedSession).processPid : null;
+}
+
 /// The user's login-shell environment (so PATH finds the agents from a GUI app), without
 /// variables inherited from a parent Claude Code session (effort, session ids, sockets).
 Future<Map<String, String>> loginEnvironment() => HostPlatform.loginEnvironment();

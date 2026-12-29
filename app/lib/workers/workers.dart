@@ -20,11 +20,13 @@ import '../mcp/display_mcp_server.dart';
 import '../mcp/tool_images.dart';
 import '../projects/project_icon.dart';
 import '../projects/projects.dart';
+import '../store/job_locks.dart';
 import '../store/store.dart';
 import '../tools/command_tools.dart';
 import '../tools/tool_provider.dart';
 import '../voice/wake_word.dart';
 import 'phone_call_worker.dart';
+import 'startup_recovery.dart';
 
 /// Background workers: each one is its own headless agent session (Claude Code, Antigravity or
 /// Codex) doing a long task (research, coding, many steps) while the voice assistant keeps
@@ -64,10 +66,16 @@ class Workers extends ToolProvider with ChangeNotifier {
     this.phoneCallStopGrace = PhoneCallWorker.defaultStopGrace,
     this.incomingListenerPauseTimeout = PhoneCallWorker.defaultPauseTimeout,
     this.incomingListenerReconnectDelay = const Duration(seconds: 5),
+    JobLocks? locks,
+    DateTime Function()? clock,
+    this.maxAutoResumesPerWindow = 2,
+    this.autoResumeWindow = const Duration(hours: 1),
     this.computerWaitTimeout = const Duration(minutes: 5),
     this.askTimeout = const Duration(minutes: 14),
     HostOs? os,
   })  : hostOs = os,
+        _clock = clock ?? DateTime.now,
+        _ownedLocks = locks == null ? JobLocks(store, clock: clock) : null,
         limits = limits ?? ProviderLimits(),
         computerTools = computerTools ?? (() => const []),
         resolve = resolve ?? ((c) => c.resolve(null)),
@@ -81,11 +89,32 @@ class Workers extends ToolProvider with ChangeNotifier {
                   executable: phoneCallExecutable ?? PhoneCallWorker.defaultExecutable(),
                 )),
         incomingCallPromptPath = incomingCallPromptPath ?? PhoneCallWorker.defaultIncomingPromptPath(projects.dir) {
-    // Workers that were running when the app closed are gone; message_worker resumes them.
-    store.db.execute("UPDATE workers SET status = 'interrupted' WHERE status = 'running'");
+    this.locks = locks ?? _ownedLocks!;
+    // Atomically detect dead-owner locks and legacy pre-v17 running workers without touching
+    // workers owned by another live Minerva instance or already marked interrupted.
+    this.locks.claimStale();
   }
 
   final Store store;
+  final DateTime Function() _clock;
+  final JobLocks? _ownedLocks;
+
+  /// Persistent locks tracking running workers across crashes/restarts.
+  late final JobLocks locks;
+
+  /// Max automatic restart resumes allowed per worker inside [autoResumeWindow] (loop guard).
+  final int maxAutoResumesPerWindow;
+
+  /// Sliding window for [maxAutoResumesPerWindow].
+  final Duration autoResumeWindow;
+
+  /// Optional test override checking whether [provider]'s [sessionId] has a saved session.
+  @visibleForTesting
+  bool Function(BrainProvider provider, String sessionId)? hasSavedSession;
+
+  /// Prompt sent to automatically resumed workers after Minerva restarts.
+  static const restartResumePrompt =
+      'Minerva se reinició mientras trabajabas; comprueba el estado real de tus ficheros y procesos antes de repetir nada y continúa tu tarea.';
 
   /// Tools served to workers (host tools; no display, and no screens but [computerTools]).
   final List<ToolProvider> hostTools;
@@ -1010,7 +1039,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         startProcess: (exe, args, {environment}) {
           final starter = startPhoneCallProcess ??
               (String e, List<String> a, {Map<String, String>? environment}) =>
-                  Process.start(e, a, environment: environment, runInShell: HostPlatform.needsShell(e));
+                  HostPlatform.startIsolated(e, a, environment: environment, runInShell: HostPlatform.needsShell(e));
           return starter(exe, args, environment: environment);
         },
         resolveLaunch: () {
@@ -1057,12 +1086,23 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     final title = en ? 'Incoming call ($from)' : 'Llamada entrante ($from)';
     final modelLabel = PhoneCallWorker.modelLabel(provider, model);
     final initialProgress = PhoneCallProgress.answering(lang);
+    final startedAt = _clock().millisecondsSinceEpoch;
     store.db.execute(
       'INSERT INTO workers (title, task, status, session_id, started, model, progress, kind) '
       "VALUES (?, ?, 'running', 'phone_call_in', ?, ?, ?, ?)",
-      [title, 'Incoming call from $from', Store.now(), modelLabel, initialProgress, _phoneCallKind],
+      [title, 'Incoming call from $from', startedAt, modelLabel, initialProgress, _phoneCallKind],
     );
-    _activeIncomingCallId = store.db.lastInsertRowId;
+    final incomingId = _activeIncomingCallId = store.db.lastInsertRowId;
+    locks.acquire(
+      type: JobLocks.typeWorker,
+      id: '$incomingId',
+      meta: {'title': title, 'kind': _phoneCallKind},
+      startedAt: startedAt,
+    );
+    final listenerPid = _incomingListener?.processPid;
+    if (listenerPid != null) {
+      unawaited(locks.attachChildPid(type: JobLocks.typeWorker, id: '$incomingId', childPid: listenerPid));
+    }
     _activeIncomingCallTitle = title;
     _activeIncomingCallFrom = from;
     _activeIncomingCallLang = lang;
@@ -1104,6 +1144,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       "UPDATE workers SET status = 'stopped', finished = ?, result = ? WHERE id = ?",
       [Store.now(), note, id],
     );
+    locks.release(type: JobLocks.typeWorker, id: '$id');
     notifyListeners();
   }
 
@@ -1144,6 +1185,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       'UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
       [status, Store.now(), scrubbed, id],
     );
+    locks.release(type: JobLocks.typeWorker, id: '$id');
     notifyListeners();
     if (status == 'stopped') return;
     notify(report(id, title, done: status == 'done', result: scrubbed));
@@ -1223,7 +1265,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
 
     final starter = startPhoneCallProcess ??
         (String exe, List<String> cliArgs, {Map<String, String>? environment}) =>
-            Process.start(exe, cliArgs, environment: environment, runInShell: HostPlatform.needsShell(exe));
+            HostPlatform.startIsolated(exe, cliArgs, environment: environment, runInShell: HostPlatform.needsShell(exe));
     if (startPhoneCallProcess == null && !File(phoneCallExecutable).existsSync()) {
       return ToolResult.error('error: minerva-call executable not found at $phoneCallExecutable');
     }
@@ -1259,12 +1301,20 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
 
     final initialProgress = PhoneCallProgress.initial(lang);
     final modelLabel = PhoneCallWorker.modelLabel(provider, model);
+    final startedAt = _clock().millisecondsSinceEpoch;
     store.db.execute(
       'INSERT INTO workers (title, task, status, session_id, started, model, progress, kind) '
       "VALUES (?, ?, 'running', 'phone_call', ?, ?, ?, ?)",
-      [title, 'Call $to: $goal', Store.now(), modelLabel, initialProgress, _phoneCallKind],
+      [title, 'Call $to: $goal', startedAt, modelLabel, initialProgress, _phoneCallKind],
     );
     final id = store.db.lastInsertRowId;
+    locks.acquire(
+      type: JobLocks.typeWorker,
+      id: '$id',
+      meta: {'title': title, 'kind': _phoneCallKind},
+      startedAt: startedAt,
+    );
+    unawaited(locks.attachChildPid(type: JobLocks.typeWorker, id: '$id', childPid: proc.pid));
 
     final call = ActivePhoneCall(
       id: id,
@@ -1334,6 +1384,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         'UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
         [status, Store.now(), scrubbed, call.id],
       );
+      locks.release(type: JobLocks.typeWorker, id: '${call.id}');
       notifyListeners();
       if (status == 'stopped') return;
       notify(report(call.id, call.title, done: status == 'done', result: scrubbed));
@@ -1478,15 +1529,26 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     final kind = computer
         ? _computerKind
         : (effectiveWebhook ? _webhookKind : (allowComputerUse ? null : _noComputerKind));
+    final startedAt = _clock().millisecondsSinceEpoch;
     store.db.execute(
       'INSERT INTO workers(title, task, status, session_id, started, cwd, choice, origin, kind) '
       "VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?)",
       [
-        title, task, sessionId, Store.now(), cwd, pinned == null ? null : jsonEncode(pinned.toJson()), origin,
+        title, task, sessionId, startedAt, cwd, pinned == null ? null : jsonEncode(pinned.toJson()), origin,
         kind,
       ],
     );
     final id = store.db.lastInsertRowId;
+    locks.acquire(
+      type: JobLocks.typeWorker,
+      id: '$id',
+      meta: {
+        'title': title,
+        'kind': ?kind,
+        'origin': ?origin,
+      },
+      startedAt: startedAt,
+    );
     screenSlot?.workerId = id;
     screenSlot?.onComplete = onComplete;
     await _launch(
@@ -1554,6 +1616,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       _ScreenSlot? screenSlot,
       void Function(String status, String result)? onComplete,
       void Function(int workerId, String reason)? onNoUpdate,
+      bool failToInterrupted = false,
       Set<BrainProvider> tried = const {}}) async {
     final (provider, sessionId) = _parseStoredId(storedId);
     final run = resolve(choice);
@@ -1688,11 +1751,19 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     } catch (e) {
       await mcp?.stop();
       if (_disposed || (screenSlot != null && screenSlot.cancelled)) return;
+      if (failToInterrupted) {
+        store.db.execute("UPDATE workers SET status = 'interrupted', finished = NULL WHERE id = ?", [id]);
+        locks.release(type: JobLocks.typeWorker, id: '$id');
+        _releaseScreen(screenSlot);
+        notifyListeners();
+        rethrow;
+      }
       final err = '$e';
       store.db.execute(
         "UPDATE workers SET status = 'failed', finished = ?, result = ? WHERE id = ?",
         [Store.now(), err, id],
       );
+      locks.release(type: JobLocks.typeWorker, id: '$id');
       _releaseScreen(screenSlot);
       notifyListeners();
       if (onComplete != null) {
@@ -1720,9 +1791,23 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       }
       await session.start();
       if (w.stopped || _running[id] != w || _disposed) return;
+      final childPid = session.processPid;
+      if (childPid != null) {
+        await locks.attachChildPid(type: JobLocks.typeWorker, id: '$id', childPid: childPid);
+      }
+      if (w.stopped || _running[id] != w || _disposed) return;
       w.sent++;
       await session.send(text);
     } catch (e) {
+      if (failToInterrupted) {
+        _running.remove(id);
+        unawaited(w.dispose());
+        store.db.execute("UPDATE workers SET status = 'interrupted', finished = NULL WHERE id = ?", [id]);
+        locks.release(type: JobLocks.typeWorker, id: '$id');
+        _releaseScreen(screenSlot);
+        notifyListeners();
+        rethrow;
+      }
       _ended(w, TurnDone(interrupted: false, error: '$e'));
     }
   }
@@ -1755,6 +1840,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       final stored = _newStoredId(w.provider);
       const note = 'Gemini API unavailable: falling back to Antigravity CLI';
       store.db.execute('UPDATE workers SET session_id = ?, progress = ? WHERE id = ?', [stored, note, w.id]);
+      locks.attachChild(type: JobLocks.typeWorker, id: '${w.id}', childPid: null, childStart: null);
       unawaited(_launch(
         w.id,
         w.title,
@@ -1790,6 +1876,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     final stored = _newStoredId(to.provider);
     final note = '${w.provider.label} is out (usage limit or sign-in): moved to ${to.provider.label}';
     store.db.execute('UPDATE workers SET session_id = ?, progress = ? WHERE id = ?', [stored, note, w.id]);
+    locks.attachChild(type: JobLocks.typeWorker, id: '${w.id}', childPid: null, childStart: null);
     unawaited(_launch(
       w.id,
       w.title,
@@ -2045,6 +2132,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         : result;
     store.db.execute('UPDATE workers SET status = ?, finished = ?, result = ? WHERE id = ?',
         [status, Store.now(), storedResult, w.id]);
+    locks.release(type: JobLocks.typeWorker, id: '${w.id}');
     if (!silentNoUpdate && (status == 'done' || status == 'failed')) {
       final project = projects.projectName(w.cwd);
       if (project != null) {
@@ -2110,6 +2198,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     if (slot != null && slot.workerId == id) {
       slot.cancelled = true;
       store.db.execute("UPDATE workers SET status = 'stopped', finished = ? WHERE id = ?", [Store.now(), id]);
+      locks.release(type: JobLocks.typeWorker, id: '$id');
       _releaseScreen(slot);
       notifyListeners();
       slot.onComplete?.call('stopped', '');
@@ -2156,21 +2245,78 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       await running.session.send(text);
       return ToolResult('sent to worker $id');
     }
-    final rows = store.db
-        .select('SELECT title, task, result, session_id, cwd, choice, kind FROM workers WHERE id = ?', [id]);
+    return _resumeWorker(
+      id,
+      text,
+      asked: asked,
+      allowComputerUse: allowComputerUse,
+      webhook: webhook,
+    );
+  }
+
+  /// Restores the silent `routine_no_update` callback when resuming a worker launched by a routine.
+  void Function(int workerId, String reason)? _routineNoUpdateForOrigin(String? origin) {
+    if (origin == null) return null;
+    final m = RegExp(r'^routine \d+ «.*», run (\d+)$').firstMatch(origin);
+    final runId = m == null ? null : int.tryParse(m.group(1)!);
+    if (runId == null) return null;
+    return (workerId, reason) {
+      if (_disposed) return;
+      final clean = reason.trim();
+      final clipped = clean.length <= 300 ? clean : '${clean.substring(0, 300)}…';
+      final note = clean.isEmpty ? 'worker $workerId' : 'worker $workerId: $clipped';
+      store.db.execute(
+        "UPDATE routine_runs SET status = 'no_update', at = ?, result = ? WHERE id = ?",
+        [_clock().millisecondsSinceEpoch, note, runId],
+      );
+    };
+  }
+
+  bool _hasSavedSessionFor(String storedId) {
+    final (provider, sid) = _parseStoredId(storedId);
+    if (sid == null || sid.trim().isEmpty) return false;
+    final custom = hasSavedSession;
+    if (custom != null) return custom(provider, sid);
+    if (!identical(newSession, BrainSession.create)) return true;
+    return switch (provider) {
+      BrainProvider.claude => ClaudeSession.sessionExists(sid),
+      BrainProvider.omlx => omlxStreamPost != null || File('${store.dir}/omlx_sessions/$sid.json').existsSync(),
+      BrainProvider.antigravity || BrainProvider.codex => true,
+    };
+  }
+
+  /// Resumes a stopped/interrupted/finished worker by ID, preserving its session, cwd, model,
+  /// restrictions and routine `onNoUpdate` callback.
+  Future<ToolResult> _resumeWorker(
+    int id,
+    String text, {
+    ModelChoice? asked,
+    bool allowComputerUse = true,
+    bool webhook = false,
+    void Function(int workerId, String reason)? onNoUpdate,
+    bool failToInterrupted = false,
+  }) async {
+    final rows = store.db.select(
+      'SELECT title, task, result, session_id, cwd, choice, origin, kind FROM workers WHERE id = ?',
+      [id],
+    );
     if (rows.isEmpty) return ToolResult.error('error: no worker $id');
     final r = rows.first;
     if (r['kind'] == _phoneCallKind) {
       return ToolResult.error('error: phone call worker $id cannot be resumed; start a new call with phone_call');
     }
-    final computer = r['kind'] == _computerKind;
-    final isWebhook = r['kind'] == _webhookKind || webhook;
-    final allowComputer = !computer && !isWebhook && r['kind'] != _noComputerKind && allowComputerUse;
+    final title = r['title'] as String;
+    final origin = r['origin'] as String?;
+    final kind = r['kind'] as String?;
+    final computer = kind == _computerKind;
+    final isWebhook = kind == _webhookKind || webhook;
+    final allowComputer = !computer && !isWebhook && kind != _noComputerKind && allowComputerUse;
+    final effectiveNoUpdate = onNoUpdate ?? _routineNoUpdateForOrigin(origin);
     _ScreenSlot? slot;
     if (computer) {
       final busy = _screenBusy(except: id);
       if (busy != null) return busy;
-      slot = _ScreenSlot(workerId: id, title: r['title'] as String);
+      slot = _ScreenSlot(workerId: id, title: title);
       _screenSlot = slot;
     }
     try {
@@ -2180,6 +2326,16 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         store.db.execute('UPDATE workers SET choice = ? WHERE id = ?', [jsonEncode(pinned.toJson()), id]);
       }
       store.db.execute("UPDATE workers SET status = 'running', finished = NULL WHERE id = ?", [id]);
+      locks.acquire(
+        type: JobLocks.typeWorker,
+        id: '$id',
+        meta: {
+          'title': title,
+          'kind': ?kind,
+          'origin': ?origin,
+        },
+        startedAt: _clock().millisecondsSinceEpoch,
+      );
       final chain = _chainFor(pinned, computer: computer);
       var stored = r['session_id'] as String;
       final (was, _) = _parseStoredId(stored);
@@ -2202,7 +2358,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       }
       await _launch(
         id,
-        r['title'] as String,
+        title,
         stored,
         send,
         cwd: r['cwd'] as String?,
@@ -2213,12 +2369,116 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         allowComputerUse: allowComputer,
         webhook: isWebhook,
         screenSlot: slot,
+        onNoUpdate: effectiveNoUpdate,
+        failToInterrupted: failToInterrupted,
       );
     } catch (_) {
       _releaseScreen(slot);
+      if (failToInterrupted) {
+        store.db.execute("UPDATE workers SET status = 'interrupted', finished = NULL WHERE id = ? AND status = 'running'", [id]);
+        locks.release(type: JobLocks.typeWorker, id: '$id');
+      }
       rethrow;
     }
     return ToolResult('worker $id resumed with the new message on ${_model(id)}');
+  }
+
+  /// Recovers workers claimed from dead-owner locks (and legacy pre-v17 running rows).
+  ///
+  /// - Kills any verified orphan child process (matching both PID and OS start time) first.
+  /// - Resumes normal workers atomically with [restartResumePrompt], preserving session, cwd,
+  ///   model, `_noComputerKind`, and routine `onNoUpdate`.
+  /// - Never auto-resumes `phone_call`, `computer_use`, or `webhook` workers.
+  /// - Enforces [maxAutoResumesPerWindow] inside [autoResumeWindow] via `worker_resumes`.
+  /// - Leaves workers without a saved session or whose resume fails as `'interrupted'`.
+  Future<WorkerRecoveryReport> recoverInterrupted({bool notifyAssistant = true}) async {
+    locks.claimStale();
+    for (final orphan in locks.takeOrphanOnly()) {
+      await locks.terminateOrphanIfAlive(orphan);
+    }
+    final claimed = locks.takeClaimed(JobLocks.typeWorker)
+      ..sort((a, b) => (int.tryParse(a.id) ?? 0).compareTo(int.tryParse(b.id) ?? 0));
+
+    final resumed = <({int id, String title})>[];
+    final notResumed = <({int id, String title, String reason})>[];
+    final nowMs = _clock().millisecondsSinceEpoch;
+    final cutoff = nowMs - autoResumeWindow.inMilliseconds;
+    store.db.execute('DELETE FROM worker_resumes WHERE at <= ?', [cutoff]);
+
+    for (final lock in claimed) {
+      await locks.terminateOrphanIfAlive(lock);
+      final wid = int.tryParse(lock.id);
+      if (wid == null) continue;
+      final row = store.db.select(
+        'SELECT title, status, session_id, origin, kind FROM workers WHERE id = ?',
+        [wid],
+      ).firstOrNull;
+      if (row == null || row['status'] != 'interrupted') continue;
+
+      final title = row['title'] as String;
+      final kind = row['kind'] as String?;
+      final origin = row['origin'] as String?;
+      final storedId = row['session_id'] as String;
+
+      if (kind == _phoneCallKind) {
+        notResumed.add((id: wid, title: title, reason: 'phone_call: no se reanuda solo'));
+        continue;
+      }
+      if (kind == _computerKind) {
+        notResumed.add((id: wid, title: title, reason: 'computer_use: no se reanuda solo'));
+        continue;
+      }
+      if (kind == _webhookKind) {
+        notResumed.add((id: wid, title: title, reason: 'webhook: no se repite solo'));
+        continue;
+      }
+      if (!_hasSavedSessionFor(storedId)) {
+        notResumed.add((id: wid, title: title, reason: 'sin sesión guardada'));
+        continue;
+      }
+
+      final recentCount = store.db.select(
+        'SELECT COUNT(*) AS n FROM worker_resumes WHERE worker_id = ? AND at > ?',
+        [wid, cutoff],
+      ).first['n'] as int;
+      if (recentCount >= maxAutoResumesPerWindow) {
+        notResumed.add((
+          id: wid,
+          title: title,
+          reason: 'límite contra bucles alcanzado ($recentCount reanudaciones en ${autoResumeWindow.inHours >= 1 ? '${autoResumeWindow.inHours} h' : '${autoResumeWindow.inMinutes} min'})',
+        ));
+        continue;
+      }
+
+      // Persist the auto-resume attempt BEFORE sending so crash loops still trip the limit.
+      store.db.execute('INSERT INTO worker_resumes(worker_id, at) VALUES (?, ?)', [wid, nowMs]);
+      final isRoutineOrigin = origin != null && origin.startsWith('routine ');
+      final prompt = isRoutineOrigin
+          ? '$restartResumePrompt Esta tarea vino de una rutina programada: no repitas avisos ni acciones externas ya enviadas.'
+          : restartResumePrompt;
+
+      try {
+        final r = await _resumeWorker(
+          wid,
+          prompt,
+          allowComputerUse: kind != _noComputerKind,
+          failToInterrupted: true,
+        );
+        if (r.isError) {
+          notResumed.add((id: wid, title: title, reason: r.text));
+        } else {
+          resumed.add((id: wid, title: title));
+        }
+      } catch (e) {
+        notResumed.add((id: wid, title: title, reason: 'falló la reanudación: $e'));
+      }
+    }
+
+    final report = WorkerRecoveryReport(resumed: resumed, notResumed: notResumed);
+    if (notifyAssistant && report.hasItems) {
+      notify(StartupRecoveryReport(workers: report).formatNotice());
+    }
+    return report;
   }
 
   static final _genericHeading =
@@ -2494,8 +2754,24 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     _incomingListener = null;
     _activeIncomingCallId = null;
     if (listener != null) unawaited(listener.dispose());
+    // Unregister from in-process liveness ONLY; leave active SQLite job_locks rows intact so
+    // the next startup detects any workers cut off mid-run.
+    _ownedLocks?.dispose();
     super.dispose();
   }
+}
+
+/// Result of [Workers.recoverInterrupted].
+class WorkerRecoveryReport {
+  const WorkerRecoveryReport({
+    this.resumed = const [],
+    this.notResumed = const [],
+  });
+
+  final List<({int id, String title})> resumed;
+  final List<({int id, String title, String reason})> notResumed;
+
+  bool get hasItems => resumed.isNotEmpty || notResumed.isNotEmpty;
 }
 
 /// A worker as the workers panel shows it.

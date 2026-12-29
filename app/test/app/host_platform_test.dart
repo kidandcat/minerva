@@ -500,4 +500,89 @@ void main() {
       );
     });
   });
+
+  group('Process group isolation and start-time checks', () {
+    test('isolateProcess wraps with perl on POSIX, falls back to setsid or direct, and leaves Windows unchanged', () {
+      final mac = HostPlatform.isolateProcess(
+        '/bin/zsh',
+        ['-lc', 'echo hi'],
+        os: HostOs.macos,
+        env: const {},
+        fileExists: (p) => p == '/usr/bin/perl',
+      );
+      expect(mac.isolated, isTrue);
+      expect(mac.executable, '/usr/bin/perl');
+      expect(mac.args.sublist(0, 4), ['-e', mac.args[1], '--', '/bin/zsh']);
+      expect(mac.args[1], contains('setpgrp(0, 0)'));
+      expect(mac.args.sublist(4), ['-lc', 'echo hi']);
+
+      // Already-wrapped invocation is not double-wrapped.
+      final twice = HostPlatform.isolateProcess(
+        mac.executable,
+        mac.args,
+        os: HostOs.macos,
+        env: const {},
+        fileExists: (p) => p == '/usr/bin/perl',
+      );
+      expect(twice.executable, mac.executable);
+      expect(twice.args, mac.args);
+
+      final linuxSetsid = HostPlatform.isolateProcess(
+        '/bin/bash',
+        ['-lc', 'echo hi'],
+        os: HostOs.linux,
+        env: const {},
+        fileExists: (p) => p == '/usr/bin/setsid',
+      );
+      expect(linuxSetsid.isolated, isTrue);
+      expect(linuxSetsid.executable, '/usr/bin/setsid');
+      expect(linuxSetsid.args, ['/bin/bash', '-lc', 'echo hi']);
+
+      final fallback = HostPlatform.isolateProcess(
+        '/bin/sh',
+        ['-c', 'echo hi'],
+        os: HostOs.linux,
+        env: const {},
+        fileExists: (_) => false,
+      );
+      expect(fallback.isolated, isFalse);
+      expect(fallback.executable, '/bin/sh');
+      expect(fallback.args, ['-c', 'echo hi']);
+
+      final win = HostPlatform.isolateProcess(
+        'powershell.exe',
+        ['-Command', 'Write-Output hi'],
+        os: HostOs.windows,
+        env: const {},
+        fileExists: (_) => true,
+      );
+      expect(win.isolated, isFalse);
+      expect(win.executable, 'powershell.exe');
+    });
+
+    test('parses Linux /proc/<pid>/stat and POSIX ps stat+lstart tokens', () {
+      const linuxStat = '1234 (my (weird) proc) S 1 1234 1234 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100';
+      expect(HostPlatform.parseLinuxProcStatStart(linuxStat), 'proc:987654');
+      const linuxZombie = '1234 (dead) Z 1 1234 1234 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100';
+      expect(HostPlatform.parseLinuxProcStatStart(linuxZombie), isNull);
+
+      expect(HostPlatform.parsePsStatLstart('S    Tue Dec 29 19:46:06 2026'), 'Tue Dec 29 19:46:06 2026');
+      expect(HostPlatform.parsePsStatLstart('Z+   Tue Dec 29 19:46:06 2026'), isNull);
+      expect(HostPlatform.parsePsStatLstart('   '), isNull);
+    });
+
+    test('terminateVerifiedProcess refuses to signal mismatched start time (PID reuse)', () async {
+      var killed = false;
+      final res = await HostPlatform.terminateVerifiedProcess(
+        targetPid: 424242,
+        expectedStart: 'Tue Dec 29 19:00:00 2026',
+        startTimeOfSync: (_) => 'Tue Dec 29 20:00:00 2026',
+        killTree: (target, {signal = ProcessSignal.sigkill}) async {
+          killed = true;
+        },
+      );
+      expect(res, isFalse);
+      expect(killed, isFalse);
+    });
+  });
 }
