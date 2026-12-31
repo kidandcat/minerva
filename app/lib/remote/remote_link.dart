@@ -13,7 +13,18 @@ import 'secure_channel.dart';
 /// [peerUp] says whether the other side is connected and the encrypted session is up; [messages]
 /// carries its JSON messages and [audio] its binary audio frames (kind, samples).
 class RemoteLink extends ChangeNotifier {
-  RemoteLink({required this.relay, required this.key, required this.role});
+  RemoteLink({
+    required this.relay,
+    required this.key,
+    required this.role,
+    this.connectTimeout = const Duration(seconds: 15),
+    this.replacedRetry = const Duration(seconds: 30),
+  });
+
+  final Duration connectTimeout;
+
+  /// How long a replaced host waits before it takes its room back.
+  final Duration replacedRetry;
 
   final String relay;
   final String key;
@@ -76,10 +87,19 @@ class RemoteLink extends ChangeNotifier {
         onBinary: (frame) => _audio.add((frame[0], RemoteProtocol.decodeAudio(frame))),
         log: debugPrint,
       );
-      final ws = await WebSocket.connect(
+      final connecting = WebSocket.connect(
         RemoteProtocol.socketUri(relay, role).toString(),
         headers: {'Authorization': 'Bearer ${secrets.roomToken}'},
-      ).timeout(const Duration(seconds: 15));
+      );
+      final WebSocket ws;
+      try {
+        ws = await connecting.timeout(connectTimeout);
+      } on TimeoutException {
+        // It may still open later (a Mac waking up): left open, it would hold this role in the
+        // room, unread, and push out the connection in use.
+        unawaited(connecting.then<void>((late) => late.close(), onError: (_) {}));
+        rethrow;
+      }
       if (_closed || _suspended) {
         await ws.close();
         return;
@@ -123,9 +143,14 @@ class RemoteLink extends ChangeNotifier {
       return;
     }
     if (ws.closeCode == 4000) {
-      // Another device took this role with the same key: do not fight over the room.
+      // Another phone took this role with the same key: do not fight over the room. A desktop's
+      // key is its own, so there the newer connection was a stale attempt of ours: come back.
       lastError = 'replaced';
       debugPrint('remote link: replaced by a newer $role connection');
+      if (role == 'host') {
+        _retry?.cancel();
+        _retry = Timer(replacedRetry, _connect);
+      }
     } else {
       if (error != null) lastError = '$error';
       _scheduleRetry();
