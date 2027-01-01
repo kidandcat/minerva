@@ -565,5 +565,71 @@ void main() {
       final resumeMsgs = (modelCalls.last['messages'] as List).cast<Map>();
       expect(resumeMsgs.any((m) => m['role'] == 'tool' && '${m['content']}'.contains('Sevilla')), isTrue);
     });
+
+    test('forkFromSessionId clones completed turns, trims trailing incomplete tool_calls, and isolates writes', () async {
+      final tmp = Directory.systemTemp.createTempSync('minerva-omlx-fork');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final srcFile = File('${tmp.path}/omlx-src.json')
+        ..writeAsStringSync(jsonEncode([
+          {'role': 'user', 'content': 'Remember ORANGE-77'},
+          {'role': 'assistant', 'content': 'Saved ORANGE-77.'},
+          {'role': 'user', 'content': 'Run slow tool'},
+          {
+            'role': 'assistant',
+            'content': null,
+            'tool_calls': [
+              {
+                'id': 'tc-1',
+                'type': 'function',
+                'function': {'name': 'slow', 'arguments': '{}'},
+              },
+            ],
+          },
+        ]));
+
+      final seenMessages = <List<Map>>[];
+      String? newId;
+      final forked = OmlxSession(
+        config: OmlxConfig(baseUrl: 'http://127.0.0.1:8000/v1', apiKey: 'k'),
+        model: defaultOmlxModelId,
+        systemPrompt: 'sys',
+        sessionsDir: tmp.path,
+        forkFromSessionId: 'omlx-src',
+        onSessionId: (id) => newId = id,
+        streamPost: (uri, headers, body) async {
+          final decoded = jsonDecode(body) as Map<String, dynamic>;
+          seenMessages.add((decoded['messages'] as List).cast<Map>());
+          return (
+            status: 200,
+            errorBody: null,
+            chunks: _sse([
+              'data: {"choices":[{"index":0,"delta":{"content":"ORANGE-77"},"finish_reason":"stop"}]}',
+              'data: [DONE]',
+            ]),
+          );
+        },
+      );
+      addTearDown(forked.dispose);
+
+      await forked.start();
+      expect(newId, isNotNull);
+      expect(newId, isNot('omlx-src'));
+      expect(forked.currentSessionId, newId);
+      final done = forked.events.firstWhere((e) => e is TurnDone);
+      await forked.send('What was the code?');
+      await done;
+
+      final sent = seenMessages.single;
+      // Contains the completed ORANGE-77 turn, NOT the incomplete tool_calls turn.
+      expect(sent.any((m) => '${m['content']}'.contains('ORANGE-77')), isTrue);
+      expect(sent.any((m) => m['tool_calls'] != null), isFalse);
+
+      // Source file remains unchanged while forked file has the new turn.
+      final srcDecoded = jsonDecode(srcFile.readAsStringSync()) as List;
+      expect(srcDecoded, hasLength(4));
+      final forkedDecoded = jsonDecode(File('${tmp.path}/$newId.json').readAsStringSync()) as List;
+      expect(forkedDecoded.any((m) => '${(m as Map)['content']}'.contains('What was the code?')), isTrue);
+    });
+
   });
 }

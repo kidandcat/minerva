@@ -20,7 +20,7 @@ import 'models.dart';
 /// for its threads, and so are plugins, apps, memories, hooks, subagents, browser and computer
 /// use. The brain has no shell (only the web); workers get a read-only one ([fileTools]), the
 /// way the other providers get read-only file tools. Anything that asks for approval is refused.
-class CodexSession implements BrainSession, ProcessBackedSession {
+class CodexSession implements BrainSession, ProcessBackedSession, DetachableSession {
   CodexSession({
     required this.model,
     required this.systemPrompt,
@@ -29,7 +29,9 @@ class CodexSession implements BrainSession, ProcessBackedSession {
     this.effort,
     this.fast = false,
     this.sessionId,
+    this.forkFromSessionId,
     this.onSessionId,
+    this.allowCrashRetry = true,
     this.describe = false,
     this.fileTools = false,
     this.replayUserMessages = false,
@@ -48,7 +50,19 @@ class CodexSession implements BrainSession, ProcessBackedSession {
 
   /// Codex thread id; null until it creates one.
   String? sessionId;
+
+  /// Optional source thread id to fork via `thread/fork` when [sessionId] is null.
+  String? forkFromSessionId;
   final void Function(String id)? onSessionId;
+
+  /// Whether a mid-turn process crash restarts and replays the in-flight prompt once.
+  bool allowCrashRetry;
+
+  @override
+  String? get currentSessionId => sessionId;
+
+  @override
+  void disableCrashRetry() => allowCrashRetry = false;
 
   /// Emit a [Described] event with the models at every start.
   final bool describe;
@@ -226,6 +240,23 @@ class CodexSession implements BrainSession, ProcessBackedSession {
           sessionId = null;
         }
       }
+      if (sessionId == null && forkFromSessionId != null) {
+        final sourceId = forkFromSessionId!;
+        forkFromSessionId = null;
+        try {
+          final r = await _request('thread/fork', {
+            ...params,
+            'threadId': sourceId,
+            'ephemeral': false,
+            'excludeTurns': true,
+          });
+          final created = (r['thread'] as Map)['id'] as String;
+          sessionId = created;
+          onSessionId?.call(created);
+        } on CodexError catch (e) {
+          _addLog('codex: could not fork thread $sourceId (${e.message}), starting a new one\n');
+        }
+      }
       if (sessionId == null) {
         final r = await _request('thread/start', {...params, 'ephemeral': false});
         final created = (r['thread'] as Map)['id'] as String;
@@ -278,7 +309,7 @@ Tools in this session:
     _pending.clear();
     if (!busy) return;
     final pending = _inFlight;
-    if (pending != null && !_retried && !_discard) {
+    if (pending != null && allowCrashRetry && !_retried && !_discard) {
       // The process died mid-turn (killed, crashed): restart it, resuming the same thread, and
       // send the turn again once before reporting an error.
       _retried = true;

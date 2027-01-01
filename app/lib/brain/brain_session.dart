@@ -116,6 +116,8 @@ abstract interface class BrainSession {
     required String workDir,
     required String? sessionId,
     void Function(String id)? onSessionId,
+    String? forkFromSessionId,
+    bool allowCrashRetry = true,
     bool describe = false,
     bool fileTools = false,
     bool toolSearch = false,
@@ -141,6 +143,9 @@ abstract interface class BrainSession {
           mcpUrl: mcpUrl,
           workDir: workDir,
           sessionId: id,
+          forkFromSessionId: sessionId == null ? forkFromSessionId : null,
+          onSessionId: onSessionId,
+          allowCrashRetry: allowCrashRetry,
           builtinTools: fileTools ? const ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'] : const ['WebSearch', 'WebFetch'],
           toolSearch: toolSearch,
           autocompact: autocompact,
@@ -154,7 +159,9 @@ abstract interface class BrainSession {
           mcpUrl: mcpUrl,
           workDir: workDir,
           sessionId: sessionId,
+          forkFromSessionId: sessionId == null ? forkFromSessionId : null,
           onSessionId: onSessionId,
+          allowCrashRetry: allowCrashRetry,
           builtinTools: fileTools ? AntigravitySession.fileTools : AntigravitySession.webTools,
           replayUserMessages: replayUserMessages,
         );
@@ -168,7 +175,9 @@ abstract interface class BrainSession {
           mcpUrl: mcpUrl,
           workDir: workDir,
           sessionId: sessionId,
+          forkFromSessionId: sessionId == null ? forkFromSessionId : null,
           onSessionId: onSessionId,
+          allowCrashRetry: allowCrashRetry,
           fileTools: fileTools,
           replayUserMessages: replayUserMessages,
         );
@@ -185,6 +194,7 @@ abstract interface class BrainSession {
           handler: toolHandler,
           toJpeg: toJpeg,
           sessionId: sessionId,
+          forkFromSessionId: sessionId == null ? forkFromSessionId : null,
           onSessionId: onSessionId,
           sessionsDir: omlxSessionsDir,
           replayUserMessages: replayUserMessages,
@@ -238,6 +248,26 @@ abstract interface class ProcessBackedSession {
 extension BrainSessionProcess on BrainSession {
   int? get processPid =>
       this is ProcessBackedSession ? (this as ProcessBackedSession).processPid : null;
+}
+
+/// Optional interface for [BrainSession] implementations that support detaching an in-flight
+/// turn to the background and forking a new session from their transcript.
+abstract interface class DetachableSession {
+  /// The provider's active session/thread identifier, if assigned.
+  String? get currentSessionId;
+
+  /// Disables automatic mid-turn crash retry (detached turns must not replay side effects).
+  void disableCrashRetry();
+}
+
+/// Non-breaking helpers for detaching and inspecting [BrainSession] implementations.
+extension BrainSessionDetach on BrainSession {
+  String? get currentSessionId =>
+      this is DetachableSession ? (this as DetachableSession).currentSessionId : null;
+
+  void disableCrashRetry() {
+    if (this is DetachableSession) (this as DetachableSession).disableCrashRetry();
+  }
 }
 
 /// The user's login-shell environment (so PATH finds the agents from a GUI app), without

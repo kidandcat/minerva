@@ -13,13 +13,16 @@ import 'models.dart';
 /// The conversation is saved by Claude Code under [sessionId] and resumed on the next start, so
 /// it survives restarts; Claude Code compacts it on its own when it reaches [autocompact] tokens,
 /// and on request between turns ([compact]).
-class ClaudeSession implements BrainSession, ProcessBackedSession {
+class ClaudeSession implements BrainSession, ProcessBackedSession, DetachableSession {
   ClaudeSession({
     required this.model,
     required this.systemPrompt,
     required this.mcpUrl,
     required this.workDir,
     required this.sessionId,
+    this.forkFromSessionId,
+    this.onSessionId,
+    this.allowCrashRetry = true,
     this.effort = 'low',
     this.fast = false,
     this.describe = false,
@@ -43,7 +46,23 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
   final bool describe;
 
   /// Claude Code session id (a UUID). Resumed when Claude Code already has it on disk.
-  final String sessionId;
+  String sessionId;
+
+  /// Optional source session id to fork from on first start (`--resume <fork> --fork-session`).
+  /// Cleared once the forked session initializes or exists on disk.
+  String? forkFromSessionId;
+
+  /// Called if Claude Code reports a different session id in `system/init`.
+  final void Function(String id)? onSessionId;
+
+  /// Whether a mid-turn process crash restarts and replays the in-flight prompt once.
+  bool allowCrashRetry;
+
+  @override
+  String? get currentSessionId => sessionId;
+
+  @override
+  void disableCrashRetry() => allowCrashRetry = false;
 
   /// Claude Code built-in tools to allow, besides Minerva's MCP tools.
   final List<String> builtinTools;
@@ -149,7 +168,6 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
         displayServer: {'type': 'http', 'url': mcpUrl},
       },
     }));
-    final resume = sessionExists(sessionId);
     final builtins = [...builtinTools, if (toolSearch) 'ToolSearch'];
     final args = [
       '-p',
@@ -165,7 +183,7 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
       '--tools', builtins.join(','),
       '--allowedTools', ['mcp__$displayServer', ...builtins].join(','),
       '--setting-sources', '',
-      if (resume) ...['--resume', sessionId] else ...['--session-id', sessionId],
+      ...buildSessionArgs(),
       '--autocompact', autocompact,
       if (effort != null) ...['--effort', effort!],
       // Fast mode is opt-in for headless sessions; the account may still refuse it (see
@@ -199,7 +217,7 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
       }
       if (!busy) return;
       final pending = _inFlight;
-      if (pending != null && !_retried && !_discard) {
+      if (pending != null && allowCrashRetry && !_retried && !_discard) {
         // The process died mid-turn (killed, crashed): restart it, resuming the same
         // conversation, and send the turn again once before reporting an error.
         _retried = true;
@@ -361,6 +379,13 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
       return;
     }
     switch (ev['type']) {
+      case 'system' when ev['subtype'] == 'init':
+        forkFromSessionId = null;
+        final reported = ev['session_id'];
+        if (reported is String && reported.isNotEmpty && reported != sessionId) {
+          sessionId = reported;
+          onSessionId?.call(reported);
+        }
       case 'system' when ev['subtype'] == 'status':
         _events.add(Compacting(ev['status'] == 'compacting'));
         if (_compacting && ev['compact_result'] != null) {
@@ -479,6 +504,21 @@ class ClaudeSession implements BrainSession, ProcessBackedSession {
       _ => 1,
     };
     return (double.parse(m[1]!) * unit).round();
+  }
+
+  /// CLI session arguments for starting, resuming, or forking this Claude Code session.
+  /// Once [sessionId] exists on disk, later restarts always resume it instead of re-forking.
+  List<String> buildSessionArgs({bool Function(String id)? exists}) {
+    final check = exists ?? sessionExists;
+    if (check(sessionId)) {
+      forkFromSessionId = null;
+      return ['--resume', sessionId];
+    }
+    final forkSource = forkFromSessionId;
+    if (forkSource != null && forkSource.isNotEmpty && check(forkSource)) {
+      return ['--resume', forkSource, '--fork-session', '--session-id', sessionId];
+    }
+    return ['--session-id', sessionId];
   }
 
   /// Whether Claude Code has a saved transcript for [id] (any project directory).

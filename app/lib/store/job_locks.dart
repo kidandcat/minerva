@@ -104,6 +104,7 @@ class JobLocks {
   static const typeTelegramMessage = 'telegram_message';
   static const typeBrainTurn = 'brain_turn';
   static const typeWebhookNotice = 'webhook_notice';
+  static const typeDetachedReport = 'detached_report';
 
   /// Live [JobLocks] instances inside the current Dart VM process, so unit tests in one isolate
   /// can model both crashed/disposed owners and two simultaneously live Minerva instances while

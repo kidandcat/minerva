@@ -1197,11 +1197,17 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
   static const _phoneCallKind = 'phone_call';
   static const _noComputerKind = 'no_computer';
   static const _webhookKind = 'webhook';
+  static const _detachedKind = 'detached';
+  static const _detachedNoComputerKind = 'detached_no_computer';
+
+  /// Whether [kind] identifies a conversation turn detached into the background.
+  static bool isDetachedKind(Object? kind) => kind == _detachedKind || kind == _detachedNoComputerKind;
 
   static String _kindTag(Object? kind) => switch (kind) {
         _computerKind => ' (computer use)',
         _phoneCallKind => ' (phone call)',
         _webhookKind => ' (webhook)',
+        _detachedKind || _detachedNoComputerKind => ' (detached turn)',
         _ => '',
       };
 
@@ -1577,6 +1583,111 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     return pinned == null ? base : fallbackChain(pinned, base);
   }
 
+  /// Adopts an already-running conversation [session] into the background workers table without
+  /// interrupting its in-flight turn or replaying any tool calls.
+  int adoptDetachedSession({
+    required String title,
+    required String task,
+    required BrainProvider provider,
+    required String? sessionId,
+    required ModelChoice choice,
+    required BrainSession session,
+    DisplayMcpServer? mcp,
+    DateTime? startedAt,
+    String? progress,
+    String initialStreamedText = '',
+    String? origin,
+    bool allowComputerUse = true,
+    bool webhook = false,
+    int? turnLevel,
+    required void Function(int workerId, String status, String result) onComplete,
+  }) {
+    final effectiveAllowComputer = !webhook && allowComputerUse && (turnLevel == null || turnLevel >= 3);
+    final kind = webhook ? _webhookKind : (effectiveAllowComputer ? _detachedKind : _detachedNoComputerKind);
+    final storedId = _storedId(provider, sessionId);
+    final modelLabel = describe(choice);
+    final startedMs = (startedAt ?? _clock()).millisecondsSinceEpoch;
+    store.db.execute(
+      'INSERT INTO workers(title, task, status, session_id, started, model, progress, choice, origin, kind) '
+      "VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)",
+      [
+        title,
+        task,
+        storedId,
+        startedMs,
+        modelLabel,
+        progress,
+        jsonEncode(choice.toJson()),
+        origin,
+        kind,
+      ],
+    );
+    final id = store.db.lastInsertRowId;
+    locks.acquire(
+      type: JobLocks.typeWorker,
+      id: '$id',
+      meta: {
+        'title': title,
+        'kind': kind,
+        'origin': ?origin,
+      },
+      startedAt: startedMs,
+    );
+    final childPid = session.processPid;
+    if (childPid != null) {
+      unawaited(locks.attachChildPid(type: JobLocks.typeWorker, id: '$id', childPid: childPid));
+    }
+    final w = _Worker(
+      id,
+      title,
+      provider,
+      null,
+      choice,
+      _chainFor(choice),
+      task,
+      const {},
+      detached: true,
+      allowComputerUse: effectiveAllowComputer,
+      webhook: webhook,
+      onComplete: (status, result) => onComplete(id, status, result),
+    )
+      ..mcp = mcp
+      ..session = session
+      ..sent = 1
+      ..taken = 1;
+    if (initialStreamedText.isNotEmpty) w.streamedText.write(initialStreamedText);
+    w.sub = session.events.listen((e) {
+      if (e is TextDelta) {
+        w.streamedText.write(e.text);
+      } else if (e is ToolStart && !w.stopped && _running[id] == w) {
+        final l = strings;
+        final note = switch (e.name) {
+          'WebSearch' || 'web_search' => l.activityWebSearch,
+          'WebFetch' || 'web_fetch' => l.activityWebFetch,
+          'ToolSearch' || 'load_tools' || 'use_tool' => l.activityThinking,
+          _ => 'Using ${e.name}…',
+        };
+        store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [note, id]);
+        notifyListeners();
+      } else if (e is MessageTaken) {
+        w.taken++;
+      } else if (e is TurnDone && (w.taken >= w.sent || e.error != null || e.interrupted)) {
+        _ended(w, e);
+      }
+    });
+    _running[id] = w;
+    notifyListeners();
+    return id;
+  }
+
+  /// Updates the progress note of a running detached worker turn.
+  void setDetachedProgress(int id, String note) {
+    final trimmed = note.trim();
+    if (trimmed.isEmpty || _running[id] == null) return;
+    store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [trimmed, id]);
+    notifyListeners();
+  }
+
   /// The model worker [id] runs on, as the panel shows it.
   String _model(int id) =>
       store.db.select('SELECT model FROM workers WHERE id = ?', [id]).firstOrNull?['model'] as String? ?? '?';
@@ -1616,6 +1727,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       _ScreenSlot? screenSlot,
       void Function(String status, String result)? onComplete,
       void Function(int workerId, String reason)? onNoUpdate,
+      String? workDirOverride,
       bool failToInterrupted = false,
       Set<BrainProvider> tried = const {}}) async {
     final (provider, sessionId) = _parseStoredId(storedId);
@@ -1739,7 +1851,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
             if (cwd != null) projects.workerSection(cwd),
           ].join('\n'),
           mcpUrl: mcp.url,
-          workDir: cwd ?? '${store.dir}/workers',
+          workDir: workDirOverride ?? cwd ?? '${store.dir}/workers',
           sessionId: sessionId,
           onSessionId: (sid) =>
               store.db.execute('UPDATE workers SET session_id = ? WHERE id = ?', [_storedId(provider, sid), id]),
@@ -1813,6 +1925,17 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
   }
 
   void _ended(_Worker w, TurnDone e) {
+    if (w.detached) {
+      // Never restart a detached conversation turn from scratch on another provider (it may
+      // already have executed side effects); record any provider limit and finish directly.
+      if (!e.interrupted && e.limit != null) {
+        limits.hit(w.provider, e.limit!);
+      } else if (!e.interrupted && e.error == null) {
+        limits.clear(w.provider);
+      }
+      _finished(w, e);
+      return;
+    }
     if (!w.stopped && _fallBack(w, e)) return;
     _finished(w, e);
   }
@@ -2125,7 +2248,11 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     }
     unawaited(w.dispose());
     final status = w.stopped || e.interrupted ? 'stopped' : (e.error != null ? 'failed' : 'done');
-    final result = e.error ?? e.result;
+    final rawResult = e.error ??
+        (e.result.trim().isNotEmpty
+            ? e.result
+            : (w.detached ? w.streamedText.toString().trim() : e.result));
+    final result = w.detached ? (scrub?.call(ToolResult(rawResult)).text ?? rawResult) : rawResult;
     final silentNoUpdate = status == 'done' && w.noUpdate && w.onNoUpdate != null;
     final storedResult = silentNoUpdate && result.trim().isEmpty
         ? (w.noUpdateReason != null && w.noUpdateReason!.isNotEmpty ? 'No update: ${w.noUpdateReason}' : 'No update')
@@ -2169,6 +2296,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     final w = _running[id];
     if (w != null) {
       w.stopped = true;
+      if (w.detached) w.session.interrupt();
       _finished(w, TurnDone(interrupted: true));
       return true;
     }
@@ -2310,7 +2438,9 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     final kind = r['kind'] as String?;
     final computer = kind == _computerKind;
     final isWebhook = kind == _webhookKind || webhook;
-    final allowComputer = !computer && !isWebhook && kind != _noComputerKind && allowComputerUse;
+    final isDetached = isDetachedKind(kind);
+    final allowComputer =
+        !computer && !isWebhook && kind != _noComputerKind && kind != _detachedNoComputerKind && allowComputerUse;
     final effectiveNoUpdate = onNoUpdate ?? _routineNoUpdateForOrigin(origin);
     _ScreenSlot? slot;
     if (computer) {
@@ -2370,6 +2500,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         webhook: isWebhook,
         screenSlot: slot,
         onNoUpdate: effectiveNoUpdate,
+        workDirOverride: isDetached ? '${store.dir}/brain' : null,
         failToInterrupted: failToInterrupted,
       );
     } catch (_) {
@@ -2430,6 +2561,10 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       }
       if (kind == _webhookKind) {
         notResumed.add((id: wid, title: title, reason: 'webhook: no se repite solo'));
+        continue;
+      }
+      if (isDetachedKind(kind)) {
+        notResumed.add((id: wid, title: title, reason: 'turno apartado: no se repite solo'));
         continue;
       }
       if (!_hasSavedSessionFor(storedId)) {
@@ -2998,6 +3133,7 @@ class _Worker {
     this.handoff,
     this.tried, {
     this.computer = false,
+    this.detached = false,
     this.directGemini = false,
     this.allowComputerUse = true,
     this.webhook = false,
@@ -3015,10 +3151,14 @@ class _Worker {
   /// A computer-use worker, and its screens' tools (none for the others).
   final bool computer;
 
+  /// A conversation turn adopted from the foreground brain after passing the detach threshold.
+  final bool detached;
+
   /// Running directly on the Gemini API ([GeminiComputerSession]) instead of `agy acp`.
   final bool directGemini;
   final bool allowComputerUse;
   final bool webhook;
+  final streamedText = StringBuffer();
   final _ScreenSlot? screenSlot;
   final void Function(String status, String result)? onComplete;
   final void Function(int workerId, String reason)? onNoUpdate;

@@ -169,4 +169,51 @@ void main() {
     expect(written.where((m) => _text(m) == 'Hola'), isEmpty);
     await sub.cancel();
   });
+
+  test('buildSessionArgs forks once, then resumes the forked session id after init or persistence', () {
+    final s = ClaudeSession(
+      model: 'opus',
+      systemPrompt: '',
+      mcpUrl: '',
+      workDir: '/tmp',
+      sessionId: 'sid-new',
+      forkFromSessionId: 'sid-old',
+    );
+    expect(s.currentSessionId, 'sid-new');
+    // Source exists, new does not -> --resume <old> --fork-session --session-id <new>.
+    expect(
+      s.buildSessionArgs(exists: (id) => id == 'sid-old'),
+      ['--resume', 'sid-old', '--fork-session', '--session-id', 'sid-new'],
+    );
+    // Source missing -> fresh --session-id <new>.
+    expect(s.buildSessionArgs(exists: (_) => false), ['--session-id', 'sid-new']);
+    // New session already on disk -> --resume <new> and clears forkFromSessionId.
+    expect(s.buildSessionArgs(exists: (id) => id == 'sid-new' || id == 'sid-old'), ['--resume', 'sid-new']);
+    expect(s.forkFromSessionId, isNull);
+  });
+
+  test('system/init clears forkFromSessionId and syncs sessionId callback; disableCrashRetry toggles flag', () async {
+    String? synced;
+    final s = ClaudeSession(
+      model: 'opus',
+      systemPrompt: '',
+      mcpUrl: '',
+      workDir: '/tmp',
+      sessionId: 'sid-req',
+      forkFromSessionId: 'sid-old',
+      onSessionId: (id) => synced = id,
+    );
+    expect(s.allowCrashRetry, isTrue);
+    s.disableCrashRetry();
+    expect(s.allowCrashRetry, isFalse);
+
+    await _feed(s, [
+      {'type': 'system', 'subtype': 'init', 'session_id': 'sid-actual'},
+    ]);
+    expect(s.forkFromSessionId, isNull);
+    expect(s.sessionId, 'sid-actual');
+    expect(s.currentSessionId, 'sid-actual');
+    expect(synced, 'sid-actual');
+  });
+
 }

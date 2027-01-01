@@ -141,7 +141,7 @@ class OmlxConfig {
 /// Supports SSE streaming, tool calling (in-process via [handler] with zero subprocess overhead),
 /// `reasoning_content` filtering (Muse Glimmer `to=self` channel), image attachments with
 /// context pruning, keepalive frame tolerance, and atomic JSON session persistence.
-class OmlxSession implements BrainSession {
+class OmlxSession implements BrainSession, DetachableSession {
   OmlxSession({
     required this.config,
     required this.model,
@@ -150,6 +150,7 @@ class OmlxSession implements BrainSession {
     this.handler,
     this.toJpeg,
     this.sessionId,
+    this.forkFromSessionId,
     this.onSessionId,
     this.sessionsDir,
     this.describe = false,
@@ -171,7 +172,16 @@ class OmlxSession implements BrainSession {
   final ToolHandler? handler;
   final Future<Uint8List?> Function(Uint8List png)? toJpeg;
   String? sessionId;
+
+  /// Optional source session id whose completed history is copied on first start.
+  String? forkFromSessionId;
   final void Function(String id)? onSessionId;
+
+  @override
+  String? get currentSessionId => sessionId;
+
+  @override
+  void disableCrashRetry() {}
   final String? sessionsDir;
   final bool describe;
   final bool replayUserMessages;
@@ -282,7 +292,16 @@ class OmlxSession implements BrainSession {
       sessionId = id;
       onSessionId?.call(id);
     }
-    _loadHistory();
+    final ownFile = _historyFile;
+    if (_messages.isEmpty &&
+        forkFromSessionId != null &&
+        (ownFile == null || !ownFile.existsSync())) {
+      final source = forkFromSessionId!;
+      forkFromSessionId = null;
+      await _forkHistoryFrom(source);
+    } else {
+      _loadHistory();
+    }
     _running = true;
     if (describe) {
       final catalog = await listModels(config, getJson: getJson);
@@ -788,12 +807,39 @@ class OmlxSession implements BrainSession {
     }
   }
 
-  File? get _historyFile {
+  File? _historyFileFor(String? id) {
     final dir = sessionsDir;
-    final id = sessionId;
     if (dir == null || id == null || id.isEmpty) return null;
     final safe = id.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
     return File('$dir${Platform.pathSeparator}$safe.json');
+  }
+
+  File? get _historyFile => _historyFileFor(sessionId);
+
+  Future<void> _forkHistoryFrom(String sourceId) async {
+    final f = _historyFileFor(sourceId);
+    if (f == null || !f.existsSync()) return;
+    try {
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! List) return;
+      for (final entry in decoded) {
+        if (entry is! Map) continue;
+        final m = entry.cast<String, Object?>();
+        if (m['role'] == 'system') continue;
+        _messages.add(m);
+      }
+      // Drop any trailing incomplete turn or unresolved tool_calls so the forked transcript stays valid.
+      while (_messages.isNotEmpty) {
+        final last = _messages.last;
+        final hasCalls = last['tool_calls'] is List && (last['tool_calls'] as List).isNotEmpty;
+        if (last['role'] == 'assistant' && !hasCalls) break;
+        _messages.removeLast();
+      }
+      await _saveHistory();
+    } catch (e) {
+      _messages.clear();
+      _addLog('omlx: could not fork session history from $sourceId: $e');
+    }
   }
 
   void _loadHistory() {

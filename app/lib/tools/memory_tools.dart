@@ -66,15 +66,40 @@ class MemoryTools extends ToolProvider {
         final text = (args['text'] as String? ?? '').trim();
         if (text.isEmpty) return const ToolResult.error('error: empty memory');
         final essential = args['essential'] as bool?;
-        if (essential == true && _essentialSize() + text.length > essentialBudget) {
+        final id = (args['id'] as num?)?.toInt();
+        if (id == null && essential == true && _essentialSize() + text.length > essentialBudget) {
+          // Allow matching an already-essential duplicate without tripping the budget check.
+          final normalized = _normalize(text);
+          final alreadyEssential = store.db
+              .select('SELECT text FROM memories WHERE essential = 1')
+              .any((r) => _normalize(r['text'] as String) == normalized);
+          if (!alreadyEssential) {
+            return const ToolResult.error('error: the essential memories are full; save it as '
+                'non-essential, or merge or forget an essential one first');
+          }
+        } else if (id != null && essential == true && _essentialSize() + text.length > essentialBudget) {
           return const ToolResult.error('error: the essential memories are full; save it as '
               'non-essential, or merge or forget an essential one first');
         }
-        final id = (args['id'] as num?)?.toInt();
         if (id != null) {
           return store.updateMemory(id, text: text, essential: essential)
               ? ToolResult('updated memory $id')
               : ToolResult.error('error: no memory $id');
+        }
+        // Deduplicate identical memories (case/whitespace-insensitive), e.g. when a foreground
+        // and a detached background turn both save the same fact concurrently.
+        final normalized = _normalize(text);
+        for (final r in store.db.select('SELECT id, text, essential FROM memories')) {
+          if (_normalize(r['text'] as String) != normalized) continue;
+          final existingId = r['id'] as int;
+          final wasEssential = r['essential'] == 1;
+          final promote = essential == true && !wasEssential;
+          if (promote && _essentialSize() + text.length > essentialBudget) {
+            return const ToolResult.error('error: the essential memories are full; save it as '
+                'non-essential, or merge or forget an essential one first');
+          }
+          store.updateMemory(existingId, text: text, essential: promote ? true : null);
+          return ToolResult('saved memory $existingId');
         }
         return ToolResult('saved memory ${store.addMemory(text, essential: essential ?? false)}');
       case 'search_memories':
@@ -91,6 +116,8 @@ class MemoryTools extends ToolProvider {
     }
     return ToolResult.error('error: unknown tool $name');
   }
+
+  static String _normalize(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
 
   int _essentialSize() => store.essentialMemories().fold(0, (n, r) => n + (r['text'] as String).length);
 

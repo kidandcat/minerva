@@ -11,6 +11,7 @@ class StartupRecoveryReport {
     this.interruptedTurns = const [],
     this.pendingTelegram = const [],
     this.pendingWebhooks = const [],
+    this.pendingDetachedReports = const [],
   });
 
   final WorkerRecoveryReport workers;
@@ -18,13 +19,15 @@ class StartupRecoveryReport {
   final List<String> interruptedTurns;
   final List<String> pendingTelegram;
   final List<String> pendingWebhooks;
+  final List<String> pendingDetachedReports;
 
   bool get hasItems =>
       workers.hasItems ||
       interruptedRoutines.isNotEmpty ||
       interruptedTurns.isNotEmpty ||
       pendingTelegram.isNotEmpty ||
-      pendingWebhooks.isNotEmpty;
+      pendingWebhooks.isNotEmpty ||
+      pendingDetachedReports.isNotEmpty;
 
   /// Formats one consolidated `[workers recovery]` notice for the main assistant.
   String formatNotice() {
@@ -64,6 +67,12 @@ class StartupRecoveryReport {
     if (pendingWebhooks.isNotEmpty) {
       lines.add('Webhooks pendientes sin procesar (NO repetidos automáticamente):');
       for (final line in pendingWebhooks) {
+        lines.add('- $line');
+      }
+    }
+    if (pendingDetachedReports.isNotEmpty) {
+      lines.add('Resultados de turnos apartados sin entregar antes del reinicio:');
+      for (final line in pendingDetachedReports) {
         lines.add('- $line');
       }
     }
@@ -125,12 +134,21 @@ abstract final class StartupRecovery {
       pendingWebhooks.add('webhook $name $method $path$fileNote'.trim());
     }
 
+    final pendingDetachedReports = <String>[];
+    for (final lock in locks.takeClaimed(JobLocks.typeDetachedReport)) {
+      final title = Untrusted.line('${lock.meta['title'] ?? ''}', 80);
+      final status = Untrusted.line('${lock.meta['status'] ?? 'terminado'}', 40);
+      final label = title.isEmpty ? 'worker #${lock.id}' : 'worker #${lock.id} «$title»';
+      pendingDetachedReports.add('$label ($status justo antes del reinicio; consulta worker_status ${lock.id} para contárselo al usuario)');
+    }
+
     final report = StartupRecoveryReport(
       workers: workerReport,
       interruptedRoutines: interruptedRoutines,
       interruptedTurns: interruptedTurns,
       pendingTelegram: pendingTelegram,
       pendingWebhooks: pendingWebhooks,
+      pendingDetachedReports: pendingDetachedReports,
     );
     if (notifyAssistant && report.hasItems) {
       notify(report.formatNotice());

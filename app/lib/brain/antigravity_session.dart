@@ -22,14 +22,16 @@ import 'models.dart';
 /// own folder ([conversationsDir]) and shows only `[Resource offloaded to file:///…/media_0.jpg]`.
 /// Antigravity's `read_file` shows it to the model; it may read those files even when [builtinTools]
 /// leaves it out (the brain), so Minerva's guards on other files still hold.
-class AntigravitySession implements BrainSession, ProcessBackedSession {
+class AntigravitySession implements BrainSession, ProcessBackedSession, DetachableSession {
   AntigravitySession({
     required this.model,
     required this.systemPrompt,
     required this.mcpUrl,
     required this.workDir,
     this.sessionId,
+    this.forkFromSessionId,
     this.onSessionId,
+    this.allowCrashRetry = true,
     this.describe = false,
     this.builtinTools = webTools,
     this.replayUserMessages = false,
@@ -47,7 +49,19 @@ class AntigravitySession implements BrainSession, ProcessBackedSession {
 
   /// Antigravity conversation id; null until it creates one.
   String? sessionId;
+
+  /// Optional source conversation id to fork via ACP `session/fork` when [sessionId] is null.
+  String? forkFromSessionId;
   final void Function(String id)? onSessionId;
+
+  /// Whether a mid-turn process crash restarts and replays the in-flight prompt once.
+  bool allowCrashRetry;
+
+  @override
+  String? get currentSessionId => sessionId;
+
+  @override
+  void disableCrashRetry() => allowCrashRetry = false;
 
   /// Emit a [Described] event with the models at every start.
   final bool describe;
@@ -170,6 +184,18 @@ class AntigravitySession implements BrainSession, ProcessBackedSession {
           sessionId = null;
         }
       }
+      if (sessionId == null && forkFromSessionId != null) {
+        final sourceId = forkFromSessionId!;
+        forkFromSessionId = null;
+        try {
+          session = await _request('session/fork', {...params, 'sessionId': sourceId});
+          final created = session['sessionId'] as String;
+          sessionId = created;
+          onSessionId?.call(created);
+        } on AcpError catch (e) {
+          _addLog('antigravity: could not fork session $sourceId (${e.message}), starting a new one\n');
+        }
+      }
       if (sessionId == null) {
         session = await _request('session/new', params);
         final created = session['sessionId'] as String;
@@ -224,7 +250,7 @@ Tools in this session:
     _pending.clear();
     if (!busy || turn == null) return;
     final pending = _inFlight;
-    if (pending != null && !_retried && !_discard) {
+    if (pending != null && allowCrashRetry && !_retried && !_discard) {
       // The process died mid-turn (killed, crashed): restart it, resuming the same conversation,
       // and send the turn again once before reporting an error.
       _retried = true;

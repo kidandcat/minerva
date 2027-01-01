@@ -137,4 +137,20 @@ void main() {
     expect(worker, contains('features.hooks=false'));
     expect(worker, isNot(contains('features.shell_tool=false')));
   });
+
+  test('DetachableSession exposes sessionId and disables crash retry cleanly', () {
+    final s = CodexSession(
+      model: 'gpt-6-astra',
+      systemPrompt: '',
+      mcpUrl: '',
+      workDir: '/tmp',
+      forkFromSessionId: 'thread-src',
+    );
+    expect(s.currentSessionId, isNull);
+    expect(s.forkFromSessionId, 'thread-src');
+    expect(s.allowCrashRetry, isTrue);
+    s.disableCrashRetry();
+    expect(s.allowCrashRetry, isFalse);
+  });
+
 }

@@ -917,6 +917,47 @@ project card and the ad-hoc strip show "Esperando tu respuesta: …" (`workerAsk
 progress note, `list_workers` adds "waiting for the user's answer to: …" and `worker_status` a line
 saying so. Tests: `app/test/workers/ask_user_test.dart`. Worker tools grew to 5,657 bytes.
 
+**Detached >30 s conversation turns (on-demand session forking, 2027-01-01).** When a foreground
+conversation turn has been busy for at least `Assistant.defaultTurnDetachAfter` (30 s, configurable
+constructor parameter `turnDetachAfter`) and a **new user message** arrives (voice utterance,
+Telegram message from the user—including one queued earlier in `_telegramInbox` once the 30 s timer
+fires—or an interactive `[display]` tap), Minerva detaches the active turn into `Workers` without
+interrupting its session or replaying any tool calls, and forks the foreground conversation onto a
+new session (`forkFromSessionId`) bound to a pre-warmed `DisplayMcpServer` pair:
+
+- **Lazy on-demand vs eager at 30 s:** if a slow turn completes while the user says nothing, zero
+  extra sessions, tokens or follow-up LLM turns are spent. Background `[worker]`/`[routine]`/
+  `[webhook]` notices never detach a foreground turn, and explicit Cancel (`cancelListening()`)
+  always interrupts immediately.
+- **Provider fork primitives:** Claude Code uses `--resume <sid1> --fork-session --session-id <sid2>`
+  (verified live mid-tool-call on Claude Code 2.1.358: `sid1` finishes untouched, `sid2` sees an
+  interrupted marker for the in-flight tool call and hits 100% prompt-cache prefix reuse:
+  4,467 cached read tokens vs 183 cache-write tokens on a small probe); Antigravity uses ACP
+  `session/fork` (falling back to `session/new` on error); Codex uses `thread/fork` (with
+  `thread/start` fallback); oMLX clones `<source>.json` up to the last completed assistant turn,
+  dropping trailing incomplete `tool_calls`. Crash-retry resend (`allowCrashRetry`) is disabled on
+  detached sessions so side effects are never replayed.
+- **Integration with existing worker controls & limits:** adopted turns run with `kind = 'detached'`
+  or `'detached_no_computer'` (webhook turns keep `kind = 'webhook'`), capped at
+  `Assistant.defaultMaxDetachedTurns` (2 simultaneous). They reuse `list_workers`, `worker_status`,
+  `message_worker` (steering live turns, resuming finished turns in `brain/`), and `stop_worker`
+  (interrupts cleanly and suppresses the completion report) with zero new MCP tools.
+- **Safety & concurrency invariants:** each brain slot holds its own `DisplayMcpServer` pair and
+  immutable `_TurnContext`. Detached webhook turns keep `thirdPartyTurn = true` and low-level voice
+  turns keep their `turnLevel` (failing closed without biometric elevation). Live display tools,
+  `minerva_window`, `snapshot`, and `vault_request` are skipped on detached slots so they cannot
+  overwrite the foreground display (saving a `project_view` via `show(project: ...)` still works).
+  `MemoryTools.remember` deduplicates identical normalized entries when concurrent turns write the
+  same memory. Active compaction (`Compacting(true)`) defers detaching until `Compacting(false)`.
+- **Single delivery on origin channel & restart recovery:** completion notices remember their
+  `DetachedOriginChannel` (`voice`, `phone`, or `telegram`) and are delivered once to that channel
+  even if the user switched channels afterward (falling back to Telegram only when no Mac window or
+  phone is active). Undelivered reports hold a `JobLocks.typeDetachedReport` lock; on restart,
+  `StartupRecovery` kills verified orphans, leaves detached workers as `interrupted` (never
+  auto-replayed), and reports any undelivered `detached_report` locks once in `[workers recovery]`.
+  Tests: `app/test/app/detached_turns_test.dart` plus fork tests in `claude_session_test.dart`,
+  `antigravity_session_test.dart`, `codex_session_test.dart`, and `omlx_session_test.dart`.
+
 ### 3.7 Phone remote
 
 The same Flutter app runs on Android as a remote: the phone is the mic, the speaker and the display;

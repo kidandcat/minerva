@@ -103,10 +103,25 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     this.incomingVoiceOnset = const Duration(milliseconds: 96),
     this.incomingVoiceEndSilence = const Duration(milliseconds: 400),
     this.incomingVoiceThreshold = 0.03,
+    this.turnDetachAfter = defaultTurnDetachAfter,
+    this.maxDetachedTurns = defaultMaxDetachedTurns,
     DateTime Function()? clock,
   })  : window = window ?? DesktopWindow(),
         _fixedMutedSpeechSilence = mutedSpeechSilence,
         _clock = clock ?? DateTime.now;
+
+  /// How long a foreground conversation turn may stay busy before a new user message detaches it
+  /// to a background worker and forks the foreground session.
+  static const defaultTurnDetachAfter = Duration(seconds: 30);
+
+  /// Maximum number of detached conversation turns running concurrently.
+  static const defaultMaxDetachedTurns = 2;
+
+  /// Threshold after which a new user message detaches the busy foreground turn.
+  final Duration turnDetachAfter;
+
+  /// Cap on simultaneous detached conversation turns.
+  final int maxDetachedTurns;
 
   final ModelStore models;
 
@@ -145,6 +160,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Said to the brain with the next message after it moved to another provider (that
   /// conversation does not have what was said on the other one).
   String? _switchNote;
+
+  /// Said to the forked foreground session about turns still running in the background.
+  String? _detachedNote;
 
   /// The last message sent to the brain, sent again on the next provider when its own is out.
   String? _lastSent;
@@ -249,6 +267,27 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   @visibleForTesting
   void Function(Float32List samples)? addListenerAudioForTest;
 
+  /// Replaced in tests to inject controllable [BrainSession] instances (foreground + forked).
+  @visibleForTesting
+  BrainSession Function({
+    required BrainProvider provider,
+    required String model,
+    required String? effort,
+    required bool fast,
+    required String systemPrompt,
+    required String mcpUrl,
+    required String workDir,
+    required String? sessionId,
+    void Function(String id)? onSessionId,
+    String? forkFromSessionId,
+    bool allowCrashRetry,
+    bool describe,
+    bool fileTools,
+    bool toolSearch,
+    String autocompact,
+    bool replayUserMessages,
+  })? createBrainForTest;
+
   /// Replaced in tests to capture turns sent to the brain without starting a CLI session.
   @visibleForTesting
   void Function(String text)? askForTest;
@@ -312,6 +351,134 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   @visibleForTesting
   int get generationForTest => _generation;
+
+  @visibleForTesting
+  int get activeDetachedTurns => _runningDetachedIds.length;
+
+  @visibleForTesting
+  bool get detachBargeInPendingForTest => _detachBargeInPending;
+
+  @visibleForTesting
+  String? get activeSessionIdForTest => _activeSlot?.sessionId ?? _brain.currentSessionId;
+
+  @visibleForTesting
+  Future<void> ensureSpareMcpForTest() => _ensureSpareMcpPair();
+
+  @visibleForTesting
+  void handleTelegramForTest(String text) => _onTelegram(text);
+
+  @visibleForTesting
+  void handleDisplayEventForTest(String event) => _onDisplayEvent(event);
+
+  @visibleForTesting
+  void handleWebhookForTest(Map<String, dynamic> ev) => _onWebhook(ev);
+
+  @visibleForTesting
+  void drainNoticesForTest() => _drainNotices();
+
+  @visibleForTesting
+  void askDirectForTest(
+    String text, {
+    bool telegram = false,
+    bool notice = false,
+    int level = 3,
+    String? speaker,
+  }) =>
+      _ask(text, telegram: telegram, notice: notice, level: level, speaker: speaker);
+
+  @visibleForTesting
+  bool get isTelegramTurnForTest => _telegramTurn;
+
+  @visibleForTesting
+  bool get lastOnTelegramForTest => _lastOnTelegram;
+
+  @visibleForTesting
+  bool get isCompactingForTest => _activeSlot?.compacting ?? false;
+
+  @visibleForTesting
+  List<String> get queuedNoticesForTest => [for (final n in _notices) n.text];
+
+  @visibleForTesting
+  List<String> get unsaidForTest => List.unmodifiable(_unsaid);
+
+  /// Headless bootstrap for integration tests: opens [store], [vault], [workers], [providers],
+  /// real per-session [DisplayMcpServer] pairs, and [_brain] without loading ONNX voice models.
+  @visibleForTesting
+  Future<void> startBrainForTest({
+    required String dataDir,
+    Telegram? telegram,
+    bool useMemoryStore = true,
+  }) async {
+    store = useMemoryStore ? Store.memory(dataDir) : await Store.open(dataDir);
+    final jobLocks = _jobLocks = JobLocks(store, clock: _clock);
+    limits = ProviderLimits(store: store, onChange: notifyListeners);
+    usage = UsageMonitor(providers: () => const {});
+    activeBrainModel = limits.pick(brainChain);
+    _profile = VoiceProfile('${store.dir}/voice_profile.json', model: speakerFile);
+    _speakers = VoiceSpeakers('${store.dir}/voice_speakers.json', model: speakerFile);
+    _levels = VoiceLevels(get: store.get, set: store.set);
+    _pin = VoicePin('${store.dir}/voice_pin.json');
+    _secrets = MemorySecrets();
+    vault = await Vault.open('${store.dir}/vault', keys: _secrets);
+    externalMcp = ExternalMcp('${store.dir}/mcp_servers.json', fill: vault.substitute);
+    projects = Projects('${store.dir}/projects');
+    projectViews = ProjectViews(store: store, projects: projects);
+    this.telegram = telegram;
+    workers = Workers(
+      store: store,
+      hostTools: [
+        CommandTools(vault: vault, protect: _protectedFiles),
+        MemoryTools(store, readOnly: true),
+        HistoryTools(store),
+        SkillTools(_skillsDir, readOnly: true),
+        VaultTools(vault, worker: true, protect: _protectedFiles),
+        McpTools(externalMcp, readOnly: true),
+        projectViews,
+      ],
+      projects: projects,
+      scrub: vault.scrubResult,
+      notify: notify,
+      limits: limits,
+      unavailable: unavailableProviders,
+      locks: jobLocks,
+      clock: _clock,
+    )..addListener(notifyListeners);
+    routines = Routines(store: store, notify: notify, projects: projects, vault: vault, protect: _protectedFiles, locks: jobLocks);
+    todos = Todos(store: store, projects: projects);
+    providers = [
+      CommandTools(vault: vault, protect: _protectedFiles),
+      VaultTools(vault, protect: _protectedFiles),
+      McpTools(externalMcp),
+      MemoryTools(store),
+      HistoryTools(store),
+      ContactTools(store: store, onPhone: () => onPhone, phone: (_) async => null),
+      SkillTools(_skillsDir),
+      workers,
+      routines,
+      todos,
+      projectViews,
+      if (this.telegram != null) TelegramTools(this.telegram!, protect: _protectedFiles),
+      CameraTools(onPhone: () => onPhone, phone: (_) async => null),
+      VoiceTools(speakers: _speakers, levels: _levels, owner: _profile, knownTools: () => _toolNames),
+    ];
+    final pair = await _createAndStartMcpPair();
+    _installActiveSlot(_newBrain(mcpPair: pair), pair);
+    await _brain.start();
+    await _ensureSpareMcpPair();
+    ready = true;
+    notifyListeners();
+  }
+
+  /// Exposes [StartupRecovery.recover] using this assistant's store, locks and workers (tests).
+  @visibleForTesting
+  Future<StartupRecoveryReport> recoverForTest({bool notifyAssistant = true}) =>
+      StartupRecovery.recover(
+        store: store,
+        locks: _jobLocks!,
+        workers: workers,
+        notify: notify,
+        notifyAssistant: notifyAssistant,
+      );
 
 
   /// The PIN that confirms where there is no fingerprint: a salted hash in
@@ -454,14 +621,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   int _langSyncSeq = 0;
   int _hwSyncSeq = 0;
   late final Speaker _speaker;
-  /// The conversation, on [brainModel]'s provider (replaced when the user switches it).
+  /// The conversation, on [brainModel]'s provider (replaced when switched or forked).
   late BrainSession _brain;
   StreamSubscription<BrainEvent>? _brainSub;
-  late final DisplayMcpServer _mcp;
-
-  /// The same tools for Antigravity, which cannot defer MCP tools itself: the deferred ones
-  /// behind load_tools and use_tool ([DisplayMcpServer.loader]).
-  late final DisplayMcpServer _mcpLoader;
+  _BrainSlot? _activeSlot;
+  _TurnContext? _activeTurn;
+  Timer? _detachTimer;
+  _BrainMcpPair? _spareMcpPair;
+  Future<_BrainMcpPair>? _spareMcpFuture;
+  _PendingFork? _pendingFork;
+  _PendingUserTurn? _pendingAfterCompaction;
+  Future<void> _sendChain = Future.value();
+  final _runningDetachedIds = <int>{};
+  final _detachedTitles = <int, String>{};
+  final _detachedSlots = <int, _BrainSlot>{};
   final _subs = <StreamSubscription<Object?>>[];
 
   /// Minerva's own data: history, memories, workers, routines (and skills on disk).
@@ -493,7 +666,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   late final Projects projects;
 
   /// Worker reports and routine prompts waiting for the brain to be free.
-  final _notices = <({String text, String? lockType, String? lockId})>[];
+  final _notices = <({String text, String? lockType, String? lockId, DetachedOriginChannel? originChannel})>[];
 
   /// Telegram messages waiting for the brain to be free (they go before the notices).
   final _telegramInbox = <({String text, String? lockId})>[];
@@ -727,14 +900,45 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   Timer? _incomingVoiceSilenceTimer;
 
   bool _bargeInDeferred = false;
+  bool _detachBargeInPending = false;
   bool _ignoredSpeechActive = false;
   VoiceIdentity? _lastSpeechProbe;
 
   bool get _speakerIdReady => voiceId == VoiceIdState.ready && _profile.ready;
   bool get _shouldDeferBargeIn => _speakerIdReady;
 
+  Duration? get _activeTurnElapsed {
+    final turn = _activeTurn;
+    if (turn == null) return null;
+    final elapsed = _clock().difference(turn.startedAt);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
+  bool get _isCompactingPastThreshold {
+    final elapsed = _activeTurnElapsed;
+    return ready &&
+        _brain.busy &&
+        (_activeSlot?.compacting ?? false) &&
+        elapsed != null &&
+        elapsed >= turnDetachAfter &&
+        _runningDetachedIds.length < maxDetachedTurns;
+  }
+
+  bool get _canDetachActiveTurn {
+    final elapsed = _activeTurnElapsed;
+    return ready &&
+        !(_activeSlot?.detached ?? true) &&
+        _brain.busy &&
+        !(_activeSlot?.compacting ?? false) &&
+        _activeTurn != null &&
+        elapsed != null &&
+        elapsed >= turnDetachAfter &&
+        _runningDetachedIds.length < maxDetachedTurns;
+  }
+
   void _clearSpeechProbeState() {
     _bargeInDeferred = false;
+    _detachBargeInPending = false;
     _ignoredSpeechActive = false;
     _lastSpeechProbe = null;
   }
@@ -764,7 +968,10 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   bool get _playing => onPhone ? phone!.playing : audio.isPlaying;
 
   bool get speaking => _pendingTts > 0 || _playing || _speechPaused || _pausedAudio.isNotEmpty;
-  bool get busy => (ready && _brain.busy) || speaking || _speechHold.holding;
+  bool get busy =>
+      (ready && !(_activeSlot?.detached ?? false) && _brain.busy) ||
+      speaking ||
+      _speechHold.holding;
 
   Future<void> start() async {
     try {
@@ -987,23 +1194,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _listenerReady = true;
       if (_micMuted) _listener.setVadOnly(true);
       if (langDir == null && models.hasLanguageStt(lang)) unawaited(_syncListenerLanguage());
-      final tools = brainTools(providers);
-      DisplayMcpServer server({bool loader = false}) => DisplayMcpServer(
-            tools: tools,
-            // Nothing the brain gets back carries a stored secret.
-            handler: (name, args) async => vault.scrubResult(await _handleTool(name, args)),
-            onCall: (name) => _setActivity(''),
-            toJpeg: ToolImages.jpeg,
-            deferred: ToolCatalog.deferredOf(tools),
-            loader: loader,
-          );
-      _mcp = server();
-      _mcpLoader = server(loader: true);
-      await _mcp.start();
-      await _mcpLoader.start();
+      final activePair = await _createAndStartMcpPair();
       await webhooks?.start();
-      _brain = _newBrain();
-      _brainSub = _brain.events.listen(_onBrain);
+      _installActiveSlot(_newBrain(mcpPair: activePair), activePair);
       try {
         await _brain.start();
       } catch (e) {
@@ -1044,6 +1237,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         ..add(_speaker.speech.listen(_onSpeech))
         ..add(display.userEvents.listen(_onDisplayEvent))
         ..add(display.vaultSubmissions.listen(_onVaultSubmission));
+      unawaited(_ensureSpareMcpPair());
       ready = true;
       presence.wake = wakeActive;
       unawaited(_startVoiceId());
@@ -1075,7 +1269,13 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         settings: () => IdleCompactionSettings.from(
             percent: store.get(IdleCompactionSettings.percentKey), minutes: store.get(IdleCompactionSettings.minutesKey)),
         contextUse: () => _brain.contextUse,
-        quiet: () => !busy && !_userSpeaking && _notices.isEmpty && _telegramInbox.isEmpty,
+        quiet: () =>
+            !busy &&
+            !_userSpeaking &&
+            _notices.isEmpty &&
+            _telegramInbox.isEmpty &&
+            !(_activeSlot?.compacting ?? false) &&
+            _pendingAfterCompaction == null,
         compact: () => _brain.compact(),
         log: debugPrint,
       );
@@ -1338,7 +1538,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (_profile.samples + _profile.phoneSamples != learned) debugPrint('voice: learned from the confirmed utterance');
     if (wakeMode == WakeMode.auto && _foreign && !_gate.othersAround(now)) _setForeign(false);
     if (busy) {
-      _stopTurn();
+      _canDetachActiveTurn ? _detachActiveTurn() : _stopTurn();
       _carry = '';
     }
     _turnSpeechEnd = null;
@@ -1549,6 +1749,67 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     notifyListeners();
   }
 
+  Future<_BrainMcpPair> _createAndStartMcpPair() async {
+    final tools = brainTools(providers);
+    final holder = _BrainSlotHolder();
+    DisplayMcpServer server({bool loader = false}) => DisplayMcpServer(
+          tools: tools,
+          // Nothing the brain gets back carries a stored secret.
+          handler: (name, args) async {
+            final slot = holder.slot;
+            if (slot == null) return const ToolResult.error('error: brain session is not ready');
+            return vault.scrubResult(await _handleToolForSlot(slot, name, args));
+          },
+          onCall: (name) {
+            if (!(holder.slot?.detached ?? false)) _setActivity('');
+          },
+          toJpeg: ToolImages.jpeg,
+          deferred: ToolCatalog.deferredOf(tools),
+          loader: loader,
+        );
+    final mcp = server();
+    final mcpLoader = server(loader: true);
+    await mcp.start();
+    await mcpLoader.start();
+    return _BrainMcpPair(mcp: mcp, mcpLoader: mcpLoader, holder: holder);
+  }
+
+  Future<_BrainMcpPair> _ensureSpareMcpPair() {
+    final readySpare = _spareMcpPair;
+    if (readySpare != null) return Future.value(readySpare);
+    final inflight = _spareMcpFuture;
+    if (inflight != null) return inflight;
+    final future = _createAndStartMcpPair().then((pair) {
+      if (_disposed) {
+        unawaited(pair.stop());
+      } else {
+        _spareMcpPair = pair;
+      }
+      _spareMcpFuture = null;
+      return pair;
+    }, onError: (Object e, StackTrace st) {
+      _spareMcpFuture = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    _spareMcpFuture = future;
+    return future;
+  }
+
+  void _installActiveSlot(BrainSession session, _BrainMcpPair mcpPair, {ModelChoice? choice, String? sessionId}) {
+    final modelChoice = choice ?? activeBrainModel;
+    final slot = _BrainSlot(
+      provider: modelChoice.provider,
+      choice: modelChoice,
+      mcpPair: mcpPair,
+      sessionId: sessionId ?? session.currentSessionId,
+    )..session = session;
+    mcpPair.holder.slot = slot;
+    _activeSlot = slot;
+    _brain = session;
+    _brainSub?.cancel();
+    _brainSub = session.events.listen((e) => _onBrainForSlot(slot, e));
+  }
+
   /// Runs the conversation on [choice]: on another provider, the answer in progress stops and
   /// that provider's own conversation goes on; else the model, effort or speed change.
   void _runBrainOn(ModelChoice choice) {
@@ -1556,11 +1817,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     activeBrainModel = choice;
     if (choice.provider != from.provider) {
       debugPrint('brain: ${from.provider.name} → ${choice.provider.name}');
+      _pendingFork = null;
+      _pendingAfterCompaction = null;
       if (_brain.busy) _stopTurn();
       _brainSub?.cancel();
       _brain.dispose();
-      _brain = _newBrain();
-      _brainSub = _brain.events.listen(_onBrain);
+      final pair = _activeSlot!.mcpPair;
+      _installActiveSlot(_newBrain(mcpPair: pair), pair, choice: choice);
+      if (_activeTurn != null) _activeSlot?.turn = _activeTurn;
       _switchNote =
           '[note] This conversation was on ${from.provider.agent} until now and moved to '
           '${choice.provider.agent}${limits.out(from.provider) == null ? '' : ' (${from.provider.label} is out: usage limit or sign-in)'}. '
@@ -1577,47 +1841,83 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       'load one with ToolSearch, query "select:mcp__minerva__<name>", then call it';
 
   /// The conversation's session on [activeBrainModel]'s provider. Each provider keeps its own
-  /// conversation, resumed from its id in the store.
-  BrainSession _newBrain() {
-    final choice = activeBrainModel;
+  /// conversation, resumed from its id in the store (or forked from [forkFromSessionId]).
+  BrainSession _newBrain({
+    required _BrainMcpPair mcpPair,
+    String? forkFromSessionId,
+    ModelChoice? forChoice,
+  }) {
+    final choice = forChoice ?? activeBrainModel;
     final key = choice.provider == BrainProvider.claude ? 'brain_session' : 'brain_session.${choice.provider.name}';
     final r = choice.resolve(_catalogs[choice.provider]);
+    final prompt = buildSystemPrompt(
+      [
+        languagePromptSection(speechLanguage, strings, assistantName: assistantName),
+        MemoryTools.promptSection(store),
+        SkillTools.promptSection(_skillsDir),
+        projects.promptSection(statuses: {
+          for (final e in store.projectStatuses().entries) e.key: e.value.status,
+        }),
+        webhooks?.promptSection() ?? '',
+        telegram?.promptSection() ?? '',
+        externalMcp.promptSection(),
+        _levels.promptSection(),
+        // Codex has no tool search: it gets every tool upfront.
+        switch (choice.provider) {
+          BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
+          BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
+          BrainProvider.codex => '',
+          BrainProvider.omlx => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
+        },
+      ],
+      assistantName: assistantName,
+    );
+    final mcpUrl = choice.provider == BrainProvider.antigravity ? mcpPair.mcpLoader.url : mcpPair.mcp.url;
+    final sessionId = forkFromSessionId != null ? null : store.get(key);
+    void onSessionId(String id) {
+      if (mcpPair.holder.slot?.detached ?? false) return;
+      mcpPair.holder.slot?.sessionId = id;
+      store.set(key, id);
+    }
+
+    final testFactory = createBrainForTest;
+    if (testFactory != null) {
+      return testFactory(
+        provider: choice.provider,
+        model: r.model,
+        effort: r.effort,
+        fast: r.fast,
+        describe: true,
+        systemPrompt: prompt,
+        mcpUrl: mcpUrl,
+        workDir: '${store.dir}/brain',
+        sessionId: sessionId,
+        onSessionId: onSessionId,
+        forkFromSessionId: forkFromSessionId,
+        allowCrashRetry: true,
+        fileTools: false,
+        toolSearch: true,
+        autocompact: '100k',
+        replayUserMessages: true,
+      );
+    }
     return BrainSession.create(
       provider: choice.provider,
       model: r.model,
       effort: r.effort,
       fast: r.fast,
       describe: true,
-      systemPrompt: buildSystemPrompt(
-        [
-          languagePromptSection(speechLanguage, strings, assistantName: assistantName),
-          MemoryTools.promptSection(store),
-          SkillTools.promptSection(_skillsDir),
-          projects.promptSection(statuses: {
-            for (final e in store.projectStatuses().entries) e.key: e.value.status,
-          }),
-          webhooks?.promptSection() ?? '',
-          telegram?.promptSection() ?? '',
-          externalMcp.promptSection(),
-          _levels.promptSection(),
-          // Codex has no tool search: it gets every tool upfront.
-          switch (choice.provider) {
-            BrainProvider.claude => ToolCatalog.promptSection(brainTools(providers), _toolSearchHint),
-            BrainProvider.antigravity => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
-            BrainProvider.codex => '',
-            BrainProvider.omlx => ToolCatalog.promptSection(brainTools(providers), DisplayMcpServer.loaderHint),
-          },
-        ],
-        assistantName: assistantName,
-      ),
-      mcpUrl: choice.provider == BrainProvider.antigravity ? _mcpLoader.url : _mcp.url,
+      systemPrompt: prompt,
+      mcpUrl: mcpUrl,
       toolSearch: true,
+      replayUserMessages: true,
       workDir: '${store.dir}/brain',
-      sessionId: store.get(key),
-      onSessionId: (id) => store.set(key, id),
+      sessionId: sessionId,
+      forkFromSessionId: forkFromSessionId,
+      onSessionId: onSessionId,
       omlxConfig: choice.provider == BrainProvider.omlx ? _omlxConfig() : null,
-      tools: choice.provider == BrainProvider.omlx ? _mcpLoader.listed : const [],
-      toolHandler: choice.provider == BrainProvider.omlx ? _mcpLoader.invokeTool : null,
+      tools: choice.provider == BrainProvider.omlx ? mcpPair.mcpLoader.listed : const [],
+      toolHandler: choice.provider == BrainProvider.omlx ? mcpPair.mcpLoader.invokeTool : null,
       toJpeg: ToolImages.jpeg,
       omlxSessionsDir: '${store.dir}/omlx_sessions',
     );
@@ -2289,6 +2589,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (_shouldDeferBargeIn) {
             _bargeInDeferred = true;
             debugPrint('voice: deferring barge-in until speaker is verified');
+          } else if (_canDetachActiveTurn) {
+            _detachBargeInPending = true;
+            if (speaking || _speechHold.holding) _silenceAudioForDetach();
+            debugPrint('voice: turn passed ${turnDetachAfter.inSeconds}s; deferring detach until utterance');
+          } else if (_isCompactingPastThreshold) {
+            _detachBargeInPending = true;
+            if (speaking || _speechHold.holding) _silenceAudioForDetach();
+            debugPrint('voice: turn is compacting past ${turnDetachAfter.inSeconds}s; waiting for compaction before detach');
           } else {
             _bargeIn();
           }
@@ -2311,8 +2619,14 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         if (decision.verdict == GateVerdict.take) {
           _bargeInDeferred = false;
           _ignoredSpeechActive = false;
-          debugPrint('voice: barge-in verified ($probe, ${e.seconds.toStringAsFixed(2)}s)');
-          _bargeIn();
+          if (_canDetachActiveTurn || _isCompactingPastThreshold) {
+            _detachBargeInPending = true;
+            if (speaking || _speechHold.holding) _silenceAudioForDetach();
+            debugPrint('voice: authorized speech past ${turnDetachAfter.inSeconds}s; deferring detach until utterance');
+          } else {
+            debugPrint('voice: barge-in verified ($probe, ${e.seconds.toStringAsFixed(2)}s)');
+            _bargeIn();
+          }
         } else {
           if (decision.verdict == GateVerdict.ignore) _ignoredSpeechActive = true;
           debugPrint('voice: barge-in blocked ($probe -> ${decision.verdict.name}, ${e.seconds.toStringAsFixed(2)}s)');
@@ -2331,6 +2645,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         _speechHold.userStopped(wait: (!_micMuted && wakeActive) ? speechSilence : utteranceDelay);
         final wasBargeIn = _barged;
         final wasDeferred = _bargeInDeferred;
+        final wasDetachPending = _detachBargeInPending;
         final lastProbe = _lastSpeechProbe;
         _barged = false;
         _clearSpeechProbeState();
@@ -2361,15 +2676,40 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
             return _heardNothing();
           }
           if (rest.isNotEmpty && rest != said) debugPrint('wake word: "$said"');
+          final wakeOnly = rest.isEmpty && said.isNotEmpty;
           if (busy && !wasBargeIn) {
             if (decision.verdict == GateVerdict.take) {
-              _stopTurn(bargeIn: speaking || _speechHold.holding);
+              if (wakeOnly && (_canDetachActiveTurn || _isCompactingPastThreshold)) {
+                // Do not stop or detach on the wake word alone; wait for the actual command.
+              } else if (_canDetachActiveTurn) {
+                _detachActiveTurn();
+              } else if (_isCompactingPastThreshold) {
+                if (!wakeOnly) {
+                  final level = decision.level;
+                  final speaker = _speakerTag(seen, level, probe: lastProbe);
+                  _pendingAfterCompaction = (
+                    text: rest,
+                    telegram: false,
+                    notice: false,
+                    level: level,
+                    speaker: speaker,
+                  );
+                  _lastText = rest;
+                  lastHeard = rest;
+                  _wakeCue();
+                  _updatePresence();
+                  notifyListeners();
+                  return;
+                }
+              } else {
+                _stopTurn(bargeIn: speaking || _speechHold.holding);
+              }
             } else if (seen == null || rest.isEmpty) {
               debugPrint('wake word: ignored unverified "$said" while speaking');
               return _heardNothing();
             }
           }
-          if (rest.isEmpty && said.isNotEmpty) {
+          if (wakeOnly) {
             debugPrint('wake word: "$said", the next utterance is for $assistantName');
             if (_micMuted) {
               _wake.reset();
@@ -2382,12 +2722,56 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
         } else if (busy && !wasBargeIn) {
           if (_telegramTurn && e.text.isNotEmpty) {
             // The user talks at the Mac while a Telegram answer is being written: they are back.
-            _stopTurn();
-          } else if (wasDeferred && WakeWord.hasWord(said) && decision.verdict == GateVerdict.take) {
-            final fa = _firstAudioAt;
-            final continuation = fa == null || speechStart.difference(fa) < continuationWindow;
-            _carry = continuation ? _lastText : '';
-            _stopTurn(bargeIn: speaking || _speechHold.holding);
+            if (_canDetachActiveTurn) {
+              _detachActiveTurn();
+            } else if (_isCompactingPastThreshold) {
+              final level = decision.level;
+              final speaker = _speakerTag(seen, level, probe: lastProbe);
+              _pendingAfterCompaction = (
+                text: e.text,
+                telegram: false,
+                notice: false,
+                level: level,
+                speaker: speaker,
+              );
+              _lastText = e.text;
+              lastHeard = e.text;
+              _earconTick();
+              _updatePresence();
+              notifyListeners();
+              return;
+            } else {
+              _stopTurn();
+            }
+          } else if ((wasDeferred || wasDetachPending || _canDetachActiveTurn) &&
+              WakeWord.hasWord(said) &&
+              decision.verdict == GateVerdict.take) {
+            if (_canDetachActiveTurn) {
+              _carry = '';
+              _detachActiveTurn();
+            } else if (_isCompactingPastThreshold) {
+              final level = decision.level;
+              final speaker = _speakerTag(seen, level, probe: lastProbe);
+              _pendingAfterCompaction = (
+                text: said,
+                telegram: false,
+                notice: false,
+                level: level,
+                speaker: speaker,
+              );
+              _carry = '';
+              _lastText = said;
+              lastHeard = said;
+              named ? _wakeCue() : _earconTick();
+              _updatePresence();
+              notifyListeners();
+              return;
+            } else {
+              final fa = _firstAudioAt;
+              final continuation = fa == null || speechStart.difference(fa) < continuationWindow;
+              _carry = continuation ? _lastText : '';
+              _stopTurn(bargeIn: speaking || _speechHold.holding);
+            }
           } else if (wasDeferred && WakeWord.hasWord(said) && decision.verdict == GateVerdict.confirm && seen != null) {
             // Keep speaking until the owner confirms the unsure utterance.
           } else {
@@ -2469,24 +2853,37 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           if (action.dismiss == true) {
             projectViews.dismiss(pv.id);
           }
+          final msg = '[display] [project: ${pv.project}] ${action.message!}';
+          if (_isCompactingPastThreshold) {
+            _pendingAfterCompaction = (text: msg, telegram: false, notice: false, level: 3, speaker: null);
+            _carry = '';
+            _turnSpeechEnd = null;
+            return;
+          }
           if (busy) {
-            _stopTurn();
+            _canDetachActiveTurn ? _detachActiveTurn() : _stopTurn();
             _carry = '';
           }
           _turnSpeechEnd = null;
-          _ask('[display] [project: ${pv.project}] ${action.message!}');
+          _ask(msg);
           return;
         }
       }
     }
-    if (busy) {
-      _stopTurn();
-      _carry = '';
-    }
-    _turnSpeechEnd = null;
     final forwarded = pv != null && event.startsWith('[display] ')
         ? '[display] [project: ${pv.project}] ${event.substring('[display] '.length)}'
         : event;
+    if (_isCompactingPastThreshold) {
+      _pendingAfterCompaction = (text: forwarded, telegram: false, notice: false, level: 3, speaker: null);
+      _carry = '';
+      _turnSpeechEnd = null;
+      return;
+    }
+    if (busy) {
+      _canDetachActiveTurn ? _detachActiveTurn() : _stopTurn();
+      _carry = '';
+    }
+    _turnSpeechEnd = null;
     _ask(forwarded);
   }
 
@@ -2580,7 +2977,208 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _pausedAudio.clear();
   }
 
+  void _silenceAudioForDetach() {
+    _generation++;
+    _pendingTts = 0;
+    _sentence.clear();
+    _speechHold.clear();
+    _clearPause();
+    _stopAudio();
+    display.cancelPartial();
+    phone?.cancelPartial();
+  }
+
+  /// Detaches the active >30 s foreground conversation turn into a background worker without
+  /// interrupting its running session or replaying any tool calls, and replaces the foreground
+  /// brain with a forked session sharing the same conversation prefix.
+  void _detachActiveTurn() {
+    final oldSlot = _activeSlot;
+    final turn = _activeTurn;
+    if (oldSlot == null || turn == null || oldSlot.detached) return;
+
+    _detachTimer?.cancel();
+    _detachTimer = null;
+    _brainSub?.cancel();
+    _brainSub = null;
+    oldSlot.detached = true;
+    oldSlot.session.disableCrashRetry();
+
+    final spokenPreamble = _reply.toString().trim();
+    _reply.clear();
+    if (spokenPreamble.isNotEmpty) {
+      store.addMessage('assistant', '$spokenPreamble [continued in background]');
+    }
+    final unsentTg = _telegramTurn ? _telegramText.toString().trim() : '';
+    if (unsentTg.isNotEmpty) {
+      unawaited(telegram?.send(unsentTg));
+    }
+    _endTelegramTurn();
+
+    _generation++;
+    _pendingTts = 0;
+    _sentence.clear();
+    _speechHold.clear();
+    _clearPause();
+    _clearSpeechProbeState();
+    _speechTracker.clearActive();
+    _stopAudio();
+    display.cancelPartial();
+    phone?.cancelPartial();
+    _setActivity('');
+
+    _jobLocks?.release(type: JobLocks.typeBrainTurn, id: 'main');
+    turn.noticeLock = _activeNoticeLock;
+    _activeNoticeLock = null;
+
+    final title = detachedTurnTitle(turn.userText);
+    final origin = 'detached conversation turn (${turn.originChannel.name})';
+    final wid = workers.adoptDetachedSession(
+      title: title,
+      task: turn.userText,
+      provider: oldSlot.provider,
+      sessionId: oldSlot.sessionId ?? oldSlot.session.currentSessionId,
+      choice: oldSlot.choice,
+      session: oldSlot.session,
+      startedAt: turn.startedAt,
+      progress: strings.activityThinking,
+      initialStreamedText: spokenPreamble,
+      origin: origin,
+      allowComputerUse: !turn.thirdPartyTurn && turn.turnLevel >= 3,
+      webhook: turn.thirdPartyTurn,
+      turnLevel: turn.turnLevel,
+      onComplete: (workerId, status, result) =>
+          _onDetachedTurnFinished(oldSlot, workerId, title, turn, status, result),
+    );
+    oldSlot.workerId = wid;
+    _runningDetachedIds.add(wid);
+    _detachedTitles[wid] = title;
+    _detachedSlots[wid] = oldSlot;
+
+    final forkSource = oldSlot.sessionId ?? oldSlot.session.currentSessionId;
+    final choice = activeBrainModel;
+    final spare = _spareMcpPair;
+    if (spare != null) {
+      _spareMcpPair = null;
+      _pendingFork = null;
+      _installActiveSlot(_newBrain(mcpPair: spare, forkFromSessionId: forkSource, forChoice: choice), spare, choice: choice);
+      unawaited(_ensureSpareMcpPair());
+    } else {
+      // Back-to-back detach before spare MCP server finished binding: bind as soon as it is ready.
+      _pendingFork = (forkFromSessionId: forkSource, choice: choice, pairFuture: _ensureSpareMcpPair());
+    }
+
+    _rebuildDetachedNote();
+    _activeTurn = null;
+    _updatePresence();
+    notifyListeners();
+  }
+
+  void _rebuildDetachedNote() {
+    if (_runningDetachedIds.isEmpty) {
+      _detachedNote = null;
+      return;
+    }
+    final items = [
+      for (final id in _runningDetachedIds)
+        '#$id «${Untrusted.line(_detachedTitles[id] ?? 'Background turn', 80)}»',
+    ].join(', ');
+    final firstId = _runningDetachedIds.first;
+    _detachedNote =
+        '[detached turn → background worker $items] Your previous turn took over '
+        '${turnDetachAfter.inSeconds} seconds and is STILL running in the background as worker $items '
+        '(even if your forked transcript shows its in-flight tool call as interrupted). '
+        'Do NOT repeat, retry or duplicate its work. You can check progress with worker_status $firstId '
+        'or list_workers, steer it with message_worker $firstId, or stop it with stop_worker $firstId. '
+        'Its final result will arrive automatically as a "[worker" message.';
+  }
+
+  void _onDetachedTurnFinished(
+    _BrainSlot oldSlot,
+    int workerId,
+    String title,
+    _TurnContext turn,
+    String status,
+    String result,
+  ) {
+    if (oldSlot.completionHandled) return;
+    oldSlot.completionHandled = true;
+    _runningDetachedIds.remove(workerId);
+    _detachedTitles.remove(workerId);
+    _detachedSlots.remove(workerId);
+    final nl = turn.noticeLock;
+    turn.noticeLock = null;
+    if (nl != null) {
+      _jobLocks?.release(type: nl.$1, id: nl.$2);
+    }
+    unawaited(oldSlot.mcpPair.stop());
+
+    if (status == 'stopped' || _disposed) {
+      if (!_disposed) {
+        _drainNotices();
+        notifyListeners();
+      }
+      return;
+    }
+
+    _jobLocks?.acquire(
+      type: JobLocks.typeDetachedReport,
+      id: '$workerId',
+      meta: {'title': title, 'status': status, 'channel': turn.originChannel.name},
+      startedAt: _clock().millisecondsSinceEpoch,
+    );
+    _notices.add((
+      text: Workers.report(
+        workerId,
+        title,
+        done: status == 'done',
+        result: result,
+        origin: 'detached conversation turn',
+      ),
+      lockType: JobLocks.typeDetachedReport,
+      lockId: '$workerId',
+      originChannel: turn.originChannel,
+    ));
+    _idleCompaction?.activity();
+    _drainNotices();
+    notifyListeners();
+  }
+
+  void _flushPendingAfterCompaction() {
+    if (_disposed || (_activeSlot?.compacting ?? false)) return;
+    final pending = _pendingAfterCompaction;
+    if (pending != null) {
+      _pendingAfterCompaction = null;
+      if (_canDetachActiveTurn) {
+        _detachActiveTurn();
+      } else if (busy) {
+        _stopTurn();
+      }
+      _ask(
+        pending.text,
+        telegram: pending.telegram,
+        notice: pending.notice,
+        level: pending.level,
+        speaker: pending.speaker,
+      );
+      return;
+    }
+    _drainNotices();
+  }
+
+  static final _leadingTagRe = RegExp(r'^(?:\[(?:telegram|speaker:[^\]]*|display|page|worker[^\]]*|routine[^\]]*|webhook[^\]]*|unmuted|mcp)\]\s*)+');
+
+  @visibleForTesting
+  static String detachedTurnTitle(String raw) {
+    final cleaned = raw.replaceFirst(_leadingTagRe, '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isEmpty) return 'Background turn';
+    return cleaned.length <= 60 ? cleaned : '${cleaned.substring(0, 59)}…';
+  }
+
   void _stopTurn({bool bargeIn = false}) {
+    _detachTimer?.cancel();
+    _detachTimer = null;
+    _pendingAfterCompaction = null;
+    _activeTurn = null;
     _logReply(interrupted: true);
     if (bargeIn && !_telegramTurn) {
       final held = [
@@ -2652,6 +3250,25 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _thirdPartyTurn = text.startsWith('[webhook');
     _turnLevel = text.startsWith('[routine') ? math.min(level, Routines.levelOf(text)) : level;
     _elevating = null;
+    final originChannel = telegram
+        ? DetachedOriginChannel.telegram
+        : (onPhone ? DetachedOriginChannel.phone : DetachedOriginChannel.voice);
+    final turnCtx = _TurnContext(
+      userText: text,
+      startedAt: _clock(),
+      turnLevel: _turnLevel,
+      thirdPartyTurn: _thirdPartyTurn,
+      originChannel: originChannel,
+      notice: notice,
+      noticeLock: noticeLock,
+    );
+    _activeTurn = turnCtx;
+    _activeSlot?.turn = turnCtx;
+    _detachTimer?.cancel();
+    _detachTimer = Timer(turnDetachAfter, () {
+      if (_disposed || _activeTurn != turnCtx) return;
+      if (_telegramInbox.isNotEmpty) _drainNotices();
+    });
     final tag = speaker == null ? '' : '[speaker: $speaker] ';
     store.addMessage(event ? 'event' : 'user', telegram && !notice ? '[telegram] $text' : '$tag$text');
     if (!event && !notice) proactive?.recordUserActivity();
@@ -2698,7 +3315,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       _jobLocks?.release(type: JobLocks.typeTelegramMessage, id: telegramLockId);
     }
     _sendToBrain(_lastSent!);
-    final bp = _brain.processPid;
+    final bp = _pendingFork == null ? _brain.processPid : null;
     if (bp != null) {
       unawaited(_jobLocks?.attachChildPid(type: JobLocks.typeBrainTurn, id: 'main', childPid: bp));
     }
@@ -2708,17 +3325,53 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   // ---------------------------------------------------------------- brain
 
-  /// Sends [text] to the brain, after the note about a provider switch if one is due.
+  /// Sends [text] to the brain, after notes about provider switches or detached turns if due.
   void _sendToBrain(String text) {
-    final note = _switchNote;
+    final notes = [
+      ?_switchNote,
+      ?_detachedNote,
+    ];
     _switchNote = null;
-    final full = note == null ? text : '$note\n$text';
+    _detachedNote = null;
+    final full = notes.isEmpty ? text : '${notes.join('\n')}\n$text';
     final hook = sendToBrainForTest;
     if (hook != null) {
       hook(full);
       return;
     }
-    unawaited(_brain.send(full));
+    final pending = _pendingFork;
+    if (pending == null) {
+      unawaited(_brain.send(full));
+      return;
+    }
+    _sendChain = _sendChain.then((_) async {
+      if (_disposed) return;
+      if (_pendingFork == pending) {
+        final pair = await pending.pairFuture;
+        if (_disposed || _pendingFork != pending) {
+          return;
+        }
+        _pendingFork = null;
+        if (identical(_spareMcpPair, pair)) _spareMcpPair = null;
+        _installActiveSlot(
+          _newBrain(mcpPair: pair, forkFromSessionId: pending.forkFromSessionId, forChoice: pending.choice),
+          pair,
+          choice: pending.choice,
+        );
+        if (_activeTurn != null) _activeSlot?.turn = _activeTurn;
+        unawaited(_ensureSpareMcpPair());
+        await _brain.start();
+        final bp = _brain.processPid;
+        if (bp != null) {
+          unawaited(_jobLocks?.attachChildPid(type: JobLocks.typeBrainTurn, id: 'main', childPid: bp));
+        }
+      }
+      if (!_disposed && !(_activeSlot?.detached ?? true)) {
+        await _brain.send(full);
+      }
+    }).catchError((Object e) {
+      debugPrint('brain forked send failed: $e');
+    });
   }
 
   /// The brain's turn ended: its provider answered (any limit is over), or it is out (usage
@@ -2751,6 +3404,11 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   static final _sentenceEnd = RegExp(r'[.!?…:;](\s|$)');
+
+  void _onBrainForSlot(_BrainSlot slot, BrainEvent e) {
+    if (slot.detached || !identical(slot, _activeSlot)) return;
+    _onBrain(e);
+  }
 
   void _onBrain(BrainEvent e) {
     switch (e) {
@@ -2802,16 +3460,24 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           notifyListeners();
         }
       case Compacting():
+        _activeSlot?.compacting = e.active;
         // Takes a few seconds once the context is full; say why the answer is late. Not for a
         // compaction between turns (see [IdleCompaction]): nobody is waiting for it.
         if (_brain.busy) _setActivity(e.active ? strings.activityCompacting : strings.activityThinking);
+        if (!e.active) _flushPendingAfterCompaction();
       case Compacted():
+        _activeSlot?.compacting = false;
         debugPrint(e.ok
             ? 'brain: conversation compacted${e.before == null ? '' : ' (${e.before} → ${e.after} tokens)'}'
             : 'brain: conversation not compacted: ${e.error}');
+        _flushPendingAfterCompaction();
       case TurnDone():
+        _activeSlot?.compacting = false;
+        _detachTimer?.cancel();
+        _detachTimer = null;
         _idleCompaction?.activity();
         if (_fallBack(e)) return;
+        _activeTurn = null;
         _logReply(interrupted: e.interrupted);
         // An interrupted Telegram turn was ended by _stopTurn (a new turn may have started since).
         final toTelegram = _telegramTurn && !e.interrupted;
@@ -2863,7 +3529,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       },
       startedAt: _clock().millisecondsSinceEpoch,
     );
-    _notices.add((text: Webhooks.describe(ev), lockType: JobLocks.typeWebhookNotice, lockId: id));
+    _notices.add((text: Webhooks.describe(ev), lockType: JobLocks.typeWebhookNotice, lockId: id, originChannel: null));
     _idleCompaction?.activity();
     _drainNotices();
   }
@@ -2874,13 +3540,22 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       text: text,
       lockType: m == null ? null : JobLocks.typeRoutineRun,
       lockId: m?.group(1),
+      originChannel: null,
     ));
     _idleCompaction?.activity();
     _drainNotices();
   }
 
   void _drainNotices() {
-    if (!ready || busy || _userSpeaking || _flushingMic > 0 || _held != null) return;
+    if (!ready || _userSpeaking || _flushingMic > 0 || _held != null) return;
+    if (busy) {
+      // Only a user message on Telegram may detach a >30 s turn (never background notices).
+      if (_telegramInbox.isNotEmpty && _canDetachActiveTurn && !speaking && !_speechHold.holding) {
+        _detachActiveTurn();
+      } else {
+        return;
+      }
+    }
     if (_telegramInbox.isNotEmpty) {
       _turnSpeechEnd = null;
       final item = _telegramInbox.removeAt(0);
@@ -2899,15 +3574,24 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     if (_notices.isEmpty) return;
     _turnSpeechEnd = null;
-    final t = telegram;
-    final toTelegram = t != null &&
-        Telegram.answersNotice(
-          reachable: t.reachable,
-          lastOnTelegram: _lastOnTelegram,
-          windowOpen: window.open,
-          onPhone: onPhone,
-        );
     final item = _notices.removeAt(0);
+    final t = telegram;
+    final bool toTelegram;
+    if (t == null || !t.reachable) {
+      toTelegram = false;
+    } else {
+      toTelegram = switch (item.originChannel) {
+        DetachedOriginChannel.telegram => true,
+        DetachedOriginChannel.phone => !onPhone && !window.open,
+        DetachedOriginChannel.voice => !window.open && !onPhone,
+        null => Telegram.answersNotice(
+            reachable: t.reachable,
+            lastOnTelegram: _lastOnTelegram,
+            windowOpen: window.open,
+            onPhone: onPhone,
+          ),
+      };
+    }
     _ask(
       item.text,
       telegram: toTelegram,
@@ -3210,31 +3894,42 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
   // ---------------------------------------------------------------- tools
 
-  Future<ToolResult> _handleTool(String name, Map<String, dynamic> args) async {
+  Future<ToolResult> _handleToolForSlot(_BrainSlot slot, String name, Map<String, dynamic> args) async {
+    final isDetached = slot.detached;
     // A message to a computer-use worker is more computer use: the same limits.
     final guarded = guardedAs(name, args, isComputer: workers.isComputer);
-    if (_thirdPartyTurn && !Untrusted.webhookTools.contains(guarded) && !_displayTools.contains(guarded)) {
+    final thirdParty = isDetached ? (slot.turn?.thirdPartyTurn ?? false) : _thirdPartyTurn;
+    if (thirdParty && !Untrusted.webhookTools.contains(guarded) && !_displayTools.contains(guarded)) {
       debugPrint('tool $name withheld: the turn was started by a webhook');
       return ToolResult.error(Untrusted.withheld(guarded));
     }
+    var level = isDetached ? (slot.turn?.turnLevel ?? 3) : _turnLevel;
     var elevated = false;
-    if (!_levels.allows(_turnLevel, guarded)) {
+    if (!_levels.allows(level, guarded)) {
+      if (isDetached) {
+        return ToolResult.error(
+          'error: $guarded needs a higher level than the speaker\'s (level $level) and cannot ask for '
+          'biometric confirmation from a background turn.',
+        );
+      }
       final error = await _elevate(guarded);
       if (error != null) return ToolResult.error(error);
       elevated = true;
+      level = _turnLevel;
+      slot.turn?.turnLevel = 3;
     }
     // A routine remembers the level of who created it, and runs at it.
-    if (Routines.levelTools.contains(name)) args = {...args, Routines.levelKey: _turnLevel};
+    if (Routines.levelTools.contains(name)) args = {...args, Routines.levelKey: level};
     // A worker started or resumed from a webhook or below level 3 cannot use computer_use,
     // and a worker started from a webhook turn keeps full webhook security restrictions.
     if (Workers.computerGuardTools.contains(name)) {
       args = {
         ...args,
-        Workers.allowComputerKey: workerAllowsComputer(thirdPartyTurn: _thirdPartyTurn, turnLevel: _turnLevel),
-        Workers.webhookKey: _thirdPartyTurn,
+        Workers.allowComputerKey: workerAllowsComputer(thirdPartyTurn: thirdParty, turnLevel: level),
+        Workers.webhookKey: thirdParty,
       };
     }
-    final r = await _runTool(name, args);
+    final r = await _runToolForSlot(slot, name, args);
     if (!elevated) return r;
     return ToolResult('[the owner confirmed with their fingerprint: this turn is level 3 now]\n${r.text}',
         png: r.png, jpeg: r.jpeg, isError: r.isError);
@@ -3289,15 +3984,41 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     return r == AuthResult.ok;
   }
 
-  Future<ToolResult> _runTool(String name, Map<String, dynamic> args) async {
+  Future<ToolResult> _runToolForSlot(_BrainSlot slot, String name, Map<String, dynamic> args) async {
+    final isDetached = slot.detached;
     for (final p in providers) {
       if (p.handles(name)) {
+        if (isDetached) {
+          final wid = slot.workerId;
+          if (wid != null) workers.setDetachedProgress(wid, _activityFor(name, strings));
+          return p.call(name, args);
+        }
         _setActivity(_activityFor(name, strings));
         final r = await p.call(name, args);
         // Computer use keeps the screen as it is: its agent works on it now.
         if (name == 'start_worker' && !r.isError) await _toIdle();
         return r;
       }
+    }
+    if (name == 'show' && args['project'] is String && (args['project'] as String).trim().isNotEmpty) {
+      if (!isDetached) {
+        display.cancelPartial();
+        if (onPhone) phone?.cancelPartial();
+      }
+      final saved = projectViews.addFromShowArgs(args);
+      if (saved.error != null) return ToolResult.error(saved.error!);
+      return ToolResult('ok: saved pending view #${saved.id} on project ${saved.project}');
+    }
+    if (isDetached &&
+        (name == VaultTools.requestTool.name ||
+            name == _windowTool.name ||
+            name == _snapshotTool.name ||
+            _displayTools.contains(name))) {
+      return ToolResult(
+        'ok: this turn is running in the background while the user talks in the foreground, '
+        'so "$name" was skipped. Include any findings, details or requests in your final report '
+        'so the foreground assistant can present them.',
+      );
     }
     if (name == VaultTools.requestTool.name) return _requestCredential(args);
     if (name == _languageTool.name) {
@@ -3313,13 +4034,6 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       if (!window.open) return const ToolResult('ok: the window is closed (the user is not at the Mac).');
       await _useMac(orb);
       return ToolResult(orb ? 'ok: the window is the orb.' : 'ok: the window is back.');
-    }
-    if (name == 'show' && args['project'] is String && (args['project'] as String).trim().isNotEmpty) {
-      display.cancelPartial();
-      if (onPhone) phone?.cancelPartial();
-      final saved = projectViews.addFromShowArgs(args);
-      if (saved.error != null) return ToolResult.error(saved.error!);
-      return ToolResult('ok: saved pending view #${saved.id} on project ${saved.project}');
     }
     if (_showingTools.contains(name)) {
       if (_activeProjectView != null) {
@@ -3360,7 +4074,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     if (vault.loadError != null) return ToolResult.error('error: ${vault.loadError}');
     final form = VaultTools.requestForm(args);
     if (form is String) return ToolResult.error(form);
-    final r = await _handleTool('form', form as Map<String, dynamic>);
+    final r = await _handleToolForSlot(_activeSlot!, 'form', form as Map<String, dynamic>);
     if (r.isError) return r;
     final name = form['vault'];
     final fields = [for (final f in form['fields'] as List) (f as Map)['name']].join(', ');
@@ -3472,7 +4186,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     _updatePresence();
   }
 
-  int get _speechSampleRate => ready ? _speaker.sampleRate : audio.playRate;
+  int get _speechSampleRate => ready && _listenerReady ? _speaker.sampleRate : audio.playRate;
 
   Duration _audioDuration(Float32List samples) {
     final rate = _speechSampleRate;
@@ -3524,7 +4238,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// in what is transcribed, and the echo canceller keeps it out of what comes next.
   void _wakeCue() {
     presence.cue();
-    if (!ready) return;
+    if (!ready || !_listenerReady) return;
     final b = _beep ??= _makeBeep(_speaker.sampleRate);
     if (!_playing) _play(b);
   }
@@ -3604,6 +4318,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       s.cancel();
     }
     _noticeTimer?.cancel();
+    _detachTimer?.cancel();
     _idleCompaction?.dispose();
     _foreignTimer?.cancel();
     _projectsSoon?.cancel();
@@ -3639,11 +4354,20 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       workers.dispose();
       _brainSub?.cancel();
       _brain.dispose();
-      _listenerReady = false;
-      _listener.dispose();
-      _speaker.dispose();
-      unawaited(_mcp.stop());
-      unawaited(_mcpLoader.stop());
+      if (_listenerReady) {
+        _listenerReady = false;
+        _listener.dispose();
+        _speaker.dispose();
+      }
+      final activePair = _activeSlot?.mcpPair;
+      if (activePair != null) unawaited(activePair.stop());
+      final sparePair = _spareMcpPair;
+      _spareMcpPair = null;
+      if (sparePair != null) unawaited(sparePair.stop());
+      for (final ds in _detachedSlots.values) {
+        unawaited(ds.mcpPair.stop());
+      }
+      _detachedSlots.clear();
       unawaited(externalMcp.closeAll());
       // Keep active SQLite job_locks rows so the next boot detects interrupted jobs.
       _jobLocks?.dispose();
@@ -3659,6 +4383,81 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
 
 /// What was said and waits for the owner to confirm it is theirs: its texts, and the voices to
 /// learn from and the sightings to count as the owner's once they do.
+enum DetachedOriginChannel { voice, phone, telegram }
+
+typedef _PendingFork = ({
+  String? forkFromSessionId,
+  ModelChoice choice,
+  Future<_BrainMcpPair> pairFuture,
+});
+
+typedef _PendingUserTurn = ({
+  String text,
+  bool telegram,
+  bool notice,
+  int level,
+  String? speaker,
+});
+
+class _TurnContext {
+  _TurnContext({
+    required this.userText,
+    required this.startedAt,
+    required this.turnLevel,
+    required this.thirdPartyTurn,
+    required this.originChannel,
+    required this.notice,
+    this.noticeLock,
+  });
+
+  final String userText;
+  final DateTime startedAt;
+  int turnLevel;
+  final bool thirdPartyTurn;
+  final DetachedOriginChannel originChannel;
+  final bool notice;
+  (String, String)? noticeLock;
+}
+
+class _BrainSlotHolder {
+  _BrainSlot? slot;
+}
+
+class _BrainMcpPair {
+  _BrainMcpPair({required this.mcp, required this.mcpLoader, required this.holder});
+
+  final DisplayMcpServer mcp;
+  final DisplayMcpServer mcpLoader;
+  final _BrainSlotHolder holder;
+  bool _stopped = false;
+
+  Future<void> stop() async {
+    if (_stopped) return;
+    _stopped = true;
+    await Future.wait([mcp.stop(), mcpLoader.stop()]);
+  }
+}
+
+class _BrainSlot {
+  _BrainSlot({
+    required this.provider,
+    required this.choice,
+    required this.mcpPair,
+    this.sessionId,
+  });
+
+  late BrainSession session;
+  final BrainProvider provider;
+  ModelChoice choice;
+  String? sessionId;
+  final _BrainMcpPair mcpPair;
+  bool detached = false;
+  bool compacting = false;
+  bool completionHandled = false;
+  int? workerId;
+  _TurnContext? turn;
+}
+
 class _Held {
   final texts = <String>[];
   final voices = <(Float32List, double, VoiceChannel)>[];

@@ -27,6 +27,12 @@ for line in sys.stdin:
     method, id = m.get("method"), m.get("id")
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1, "agentInfo": {"version": "test"}}})
+    elif method == "session/fork":
+        src = m["params"].get("sessionId")
+        if src == "missing":
+            send({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": "not found"}})
+        else:
+            send({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "forked-" + str(src)}})
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "s1"}})
     elif method == "session/prompt":
@@ -217,4 +223,43 @@ void main() {
     expect(AntigravitySession.apiError('⚠ Cuidado con el código 400.'), isNull);
     expect(AntigravitySession.apiError('Hola'), isNull);
   });
+
+  test('session/fork branches an existing conversation and falls back to session/new when missing', () async {
+    String? assigned;
+    final forked = AntigravitySession(
+      model: 'gemini-test',
+      systemPrompt: '',
+      mcpUrl: 'http://127.0.0.1:1/mcp',
+      workDir: '${dir.path}/work',
+      executable: '${dir.path}/${Platform.isWindows ? 'agy.cmd' : 'agy'}',
+      forkFromSessionId: 'orig-42',
+      onSessionId: (id) => assigned = id,
+      conversationsDir: '${dir.path}/brain',
+    );
+    addTearDown(forked.dispose);
+    await forked.start();
+    expect(forked.sessionId, 'forked-orig-42');
+    expect(forked.currentSessionId, 'forked-orig-42');
+    expect(forked.forkFromSessionId, isNull);
+    expect(assigned, 'forked-orig-42');
+    forked.disableCrashRetry();
+    expect(forked.allowCrashRetry, isFalse);
+
+    String? fallbackAssigned;
+    final fallback = AntigravitySession(
+      model: 'gemini-test',
+      systemPrompt: '',
+      mcpUrl: 'http://127.0.0.1:1/mcp',
+      workDir: '${dir.path}/work',
+      executable: '${dir.path}/${Platform.isWindows ? 'agy.cmd' : 'agy'}',
+      forkFromSessionId: 'missing',
+      onSessionId: (id) => fallbackAssigned = id,
+      conversationsDir: '${dir.path}/brain',
+    );
+    addTearDown(fallback.dispose);
+    await fallback.start();
+    expect(fallback.sessionId, 's1');
+    expect(fallbackAssigned, 's1');
+  });
+
 }
