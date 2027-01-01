@@ -1147,6 +1147,8 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
           dir: '${store.dir}/telegram',
           offset: int.tryParse(store.get('telegram_offset') ?? '') ?? 0,
           onOffset: (o) => store.set('telegram_offset', '$o'),
+          assistantName: () => assistantName,
+          resolveReplyMessage: _resolveTelegramReplyMessage,
           onMessage: _onTelegram,
           // Same recognizer as the mic (started before polling begins).
           transcribe: (path) async => _listener.transcribe(await AudioFile.decode(path)),
@@ -3166,13 +3168,87 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   }
 
   static final _leadingTagRe = RegExp(r'^(?:\[(?:telegram|speaker:[^\]]*|display|page|worker[^\]]*|routine[^\]]*|webhook[^\]]*|unmuted|mcp)\]\s*)+');
+  static final _leadingTgBatchRe = RegExp(r'^\[Telegram message \d+/\d+\]\s*');
+  static final _leadingQuotedUntrustedRe = RegExp(
+    r'^\[replying to [^\n]+\]\s*<<<quoted message ([0-9a-f]+)\n[\s\S]*?\n>>>quoted message \1\s*',
+  );
+  static final _leadingQuotedTrustedRe = RegExp(
+    r'^\[replying to [^\n]+\]\n(?:(?:>[^\n]*|\[from message\])(?:\n|$))+\s*',
+  );
 
   @visibleForTesting
   static String detachedTurnTitle(String raw) {
-    final cleaned = raw.replaceFirst(_leadingTagRe, '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    var stripped = raw.replaceFirst(_leadingTagRe, '');
+    while (true) {
+      final next = stripped
+          .replaceFirst(_leadingTgBatchRe, '')
+          .replaceFirst(_leadingQuotedUntrustedRe, '')
+          .replaceFirst(_leadingQuotedTrustedRe, '')
+          .trimLeft();
+      if (next == stripped) break;
+      stripped = next;
+    }
+    var cleaned = stripped.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isEmpty) {
+      cleaned = raw.replaceFirst(_leadingTagRe, '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
     if (cleaned.isEmpty) return 'Background turn';
     return cleaned.length <= 60 ? cleaned : '${cleaned.substring(0, 59)}…';
   }
+
+  /// Resolves a replied-to Telegram message sent by Minerva: proactive proposal metadata first,
+  /// then in-memory sent full text ([cachedFullText]), then matching assistant history in [store].
+  @visibleForTesting
+  static String? resolveTelegramReplyFromStore(
+    Store store, {
+    int? messageId,
+    int? dateSeconds,
+    String? chunkText,
+    String? cachedFullText,
+  }) {
+    if (messageId != null) {
+      final p = store.proactiveProposalByTelegramMessageId(messageId);
+      if (p != null) {
+        final proj = p.project.isEmpty ? '' : ' (${p.project})';
+        return '[proactive proposal #${p.id}$proj, status: ${p.status}] ${p.title}\n${p.why}\nPrompt: ${p.prompt}';
+      }
+    }
+    final cached = cachedFullText?.trim();
+    if (cached != null && cached.isNotEmpty) return cached;
+    final chunk = chunkText?.trim() ?? '';
+    if (chunk.isEmpty) return null;
+    final normChunk = chunk.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normChunk.isEmpty) return null;
+    final aroundMs = (dateSeconds != null && dateSeconds > 0) ? dateSeconds * 1000 : null;
+    for (final candidate in store.candidateAssistantMessages(aroundMs: aroundMs)) {
+      if (candidate.length <= chunk.length) continue;
+      for (final part in TelegramFormat.chunks(candidate)) {
+        final plainPart = TelegramFormat.plainTextFromMarkdown(part).replaceAll(RegExp(r'\s+'), ' ').trim();
+        final rawPart = part.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (plainPart == normChunk || rawPart == normChunk) return candidate;
+      }
+      if (normChunk.length >= 24) {
+        final plainAll = TelegramFormat.plainTextFromMarkdown(candidate).replaceAll(RegExp(r'\s+'), ' ').trim();
+        final rawAll = candidate.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (plainAll.contains(normChunk) || rawAll.contains(normChunk)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  String? _resolveTelegramReplyMessage({
+    int? messageId,
+    int? dateSeconds,
+    String? chunkText,
+    String? cachedFullText,
+  }) =>
+      resolveTelegramReplyFromStore(
+        store,
+        messageId: messageId,
+        dateSeconds: dateSeconds,
+        chunkText: chunkText,
+        cachedFullText: cachedFullText,
+      );
 
   void _stopTurn({bool bargeIn = false}) {
     _detachTimer?.cancel();
@@ -3236,6 +3312,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     int level = 3,
     String? speaker,
     String? telegramLockId,
+    List<String> telegramLockIds = const [],
     (String, String)? noticeLock,
   }) {
     final testAsk = askForTest;
@@ -3313,6 +3390,9 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     );
     if (telegramLockId != null) {
       _jobLocks?.release(type: JobLocks.typeTelegramMessage, id: telegramLockId);
+    }
+    for (final id in telegramLockIds) {
+      _jobLocks?.release(type: JobLocks.typeTelegramMessage, id: id);
     }
     _sendToBrain(_lastSent!);
     final bp = _pendingFork == null ? _brain.processPid : null;
@@ -3558,8 +3638,18 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     }
     if (_telegramInbox.isNotEmpty) {
       _turnSpeechEnd = null;
-      final item = _telegramInbox.removeAt(0);
-      _ask(item.text, telegram: true, telegramLockId: item.lockId);
+      if (_telegramInbox.length == 1) {
+        final item = _telegramInbox.removeAt(0);
+        _ask(item.text, telegram: true, telegramLockId: item.lockId);
+      } else {
+        final batch = List.of(_telegramInbox);
+        _telegramInbox.clear();
+        final combined = [
+          for (var i = 0; i < batch.length; i++) '[Telegram message ${i + 1}/${batch.length}]\n${batch[i].text}',
+        ].join('\n\n');
+        final lockIds = [for (final item in batch) if (item.lockId != null) item.lockId!];
+        _ask(combined, telegram: true, telegramLockIds: lockIds);
+      }
       return;
     }
     if (!_muted && _unsaid.isNotEmpty) {

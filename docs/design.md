@@ -1273,6 +1273,17 @@ own (`app/lib/telegram/`).
   `Transcript:` after a caption), and its prompt says to read past recognition errors. A failed
   download or transcription, or audio with no speech, gets a short reply; stickers and locations get
   "not supported, write it".
+- **Replies, quotes and albums**: when the user replies to a message on Telegram (`reply_to_message`,
+  `external_reply`, or `quote.text`), Minerva prepends a brief `[replying to …]` context block with
+  author, timestamp, attachment label (when there is no text), and trimmed content (preserving start
+  and end so closing numbered questions survive). Selected quotes (`quote.text`) come first;
+  multi-chunk bot answers are recovered in full from the bounded in-memory sent cache or from the
+  matching assistant message in `Store` across restarts, and proactive proposals linked by
+  `telegram_message_id` include their metadata. Messages from third parties, forwards, foreign bots,
+  `via_bot`, `sender_chat`, or `external_reply` are wrapped in `Untrusted.quote('quoted message', …)`
+  as data only. Consecutive album updates (`media_group_id`) share their reply block and arrive as
+  one turn, and multiple Telegram messages queued while the brain is busy are delivered together in
+  order.
 - **Out**: a Telegram turn is not spoken (no TTS); its text goes to the chat as
   it is written, one message per text block (before each tool call and at the end), converted from
   Markdown to Telegram's HTML subset, split under 4096 characters (code blocks closed and reopened), and

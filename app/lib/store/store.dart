@@ -496,6 +496,24 @@ class Store {
         [id - span, id + span],
       );
 
+  /// Assistant messages near [aroundMs] (within ±15 min, closest first), falling back to the
+  /// newest assistant messages when none fall in that window or [aroundMs] is null.
+  List<String> candidateAssistantMessages({int? aroundMs, int limit = 20}) {
+    if (aroundMs != null) {
+      final rows = db.select(
+        "SELECT text FROM messages WHERE role = 'assistant' AND ts BETWEEN ? AND ? "
+        'ORDER BY ABS(ts - ?) ASC, id DESC LIMIT ?',
+        [aroundMs - 900000, aroundMs + 900000, aroundMs, limit],
+      );
+      if (rows.isNotEmpty) return [for (final r in rows) r['text'] as String];
+    }
+    final rows = db.select(
+      "SELECT text FROM messages WHERE role = 'assistant' ORDER BY id DESC LIMIT ?",
+      [limit],
+    );
+    return [for (final r in rows) r['text'] as String];
+  }
+
   // ------------------------------------------------------------------ memories
 
   int addMemory(String text, {bool essential = false}) {
@@ -682,6 +700,16 @@ class Store {
       'SELECT id, title, project, why, prompt, status, telegram_message_id, worker_id, created_at, launched_at '
       'FROM proactive_proposals WHERE id = ?',
       [id],
+    );
+    return rows.isEmpty ? null : _proposalFromRow(rows.first);
+  }
+
+  /// Returns the latest proactive proposal linked to [telegramMessageId], or null if none.
+  ProactiveProposal? proactiveProposalByTelegramMessageId(int telegramMessageId) {
+    final rows = db.select(
+      'SELECT id, title, project, why, prompt, status, telegram_message_id, worker_id, created_at, launched_at '
+      'FROM proactive_proposals WHERE telegram_message_id = ? ORDER BY id DESC LIMIT 1',
+      [telegramMessageId],
     );
     return rows.isEmpty ? null : _proposalFromRow(rows.first);
   }

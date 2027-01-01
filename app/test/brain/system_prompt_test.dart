@@ -64,4 +64,10 @@ void main() {
     expect(systemPrompt, contains('ask the user for any missing fields (description, emails, phones, address, language)'));
     expect(systemPrompt, contains('leave any blank, save it empty'));
   });
+
+  test('systemPrompt explains quoted Telegram replies and ambiguity handling', () {
+    expect(systemPrompt, contains('[replying to …]'));
+    expect(systemPrompt, contains('refers to THAT message even if newer messages came after it'));
+    expect(systemPrompt, contains('ask briefly rather than guessing whenever it is ambiguous'));
+  });
 }
