@@ -939,7 +939,7 @@ new session (`forkFromSessionId`) bound to a pre-warmed `DisplayMcpServer` pair:
   detached sessions so side effects are never replayed.
 - **Integration with existing worker controls & limits:** adopted turns run with `kind = 'detached'`
   or `'detached_no_computer'` (webhook turns keep `kind = 'webhook'`), capped at
-  `Assistant.defaultMaxDetachedTurns` (2 simultaneous). They reuse `list_workers`, `worker_status`,
+  `Assistant.defaultMaxDetachedTurns` (3 simultaneous). They reuse `list_workers`, `worker_status`,
   `message_worker` (steering live turns, resuming finished turns in `brain/`), and `stop_worker`
   (interrupts cleanly and suppresses the completion report) with zero new MCP tools.
 - **Safety & concurrency invariants:** each brain slot holds its own `DisplayMcpServer` pair and

@@ -272,7 +272,7 @@ void main() {
 
   Future<Assistant> startAssistant({
     Duration detachAfter = const Duration(seconds: 30),
-    int maxDetached = 2,
+    int maxDetached = Assistant.defaultMaxDetachedTurns,
     bool withTelegram = true,
     bool useMemoryStore = true,
     WakeMode wakeMode = WakeMode.off,
@@ -717,7 +717,8 @@ void main() {
   });
 
   test('enforces maxDetachedTurns limit and recovers interrupted detached turn + pending report lock on restart', () async {
-    final a = await startAssistant(maxDetached: 2, useMemoryStore: false);
+    expect(Assistant.defaultMaxDetachedTurns, 3);
+    final a = await startAssistant(useMemoryStore: false);
 
     // Detach turn 1.
     a.handleHeardForTest(utter('primera tarea lenta'));
@@ -735,14 +736,21 @@ void main() {
     await pumpEventQueue();
     expect(a.activeDetachedTurns, 2);
 
-    // Attempt to detach turn 3 while 2 detached turns are still active -> blocked at limit (stops instead of spawning a 3rd).
+    // Detach turn 3.
     final s3 = sessions[2];
     now = now.add(const Duration(seconds: 35));
-    a.handleHeardForTest(SpeechStarted());
     a.handleHeardForTest(utter('cuarta tarea'));
     await pumpEventQueue();
-    expect(a.activeDetachedTurns, 2);
-    expect(s3.interrupts, 1);
+    expect(a.activeDetachedTurns, 3);
+
+    // Attempt to detach turn 4 while 3 detached turns are still active -> blocked at limit (stops instead of spawning a 4th).
+    final s4 = sessions[3];
+    now = now.add(const Duration(seconds: 35));
+    a.handleHeardForTest(SpeechStarted());
+    a.handleHeardForTest(utter('quinta tarea'));
+    await pumpEventQueue();
+    expect(a.activeDetachedTurns, 3);
+    expect(s4.interrupts, 1);
 
     // Also simulate a finished-but-undelivered detached_report lock before crash.
     final locks = JobLocks(a.store);
@@ -756,7 +764,7 @@ void main() {
     a.dispose();
 
     // New instance restarts on same DB (note: in-memory test uses same store path).
-    final a2 = await startAssistant(maxDetached: 2, useMemoryStore: false);
+    final a2 = await startAssistant(useMemoryStore: false);
     addTearDown(a2.dispose);
     final rec = await a2.recoverForTest();
     // Detached turns MUST NOT be auto-resumed.
@@ -766,8 +774,9 @@ void main() {
     expect(rec.pendingDetachedReports.single, contains('Informe pendiente'));
     expect(s1.disposes, greaterThanOrEqualTo(1));
     expect(s2.disposes, greaterThanOrEqualTo(1));
+    expect(s3.disposes, greaterThanOrEqualTo(1));
     // Verify SQLite rows remain 'interrupted', not 'running'.
     final statuses = a2.store.db.select('SELECT status FROM workers ORDER BY id').map((r) => r['status']).toList();
-    expect(statuses, ['interrupted', 'interrupted']);
+    expect(statuses, ['interrupted', 'interrupted', 'interrupted']);
   });
 }

@@ -115,7 +115,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   static const defaultTurnDetachAfter = Duration(seconds: 30);
 
   /// Maximum number of detached conversation turns running concurrently.
-  static const defaultMaxDetachedTurns = 2;
+  static const defaultMaxDetachedTurns = 3;
 
   /// Threshold after which a new user message detaches the busy foreground turn.
   final Duration turnDetachAfter;
