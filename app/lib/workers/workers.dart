@@ -70,6 +70,7 @@ class Workers extends ToolProvider with ChangeNotifier {
     DateTime Function()? clock,
     this.maxAutoResumesPerWindow = 2,
     this.autoResumeWindow = const Duration(hours: 1),
+    this.maxIncompleteTurnRetries = 2,
     this.computerWaitTimeout = const Duration(minutes: 5),
     this.askTimeout = const Duration(minutes: 14),
     HostOs? os,
@@ -108,6 +109,10 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// Sliding window for [maxAutoResumesPerWindow].
   final Duration autoResumeWindow;
 
+  /// Max automatic in-session retries when a worker turn is cancelled unexpectedly or ends with
+  /// an empty report (without `routine_no_update`).
+  final int maxIncompleteTurnRetries;
+
   /// Optional test override checking whether [provider]'s [sessionId] has a saved session.
   @visibleForTesting
   bool Function(BrainProvider provider, String sessionId)? hasSavedSession;
@@ -115,6 +120,16 @@ class Workers extends ToolProvider with ChangeNotifier {
   /// Prompt sent to automatically resumed workers after Minerva restarts.
   static const restartResumePrompt =
       'Minerva se reinició mientras trabajabas; comprueba el estado real de tus ficheros y procesos antes de repetir nada y continúa tu tarea.';
+
+  /// Prompt sent when a worker turn stops with an unrequested cancellation.
+  static const cancelledTurnResumePrompt =
+      '[Minerva] Your previous turn was cancelled unexpectedly before finishing (not stopped by the user). '
+      'Check the actual state of your files and processes, then continue your task and end with a concise final report.';
+
+  /// Prompt sent when a worker turn finishes normally but emits an empty report.
+  static const emptyReportResumePrompt =
+      '[Minerva] Your previous turn ended with an empty report. If the task is unfinished, finish it now; '
+      'otherwise write a concise non-empty final report (outcome first, then key results).';
 
   /// Tools served to workers (host tools; no display, and no screens but [computerTools]).
   final List<ToolProvider> hostTools;
@@ -549,7 +564,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
   /// Each agent's own read-only file tools.
   static const _fileTools = {
     BrainProvider.claude: 'Read, Glob, Grep',
-    BrainProvider.antigravity: "Antigravity's read_file (it also shows you images)",
+    BrainProvider.antigravity: "Antigravity's read_file (it also shows you images; never use Antigravity's native edit_file, write_file or run_command)",
     BrainProvider.codex: 'a read-only shell to look at files',
   };
 
@@ -1671,7 +1686,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         notifyListeners();
       } else if (e is MessageTaken) {
         w.taken++;
-      } else if (e is TurnDone && (w.taken >= w.sent || e.error != null || e.interrupted)) {
+      } else if (e is TurnDone && _shouldHandleTurnDone(w, e)) {
         _ended(w, e);
       }
     });
@@ -1893,7 +1908,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         // A follow-up sent mid-run is either folded into the running turn or gets its own:
         // finish on the first turn end after the agent took every message sent.
         if (e is MessageTaken) w.taken++;
-        if (e is TurnDone && (w.taken >= w.sent || e.error != null || e.interrupted)) _ended(w, e);
+        if (e is TurnDone && _shouldHandleTurnDone(w, e)) _ended(w, e);
       });
     _running[id] = w;
     notifyListeners();
@@ -1924,20 +1939,99 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     }
   }
 
+  bool _shouldHandleTurnDone(_Worker w, TurnDone e) {
+    w.turnsEnded++;
+    if (w.stopped || _disposed) return true;
+    if (e.error != null) return true;
+    if (w.session.running && (w.session.busy || (w.taken < w.sent && w.turnsEnded < w.sent))) {
+      return false;
+    }
+    return w.taken >= w.sent || e.interrupted || w.turnsEnded >= w.sent;
+  }
+
   void _ended(_Worker w, TurnDone e) {
+    if (_disposed || _running[w.id] != w) return;
+    if (w.stopped) {
+      _finished(w, e);
+      return;
+    }
     if (w.detached) {
       // Never restart a detached conversation turn from scratch on another provider (it may
       // already have executed side effects); record any provider limit and finish directly.
       if (!e.interrupted && e.limit != null) {
         limits.hit(w.provider, e.limit!);
-      } else if (!e.interrupted && e.error == null) {
+      } else if (!e.interrupted && e.error == null && e.result.trim().isNotEmpty) {
         limits.clear(w.provider);
+      }
+      final rawText = e.result.trim().isNotEmpty ? e.result.trim() : w.streamedText.toString().trim();
+      if (e.interrupted) {
+        _finished(
+          w,
+          TurnDone(
+            interrupted: false,
+            error: 'Detached turn was cancelled unexpectedly before finishing.',
+            result: rawText,
+          ),
+        );
+        return;
+      }
+      if (e.error == null && rawText.isEmpty) {
+        _finished(
+          w,
+          TurnDone(
+            interrupted: false,
+            error: 'Detached turn ended with an empty report.',
+          ),
+        );
+        return;
       }
       _finished(w, e);
       return;
     }
-    if (!w.stopped && _fallBack(w, e)) return;
+    if (_fallBack(w, e)) return;
+    if (_retryIncompleteTurn(w, e)) return;
     _finished(w, e);
+  }
+
+  bool _retryIncompleteTurn(_Worker w, TurnDone e) {
+    if (w.stopped || _disposed || _running[w.id] != w || e.error != null) return false;
+    if (!e.interrupted && w.noUpdate && w.onNoUpdate != null) return false;
+    final unexpectedCancel = e.interrupted;
+    final emptyReport = !e.interrupted && e.result.trim().isEmpty;
+    if (!unexpectedCancel && !emptyReport) return false;
+    if (w.incompleteRetries < maxIncompleteTurnRetries) {
+      w.incompleteRetries++;
+      final note = unexpectedCancel
+          ? 'Turn cancelled unexpectedly; resuming automatically (${w.incompleteRetries}/$maxIncompleteTurnRetries)…'
+          : 'Empty report received; requesting final report (${w.incompleteRetries}/$maxIncompleteTurnRetries)…';
+      store.db.execute('UPDATE workers SET progress = ? WHERE id = ?', [note, w.id]);
+      notifyListeners();
+      final prompt = unexpectedCancel ? cancelledTurnResumePrompt : emptyReportResumePrompt;
+      w.turnsEnded = w.sent;
+      w.sent++;
+      unawaited(_sendRetry(w, prompt));
+      return true;
+    }
+    final reason = unexpectedCancel
+        ? 'Worker turn was cancelled unexpectedly and did not finish after $maxIncompleteTurnRetries automatic retries.'
+        : 'Worker turn ended with an empty report after $maxIncompleteTurnRetries automatic retries.';
+    _finished(w, TurnDone(interrupted: false, error: reason));
+    return true;
+  }
+
+  Future<void> _sendRetry(_Worker w, String prompt) async {
+    try {
+      if (w.stopped || _running[w.id] != w || _disposed) return;
+      await w.session.send(prompt);
+      if (w.stopped || _running[w.id] != w || _disposed) return;
+      final childPid = w.session.processPid;
+      if (childPid != null) {
+        await locks.attachChildPid(type: JobLocks.typeWorker, id: '${w.id}', childPid: childPid);
+      }
+    } catch (err) {
+      if (w.stopped || _running[w.id] != w || _disposed) return;
+      _ended(w, TurnDone(interrupted: false, error: '$err'));
+    }
   }
 
   String _describeDirectGemini(ModelChoice choice, ({String model, String? effort, bool fast}) run) {
@@ -1986,7 +2080,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     }
     final limit = e.limit;
     if (limit == null) {
-      if (e.error == null) limits.clear(w.provider);
+      if (e.error == null && e.result.trim().isNotEmpty) limits.clear(w.provider);
       return false;
     }
     limits.hit(w.provider, limit);
@@ -2367,6 +2461,7 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
     if (running != null) {
       // The agent answers it within the current turn or after it.
       running.sent++;
+      running.incompleteRetries = 0;
       running.noUpdate = false;
       running.noUpdateReason = null;
       running.handoff = '${running.handoff}\n\nFollow-up from the assistant: $text';
@@ -3184,9 +3279,11 @@ class _Worker {
   late final StreamSubscription<BrainEvent> sub;
   bool stopped = false;
 
-  /// Messages sent to the session, and how many of them the agent has taken in.
+  /// Messages sent to the session, how many the agent took in, and how many turns ended.
   int sent = 0;
   int taken = 0;
+  int turnsEnded = 0;
+  int incompleteRetries = 0;
 
   Future<void> dispose() async {
     await sub.cancel();

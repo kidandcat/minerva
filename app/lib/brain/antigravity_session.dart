@@ -37,6 +37,7 @@ class AntigravitySession implements BrainSession, ProcessBackedSession, Detachab
     this.replayUserMessages = false,
     this.executable,
     this.conversationsDir,
+    this.maxRefusedToolRetries = 2,
   });
 
   /// Antigravity model id, thinking level included (`gemini-4-neon-low`; see
@@ -80,6 +81,10 @@ class AntigravitySession implements BrainSession, ProcessBackedSession, Detachab
   /// images under `.system_generated/steps/<n>/`); `~/.gemini/antigravity-cli/brain` by default.
   final String? conversationsDir;
 
+  /// Max automatic continuation prompts sent within a single turn when `agy acp` cancels the
+  /// cascade right after Minerva refuses one of Antigravity's native tools.
+  final int maxRefusedToolRetries;
+
   static const webTools = {'search_web', 'read_url_content'};
 
   /// The read-only file tools: `read_file` (agy 1.5.20, files and images), and the older agys' names.
@@ -113,6 +118,11 @@ class AntigravitySession implements BrainSession, ProcessBackedSession, Detachab
   /// The message of the turn in progress, and whether it was already re-sent after a crash.
   String? _inFlight;
   bool _retried = false;
+
+  /// Antigravity native tool names refused during the current turn, and how many automatic
+  /// continuation prompts were already sent for refused-tool cancellations in this turn.
+  final _refusedTools = <String>[];
+  int _refusedRetries = 0;
 
   /// The turn's text since its last tool call (its final message: what a worker reports).
   final _reply = StringBuffer();
@@ -224,6 +234,17 @@ class AntigravitySession implements BrainSession, ProcessBackedSession, Detachab
   static const notInstalled = '`agy` not found. Install the Antigravity CLI and sign in first (run agy once).';
   static const notSignedIn = 'Antigravity is not signed in: run agy in a terminal and log in with Google.';
 
+  /// Message sent automatically when `agy acp` cancels a turn after Minerva refuses a native tool.
+  static String refusedToolPrompt(List<String> tools) {
+    final names = tools.join(', ');
+    return '[Minerva] Permission for Antigravity native tool(s) ($names) was automatically denied '
+        'by Minerva (not by the user), which also cancelled the turn and any parallel tool calls '
+        'in that batch. Native Antigravity editing and shell tools are disabled by design. '
+        'Check what actually took effect, then perform the action and continue your task using '
+        'Minerva\'s MCP tools (mcp_${server}_write_file, mcp_${server}_run_command, '
+        'mcp_${server}_read_file, mcp_${server}_list_dir) instead.';
+  }
+
   /// What Antigravity is told about its tools, after Minerva's prompt.
   static String toolsSection(Set<String> builtins, {HostOs? os}) {
     final device = HostPlatform.deviceLabel(os);
@@ -232,7 +253,7 @@ class AntigravitySession implements BrainSession, ProcessBackedSession, Detachab
     return '''
 Tools in this session:
 - Minerva's tools are the ones named mcp_${server}_<name>: mcp_${server}_show is show, mcp_${server}_run_command is run_command, and so on. Use them for everything Minerva's prompt describes.
-- Of Antigravity's own tools only ${allowed.join(', ')} are allowed; any other is refused. Never use Antigravity's shell, file editing, browser, subagent or scheduling tools: Minerva's tools do that.
+- Of Antigravity's own tools only ${allowed.join(', ')} are allowed; any other is refused and cancels the whole batch of tool calls. Never call Antigravity's edit_file, write_file, run_command, browser, subagent, workflow or scheduling tools: use Minerva's mcp_${server}_write_file and mcp_${server}_run_command instead (and include this rule in any exit_plan_mode plan).
 - An image from Minerva's tools (camera, mcp_${server}_read_file, snapshot…) reaches you only as "[Resource offloaded to file:///…/media_0.jpg]". To see it, call read_file with that file's absolute path. ${anyFile ? 'read_file shows any other image on the $device too.' : 'For another image on the $device, open it with mcp_${server}_read_file first, then read_file its offloaded copy.'}'''
         .trim();
   }
@@ -261,6 +282,8 @@ Tools in this session:
     busy = false;
     _inFlight = null;
     _retried = false;
+    _refusedTools.clear();
+    _refusedRetries = 0;
     _events.add(TurnDone(interrupted: _discard, error: _discard ? null : 'agy exited ($code): ${stderrTail.trim()}'));
   }
 
@@ -303,6 +326,8 @@ Tools in this session:
     busy = true;
     _discard = false;
     _apiError = null;
+    _refusedTools.clear();
+    if (!_retried) _refusedRetries = 0;
     _inFlight = text;
     final id = _nextId++;
     // A prompt sent while a turn runs steers it: the earlier prompt is answered at once and this
@@ -320,25 +345,60 @@ Tools in this session:
   void _promptDone(int id, Map<String, dynamic>? result, Object? error) {
     if (_cancelling == id) _cancelling = null;
     if (id != _turn) return; // steered into a later prompt, or the process died
+    final refused = List<String>.of(_refusedTools);
+    _refusedTools.clear();
+    final discarded = _discard;
+    final stop = result?['stopReason'];
+    final text = _reply.toString().trim();
+    final apiError = _apiError;
+    // agy acp 1.6.7 internally calls CancelCascadeInvocation when a permission request receives
+    // reject_once, aborting the turn and resolving session/prompt with end_turn and empty text.
+    final cancelledByRefusal = !discarded &&
+        refused.isNotEmpty &&
+        error == null &&
+        apiError == null &&
+        (stop == 'cancelled' || (stop != 'refusal' && text.isEmpty));
+    if (cancelledByRefusal && _proc != null && _ready && _refusedRetries < maxRefusedToolRetries) {
+      _refusedRetries++;
+      final followUp = refusedToolPrompt(refused);
+      _reply.clear();
+      _toolIndex.clear();
+      _toolJson.clear();
+      _apiError = null;
+      _inFlight = followUp;
+      _retried = false;
+      final nextId = _nextId++;
+      _turn = nextId;
+      _addLog('antigravity: auto-resuming after refused native tool(s) ${refused.join(', ')} '
+          '(retry $_refusedRetries/$maxRefusedToolRetries)\n');
+      unawaited(_call(nextId, 'session/prompt', {
+        'sessionId': sessionId,
+        'prompt': [
+          {'type': 'text', 'text': followUp},
+        ],
+      }).then((r) => _promptDone(nextId, r, null), onError: (Object e) => _promptDone(nextId, null, e)));
+      return;
+    }
     _turn = null;
     busy = false;
     _inFlight = null;
     _retried = false;
-    final stop = result?['stopReason'];
-    final interrupted = _discard || stop == 'cancelled';
+    _refusedRetries = 0;
     _discard = false;
-    final text = _reply.toString().trim();
     _reply.clear();
     _toolIndex.clear();
     _toolJson.clear();
-    final apiError = _apiError;
     _apiError = null;
+    final interrupted = discarded || (!cancelledByRefusal && stop == 'cancelled');
     String? err;
     if (!interrupted) {
       if (apiError != null) {
         err = 'antigravity: $apiError';
       } else if (error != null) {
         err = error is AcpError && error.authRequired ? notSignedIn : '$error';
+      } else if (cancelledByRefusal) {
+        err = 'antigravity: turn cancelled after native tool (${refused.join(', ')}) was refused; '
+            'use mcp_${server}_write_file or mcp_${server}_run_command';
       } else if (stop == 'refusal') {
         err = 'antigravity refused the request';
       }
@@ -457,7 +517,14 @@ Tools in this session:
     for (final k in kinds) {
       pick ??= options.where((o) => o['kind'] == k).firstOrNull;
     }
-    if (!allow) _addLog('antigravity: refused its own tool $name\n');
+    if (!allow) {
+      _addLog('antigravity: refused its own tool $name\n');
+      if (_turn != null && !_discard && name.isNotEmpty) {
+        if (!_refusedTools.contains(name)) _refusedTools.add(name);
+        // Drop pre-tool text so an aborted batch after denial is never mistaken for a final reply.
+        _reply.clear();
+      }
+    }
     _write({
       'jsonrpc': '2.0',
       'id': id,

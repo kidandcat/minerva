@@ -390,7 +390,7 @@ class OmlxSession implements BrainSession, DetachableSession {
         final calls = resp.toolCalls;
 
         if (calls.isEmpty) {
-          if (text.isEmpty && resp.finishReason == 'length') {
+          if (text.trim().isEmpty && resp.finishReason == 'length') {
             _finish(
               interrupted: false,
               error: 'oMLX reached max length before producing a reply (reasoning truncated)',
