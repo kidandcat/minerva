@@ -1325,7 +1325,7 @@ own (`app/lib/telegram/`).
 
 ## 4. Latency (measured)
 
-Spike: `spike/e2e.py`. A recorded utterance is fed to the VAD in real time; Parakeet transcribes;
+Initial pre-v0 spike (removed from `spike/` once the real embedded MCP server shipped in `app/`). A recorded utterance is fed to the VAD in real time; Parakeet transcribes;
 a **warm** Claude Code session (display MCP attached, default tools, no user settings) answers;
 the first complete sentence goes to TTS. Times are from the real end of speech. Median of 4 prompts.
 
@@ -1877,8 +1877,8 @@ Out (later):
 
 ## Appendix: spike
 
-`spike/` holds the throwaway scripts (Python + sherpa-onnx 2.0.3 wheel, same native library as the
-Dart package): `claude_latency.py`, `bench_audio.py`, `bench_tts2.py`, `e2e.py`, `fake_display_mcp.py`,
-and `live.py` (live mic → Claude → speakers loop with barge-in) with its Swift audio helper `audioio/`
+`spike/` holds the throwaway audio and latency scripts (Python + sherpa-onnx 2.0.3 wheel, same native
+library as the Dart package): `claude_latency.py`, `bench_audio.py`, `bench_tts2.py`, and `live.py`
+(live mic → Claude → speakers loop with barge-in) with its Swift audio helper `audioio/`
 (build: `swiftc -O spike/audioio/main.swift -o spike/audioio/audioio`).
 Models go to `spike/models/` (git-ignored).
