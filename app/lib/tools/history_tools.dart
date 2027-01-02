@@ -22,6 +22,12 @@ class HistoryTools extends ToolProvider {
           'limit': {'type': 'integer'},
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
   ];
 

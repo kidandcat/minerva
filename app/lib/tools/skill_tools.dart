@@ -23,6 +23,12 @@ class SkillTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _save = McpTool(
@@ -38,6 +44,12 @@ class SkillTools extends ToolProvider {
       },
       'required': ['name', 'description', 'body'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _delete = McpTool(
@@ -50,6 +62,12 @@ class SkillTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   @override

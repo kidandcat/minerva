@@ -707,6 +707,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
     'snapshot',
     'Image of Minerva\'s own display now, to check a view you showed (layout, fit).',
     {'type': 'object', 'properties': {}},
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _windowTool = McpTool(
@@ -723,6 +729,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       },
       'required': ['mode'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static final _languageTool = McpTool(
@@ -739,6 +751,12 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
       },
       'required': ['language'],
     },
+    annotations: const McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   /// Display tools that put something in front of the user: the window comes back to full size
@@ -765,7 +783,7 @@ class Assistant extends ChangeNotifier implements AssistantUi, AssistantSettings
   /// Every tool the brain gets from Minerva's MCP server: the display's, the app's own and
   /// [providers]'.
   static List<McpTool> brainTools(List<ToolProvider> providers) => [
-        for (final t in DisplayController.toolSpecs) McpTool(t.name, t.description, t.inputSchema),
+        for (final t in DisplayController.toolSpecs) McpTool(t.name, t.description, t.inputSchema, annotations: t.annotations),
         _snapshotTool,
         _windowTool,
         _languageTool,

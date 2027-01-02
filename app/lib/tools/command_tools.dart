@@ -54,6 +54,12 @@ class CommandTools extends ToolProvider {
         },
         'required': ['command'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'read_file',
@@ -68,6 +74,12 @@ class CommandTools extends ToolProvider {
         },
         'required': ['path'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'write_file',
@@ -82,6 +94,12 @@ class CommandTools extends ToolProvider {
         },
         'required': ['path', 'content'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'list_dir',
@@ -92,6 +110,12 @@ class CommandTools extends ToolProvider {
           'path': {'type': 'string'},
         },
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     ];
   }

@@ -56,6 +56,12 @@ class PhoneTools extends ToolProvider {
           'all': {'type': 'boolean'},
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'phone_click',
@@ -70,6 +76,12 @@ class PhoneTools extends ToolProvider {
           'tree': _tree,
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'phone_type',
@@ -85,6 +97,12 @@ class PhoneTools extends ToolProvider {
         },
         'required': ['text'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'phone_key',
@@ -100,6 +118,12 @@ class PhoneTools extends ToolProvider {
         },
         'required': ['key'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'phone_scroll',
@@ -118,6 +142,12 @@ class PhoneTools extends ToolProvider {
         },
         'required': ['direction'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'phone_swipe',
@@ -134,11 +164,23 @@ class PhoneTools extends ToolProvider {
         },
         'required': ['x1', 'y1', 'x2', 'y2'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'phone_screen',
       'Phone only: screenshot. x,y of the phone tools (and phone_ui_tree) are its pixels.',
       {'type': 'object', 'properties': {}},
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'phone_open',
@@ -154,11 +196,23 @@ class PhoneTools extends ToolProvider {
           'tree': _tree,
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'phone_apps',
       'Phone: front, recent and installed apps.',
       {'type': 'object', 'properties': {}},
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'phone_batch',
@@ -186,6 +240,12 @@ class PhoneTools extends ToolProvider {
         },
         'required': ['steps'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
   ];
 

@@ -85,6 +85,12 @@ class CameraTools extends ToolProvider {
         },
       },
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   );
 
   @override

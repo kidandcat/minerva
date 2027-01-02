@@ -54,6 +54,12 @@ class ContactTools extends ToolProvider {
       },
       'required': ['action'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   );
 
   @override

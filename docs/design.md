@@ -320,6 +320,7 @@ rest when a task needs it (`lib/mcp/tool_catalog.dart`).
   a direct call. `AntigravitySession` reports a `use_tool` call as the tool itself (activity, display
   streaming).
 - **Codex**: no deferral (it lists every MCP tool upfront); it gets all of them, under the 28,000 cap.
+- **Tool annotations (`lib/mcp/tool_annotations.dart`)**: every tool registered on `DisplayMcpServer` (and `DisplayToolSpec`) carries an explicit `McpToolAnnotations` object with all four MCP behavioral booleans (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), annotated for each tool's most dangerous action when multi-action. Internal checks (`VoiceLevels`, webhook guard, concurrent `tools/call`) and provider settings (`--allowedTools`, `allow_once`, `default_tools_approval_mode: approve`) do not change behavior based on them; `test/mcp/tool_annotations_test.dart` verifies every listed tool over real `tools/list` responses.
 - **Merged tools** (same date): one tool with an `action` instead of a family, which also shortens the
   catalog: `voice` (list, name, level, merge, delete, level_tools), `routine` (create, update, delete,
   log; `list_routines` stays apart as read-only, allowed in webhook turns) and `webhook` (create,

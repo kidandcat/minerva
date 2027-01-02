@@ -6,13 +6,17 @@ import 'dart:typed_data';
 
 import 'package:mcp_dart/mcp_dart.dart';
 
+import 'tool_annotations.dart';
+export 'tool_annotations.dart';
+
 /// A tool exposed to the brain over MCP.
 class McpTool {
-  const McpTool(this.name, this.description, this.inputSchema);
+  const McpTool(this.name, this.description, this.inputSchema, {this.annotations});
 
   final String name;
   final String description;
   final Map<String, dynamic> inputSchema;
+  final McpToolAnnotations? annotations;
 }
 
 /// What a tool returns: text, optionally an image (PNG or JPEG), and an error flag.
@@ -81,6 +85,12 @@ class DisplayMcpServer {
       },
       'required': ['names'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   /// Calls a deferred tool (loader mode).
@@ -95,6 +105,12 @@ class DisplayMcpServer {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    ),
   );
 
   /// How a brain on a loader-mode server reaches the deferred tools, for its prompt.
@@ -149,10 +165,19 @@ class DisplayMcpServer {
       options: const McpServerOptions(protocol: McpProtocol.stable),
     );
     for (final t in listed) {
+      final hints = t.annotations;
       server.registerTool(
         t.name,
         description: t.description,
         inputSchema: JsonObject.fromJson(portableSchema(t.inputSchema)),
+        annotations: hints == null
+            ? null
+            : ToolAnnotations(
+                readOnlyHint: hints.readOnlyHint,
+                destructiveHint: hints.destructiveHint,
+                idempotentHint: hints.idempotentHint,
+                openWorldHint: hints.openWorldHint,
+              ),
         // Claude Code and Antigravity load MCP tools on demand unless told otherwise.
         meta: deferred.contains(t.name) ? null : const {'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true},
         callback: (args, extra) => switch (t.name) {

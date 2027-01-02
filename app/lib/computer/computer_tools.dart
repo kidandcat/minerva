@@ -153,6 +153,12 @@ class ComputerTools extends ToolProvider {
           },
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'screen',
@@ -165,6 +171,12 @@ class ComputerTools extends ToolProvider {
           'wait': {'type': 'number'},
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'zoom',
@@ -179,12 +191,24 @@ class ComputerTools extends ToolProvider {
           },
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
-    McpTool('apps', 'Running apps: name, pid, bundle id, which is active.', {'type': 'object', 'properties': {}}),
+    McpTool('apps', 'Running apps: name, pid, bundle id, which is active.', {'type': 'object', 'properties': {}}, annotations: McpToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false)),
     McpTool(
       'windows',
       'On-screen app windows, front to back: id, app, pid, title, frame.',
       {'type': 'object', 'properties': {}},
+      annotations: McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'click',
@@ -211,6 +235,12 @@ class ComputerTools extends ToolProvider {
           'visible': _visible,
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'type_text',
@@ -227,6 +257,12 @@ class ComputerTools extends ToolProvider {
         },
         'required': ['text'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'press_key',
@@ -242,6 +278,12 @@ class ComputerTools extends ToolProvider {
         },
         'required': ['combo'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'scroll',
@@ -261,6 +303,12 @@ class ComputerTools extends ToolProvider {
           'visible': _visible,
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'open',
@@ -275,6 +323,12 @@ class ComputerTools extends ToolProvider {
         },
         'required': ['target'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'activate',
@@ -289,6 +343,12 @@ class ComputerTools extends ToolProvider {
           'visible': _visible,
         },
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'batch',
@@ -316,6 +376,12 @@ class ComputerTools extends ToolProvider {
         },
         'required': ['steps'],
       },
+      annotations: McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
   ];
 

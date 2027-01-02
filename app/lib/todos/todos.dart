@@ -35,6 +35,12 @@ class Todos extends ToolProvider with ChangeNotifier {
       },
       'required': ['action'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   );
 
   @override

@@ -54,6 +54,12 @@ class WebhookTools extends ToolProvider {
       },
       'required': ['action'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    ),
   );
 
   static const _listTool = McpTool(
@@ -63,7 +69,14 @@ class WebhookTools extends ToolProvider {
       {
     'type': 'object',
     'properties': {},
-  });
+  },
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
+  );
 
   @override
   Future<ToolResult> call(String name, Map<String, dynamic> args) async {

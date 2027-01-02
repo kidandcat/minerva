@@ -61,6 +61,12 @@ class McpTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    ),
   );
 
   static const _removeTool = McpTool(
@@ -73,6 +79,12 @@ class McpTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    ),
   );
 
   static const _listTool = McpTool(
@@ -80,6 +92,12 @@ class McpTools extends ToolProvider {
     'External MCP servers: name, description, how it runs, OAuth state, and its tools (or why it '
         'failed).',
     {'type': 'object', 'properties': {}},
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _toolsTool = McpTool(
@@ -95,6 +113,12 @@ class McpTools extends ToolProvider {
       },
       'required': ['server'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    ),
   );
 
   static const _callTool = McpTool(
@@ -110,6 +134,12 @@ class McpTools extends ToolProvider {
       },
       'required': ['server', 'tool'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    ),
   );
 
   @override

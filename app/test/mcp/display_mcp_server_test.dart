@@ -89,7 +89,7 @@ void main() {
   test('the tools listed over MCP have items on every array', () async {
     final server = DisplayMcpServer(
       tools: [
-        for (final t in displayToolSpecs) McpTool(t.name, t.description, t.inputSchema),
+        for (final t in displayToolSpecs) McpTool(t.name, t.description, t.inputSchema, annotations: t.annotations),
         const McpTool('loose', 'A tool written without items.', {
           'type': 'object',
           'properties': {

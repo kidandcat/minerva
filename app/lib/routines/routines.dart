@@ -167,6 +167,12 @@ class Routines extends ToolProvider {
           },
           'required': ['action'],
         },
+        annotations: const McpToolAnnotations(
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        ),
       ),
       const McpTool(
         'list_routines',
@@ -178,6 +184,12 @@ class Routines extends ToolProvider {
             'id': {'type': 'integer'},
           },
         },
+        annotations: McpToolAnnotations(
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        ),
       ),
     ];
   }

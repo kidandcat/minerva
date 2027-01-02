@@ -29,6 +29,12 @@ class MemoryTools extends ToolProvider {
       },
       'required': ['text'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _search = McpTool(
@@ -42,6 +48,12 @@ class MemoryTools extends ToolProvider {
         'limit': {'type': 'integer'},
       },
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _forget = McpTool(
@@ -54,6 +66,12 @@ class MemoryTools extends ToolProvider {
       },
       'required': ['id'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   @override

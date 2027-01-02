@@ -44,6 +44,12 @@ class VaultTools extends ToolProvider {
         'Write {{vault:name.field}} where a value goes in run_command, write_file or type_text; '
         'Minerva fills it in and scrubs it from results.',
     {'type': 'object', 'properties': {}},
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _saveTool = McpTool(
@@ -65,6 +71,12 @@ class VaultTools extends ToolProvider {
       },
       'required': ['name', 'field'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _deleteTool = McpTool(
@@ -78,6 +90,12 @@ class VaultTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const _restoreTool = McpTool(
@@ -90,6 +108,12 @@ class VaultTools extends ToolProvider {
       },
       'required': ['name'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   static const requestTool = McpTool(
@@ -117,6 +141,12 @@ class VaultTools extends ToolProvider {
       },
       'required': ['name', 'description', 'fields'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   /// The `form` display call for a [requestTool] call, or an error text.

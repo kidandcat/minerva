@@ -4,22 +4,27 @@
 /// request and every token the model writes into a tool call costs latency.
 library;
 
+import '../mcp/tool_annotations.dart';
+
 /// One MCP tool exposed by the display.
 class DisplayToolSpec {
   const DisplayToolSpec({
     required this.name,
     required this.description,
     required this.inputSchema,
+    required this.annotations,
   });
 
   final String name;
   final String description;
   final Map<String, dynamic> inputSchema;
+  final McpToolAnnotations annotations;
 
   Map<String, dynamic> toJson() => {
     'name': name,
     'description': description,
     'inputSchema': inputSchema,
+    'annotations': annotations.toJson(),
   };
 }
 
@@ -88,6 +93,12 @@ final List<DisplayToolSpec> displayToolSpecs = [
       },
       'required': ['title', 'body'],
     },
+    annotations: const McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   ),
   const DisplayToolSpec(
     name: 'update',
@@ -106,6 +117,12 @@ final List<DisplayToolSpec> displayToolSpecs = [
       },
       'required': ['id'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   ),
   const DisplayToolSpec(
     name: 'form',
@@ -155,6 +172,12 @@ final List<DisplayToolSpec> displayToolSpecs = [
       },
       'required': ['title', 'fields'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   ),
   const DisplayToolSpec(
     name: 'video',
@@ -174,6 +197,12 @@ final List<DisplayToolSpec> displayToolSpecs = [
         'seek': {'type': 'number'},
       },
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    ),
   ),
   DisplayToolSpec(
     name: 'html',
@@ -197,6 +226,12 @@ final List<DisplayToolSpec> displayToolSpecs = [
       },
       'required': ['html'],
     },
+    annotations: const McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    ),
   ),
   DisplayToolSpec(
     name: 'graph',
@@ -232,16 +267,34 @@ final List<DisplayToolSpec> displayToolSpecs = [
       },
       'required': ['title'],
     },
+    annotations: const McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   ),
   const DisplayToolSpec(
     name: 'clear',
     description: 'Clear the display (back to the idle animation).',
     inputSchema: {'type': 'object', 'properties': {}},
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   ),
   const DisplayToolSpec(
     name: 'get_state',
     description:
         'What is on screen: component ids, ordinals [n], form values and recent user actions.',
     inputSchema: {'type': 'object', 'properties': {}},
+    annotations: McpToolAnnotations(
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   ),
 ];

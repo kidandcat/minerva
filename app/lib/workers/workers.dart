@@ -330,6 +330,12 @@ class Workers extends ToolProvider with ChangeNotifier {
       },
       'required': ['title', 'task'],
     },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     );
   }
 
@@ -349,6 +355,12 @@ class Workers extends ToolProvider with ChangeNotifier {
       },
       'required': ['question'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    ),
   );
 
   /// Tool exposed to project-routine workers to finish silently without waking the main assistant.
@@ -362,6 +374,12 @@ class Workers extends ToolProvider with ChangeNotifier {
         'reason': {'type': 'string', 'description': 'Short note for the routine history (e.g. "no changes").'},
       },
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   /// The tools a worker's MCP endpoint lists: [host] (only [computerHostTools] of them for a
@@ -429,6 +447,12 @@ class Workers extends ToolProvider with ChangeNotifier {
       },
       'required': ['note'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    ),
   );
 
   /// The user's language is the OS one the voice speaks (see `speechLanguage` in l10n.dart).
@@ -700,6 +724,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
       },
       'required': ['to', 'goal', 'title'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    ),
   );
 
   static List<McpTool> _baseToolsFor([HostOs? os]) {
@@ -726,6 +756,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['title', 'task'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'computer_use',
@@ -742,11 +778,23 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['title', 'task'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'list_workers',
       'Running and recent workers: id, title, status, model, last progress note.',
       {'type': 'object', 'properties': {}},
+      annotations: const McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'worker_status',
@@ -758,6 +806,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['id'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     McpTool(
       'message_worker',
@@ -774,6 +828,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['id', 'text'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'stop_worker',
@@ -785,6 +845,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['id'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      ),
     ),
     McpTool(
       'project_status',
@@ -801,6 +867,12 @@ You are the computer-use agent of $name, a voice assistant on the user's $device
         },
         'required': ['project'],
       },
+      annotations: const McpToolAnnotations(
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      ),
     ),
     ];
   }

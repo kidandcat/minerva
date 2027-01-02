@@ -41,6 +41,12 @@ class TelegramTools extends ToolProvider {
       },
       'required': ['path'],
     },
+    annotations: McpToolAnnotations(
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    ),
   );
 
   String _path(String p) => HostPlatform.resolvePath(p, home: home);
